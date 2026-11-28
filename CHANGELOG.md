@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — PDF reading order
+
+- Detect two text columns per PDF page from word geometry (`pdf_columns="auto"`, now the default); full-width bands such as titles and abstracts stay whole. `pdf_columns=1` or `2` still forces the layout.
+- Rebuild paragraphs from wrapped PDF lines, drop footer page numbers, mark bold or larger lines as Markdown headings, and fence monospace lines as code.
+- Use `<!-- Page N -->` page markers in the readable GUI profile so pages do not appear as headings; the API keeps `## Page N`.
+- Add five PDF layout regressions, including single-column text with an accidental gap and a full-width line that breaks at the gutter.
+
 ## Unreleased — Repository cleanup
 
 - Rewrite the README as a short, task-focused guide and fix the clone URL.

@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import html
 import json
+import re
+import statistics
 from uuid import uuid4
 
 import pdfplumber
@@ -178,6 +180,191 @@ def _render_table(table: _TableBlock, metadata_mode: str) -> str:
     return "\n".join(content)
 
 
+# Bullets, [n], 1. / 1) and a. / a); not initials ("A.") or abbreviations ("no.", "vol.").
+_LIST_MARKER = re.compile(r"^(?:\[\d+\]|[•∙▪◦·\-–*]|\(?\d{1,2}[.)]|\(?[a-z][.)])\s")
+_NUMBERED_HEADING = re.compile(r"^(\d+(?:\.\d+)*)\.?\s+\S")
+
+
+def _column_regions(words, left, right, top, bottom):
+    """Split a page into full-width and two-column bands from word geometry.
+
+    The gutter is the x near the middle where the most text rows have a
+    clear 5 pt gap with text close on either side. Words crossing it mark
+    full-width bands; a band between them becomes two columns only when
+    both sides hold at least three lines, so a chance gap in single-column
+    text never splits it.
+    """
+    if not words:
+        return [(top, bottom, None)]
+    rows: dict[int, list] = {}
+    for word in words:
+        rows.setdefault(round(word["top"] / 2), []).append(word)
+    lo, hi = int(left + (right - left) * 0.35), int(left + (right - left) * 0.65)
+
+    def clear_rows(x):
+        return sum(
+            1 for row in rows.values()
+            if not any(w["x0"] < x + 2.5 and w["x1"] > x - 2.5 for w in row)
+            and any(x - 30 <= w["x1"] <= x or x <= w["x0"] <= x + 30 for w in row)
+        )
+
+    scores = [clear_rows(x) for x in range(lo, hi + 1)]
+    best = max(scores)
+    if best < 8:
+        return [(top, bottom, None)]
+    peak = [lo + index for index, score in enumerate(scores) if score == best]
+    gutter = (peak[0] + peak[-1]) / 2
+
+    spacings = [
+        b["x0"] - a["x1"]
+        for row in rows.values()
+        for a, b in zip(sorted(row, key=lambda w: w["x0"]), sorted(row, key=lambda w: w["x0"])[1:])
+        if 0 < b["x0"] - a["x1"] < 8
+    ]
+    word_space = statistics.median(spacings) if spacings else 3.0
+    spans = []
+    for row in rows.values():
+        left_side = [w["x1"] for w in row if w["x1"] <= gutter]
+        right_side = [w["x0"] for w in row if w["x0"] >= gutter]
+        crosses = any(w["x0"] < gutter < w["x1"] for w in row)
+        # A gap at the gutter no wider than a few word spaces is ordinary prose
+        # that happens to break there, so the row still spans the page.
+        narrow = left_side and right_side and min(right_side) - max(left_side) < word_space * 3
+        if crosses or narrow:
+            spans.append((min(w["top"] for w in row), max(w["bottom"] for w in row)))
+    spans.sort()
+    merged: list[list[float]] = []
+    for span_top, span_bottom in spans:
+        if merged and span_top <= merged[-1][1] + 2:
+            merged[-1][1] = max(merged[-1][1], span_bottom)
+        else:
+            merged.append([span_top, span_bottom])
+
+    bands, cursor = [], top
+    for span_top, span_bottom in merged:
+        if span_top > cursor:
+            bands.append((cursor, span_top, gutter))
+        bands.append((span_top, span_bottom, None))
+        cursor = span_bottom
+    if cursor < bottom:
+        bands.append((cursor, bottom, gutter))
+
+    def side_lines(band_top, band_bottom, keep):
+        return len({round(w["top"]) for w in words
+                    if band_top <= (w["top"] + w["bottom"]) / 2 < band_bottom and keep(w)})
+
+    regions: list[tuple[float, float, float | None]] = []
+    for band_top, band_bottom, band_gutter in bands:
+        if band_gutter is not None and (
+            side_lines(band_top, band_bottom, lambda w: w["x1"] <= band_gutter) < 3
+            or side_lines(band_top, band_bottom, lambda w: w["x0"] >= band_gutter) < 3
+        ):
+            band_gutter = None
+        if regions and regions[-1][2] is None and band_gutter is None:
+            regions[-1] = (regions[-1][0], band_bottom, None)
+        else:
+            regions.append((band_top, band_bottom, band_gutter))
+    return regions
+
+
+def _line_style(line, body_size):
+    chars = [c for c in line.get("chars", []) if c.get("text", "").strip()]
+    if not chars:
+        return "text", 0.0
+    fonts = [c.get("fontname", "") for c in chars]
+    size = max(float(c.get("size", body_size)) for c in chars)
+    if all(re.search(r"courier|mono|consol", f, re.I) for f in fonts):
+        return "code", size
+    bold = sum(1 for f in fonts if re.search(r"bold|black|heavy", f, re.I)) / len(fonts)
+    text = line["text"].strip()
+    short = len(text) <= 120 and not text.endswith((".", ",", ";"))
+    if short and (size >= body_size * 1.15 or bold >= 0.8):
+        return "heading", size
+    return "text", size
+
+
+def _heading_markdown(text, size, body_size):
+    if size >= body_size * 1.15:
+        return "# " + text
+    numbered = _NUMBERED_HEADING.match(text)
+    depth = len(numbered.group(1).split(".")) if numbered else 1
+    return "#" * min(depth + 1, 6) + " " + text
+
+
+def _blocks(items, body_size, page_height):
+    """Merge sorted lines into paragraphs, headings and code blocks.
+
+    ``items`` are (top, x0, line-dict | _TableBlock | media token). A new
+    paragraph starts after a short line, a wider vertical gap, a style
+    change, a list marker, or any table or image between two lines.
+    """
+    lines = [item for _top, _x, item in items if isinstance(item, dict)]
+    if lines:
+        col_left = min(line["x0"] for line in lines)
+        col_right = max(line["x1"] for line in lines)
+        heights = sorted(line["bottom"] - line["top"] for line in lines)
+        line_height = heights[len(heights) // 2]
+    out: list[tuple[float, float, str | _TableBlock]] = []
+    current = None  # [kind, top, x0, parts, last_line, size]
+
+    def flush():
+        nonlocal current
+        if current is None:
+            return
+        kind, top, x0, parts, _last, size = current
+        if kind == "code":
+            text = "```\n" + "\n".join(parts) + "\n```"
+        elif kind == "heading":
+            text = _heading_markdown(" ".join(parts), size, body_size)
+        else:
+            text = parts[0]
+            for part in parts[1:]:
+                text = text + part if text.endswith("-") and part[:1].isalpha() else text + " " + part
+        out.append((top, x0, text))
+        current = None
+
+    for top, x0, item in items:
+        if not isinstance(item, dict):
+            flush()
+            out.append((top, x0, item))
+            continue
+        text = item["text"].strip()
+        if not text:
+            continue
+        if text.isdigit() and item["top"] > page_height * 0.88:
+            continue  # page number in the footer
+        kind, size = _line_style(item, body_size)
+        if current is not None:
+            previous = current[4]
+            gap = item["top"] - previous["bottom"]
+            short = previous["x1"] < col_right - (col_right - col_left) * 0.12
+            ending = previous["text"].rstrip()
+            # A trailing initial ("S.") is a name, not the end of a sentence.
+            closes = ending.endswith((".", ":", "?", "!")) and not re.search(r"(?:^|\s)[A-Z]\.$", ending)
+            shifted = abs(item["x0"] - previous["x0"]) > 8
+            centered = (
+                previous["x0"] > col_left + 8
+                and abs((previous["x0"] + previous["x1"]) / 2 - (col_left + col_right) / 2) < 6
+            )
+            # Ragged-right text and hanging indents keep wrapping; a paragraph ends at
+            # a sentence end that is short or followed by an indent change, or after
+            # a centred line such as a caption.
+            ends_paragraph = (closes and (short or shifted)) or (short and centered)
+            same = kind == current[0] and (kind != "heading" or abs(size - current[5]) < 0.5)
+            new_text_block = kind == "text" and (ends_paragraph or _LIST_MARKER.match(text))
+            new_heading = kind == "heading" and _NUMBERED_HEADING.match(text)
+            max_gap = line_height * (2.5 if kind == "code" else 0.8)
+            if not same or gap > max_gap or new_text_block or new_heading:
+                flush()
+        if current is None:
+            current = [kind, item["top"], item["x0"], [text], item, size]
+        else:
+            current[3].append(item["text"].rstrip() if kind == "code" else text)
+            current[4] = item
+    flush()
+    return out
+
+
 class LayoutPdfConverter:
     def __init__(self, options):
         self.options = options
@@ -187,6 +374,7 @@ class LayoutPdfConverter:
         media_slots: list[PageMediaSlot] = []
         pages: list[_PageRecord] = []
         has_text = False
+        two_column_pages = 0
         with pdfplumber.open(source) as document:
             for number, page in enumerate(document.pages, 1):
                 if number > self.options.max_pdf_pages:
@@ -284,26 +472,47 @@ class LayoutPdfConverter:
                     )
 
                 text_page = page.filter(outside_tables)
-                page_columns: list[list[tuple[float, float, str | _TableBlock]]] = []
                 page_left, page_top, page_right, page_bottom = page.bbox
-                for column in range(self.options.pdf_columns):
-                    left = page_left + (page_right - page_left) * column / self.options.pdf_columns
-                    right = page_left + (page_right - page_left) * (column + 1) / self.options.pdf_columns
-                    region = text_page.crop((left, page_top, right, page_bottom))
-                    lines = region.extract_text_lines(layout=False, strip=False)
-                    ordered: list[tuple[float, float, str | _TableBlock]] = [
-                        (line["top"], line["x0"], line["text"]) for line in lines
+                if self.options.pdf_columns == 1:
+                    regions = [(page_top, page_bottom, None)]
+                elif self.options.pdf_columns == 2:
+                    regions = [(page_top, page_bottom, (page_left + page_right) / 2)]
+                else:
+                    regions = _column_regions(
+                        text_page.extract_words(), page_left, page_right, page_top, page_bottom
+                    )
+                    two_column_pages += any(gutter is not None for *_bounds, gutter in regions)
+                sizes = [float(char["size"]) for char in text_page.chars if char.get("text", "").strip()]
+                body_size = statistics.median(sizes) if sizes else 10.0
+                ordered_page: list[tuple[float, float, str | _TableBlock]] = []
+                for region_top, region_bottom, gutter in regions:
+                    sides = [(page_left, page_right)] if gutter is None else [
+                        (page_left, gutter), (gutter, page_right)
                     ]
-                    ordered.extend(
-                        (table.bbox[1], table.bbox[0], table)
-                        for table in table_blocks
-                        if left <= table.bbox[0] < right
-                    )
-                    ordered.extend(
-                        block for block in image_blocks if left <= block[1] < right
-                    )
-                    ordered.sort(key=lambda item: (item[0], item[1]))
-                    page_columns.append(ordered)
+                    for left, right in sides:
+                        def in_region(obj, left=left, right=right, region_top=region_top, region_bottom=region_bottom):
+                            if obj.get("object_type") != "char":
+                                return True
+                            x = (obj["x0"] + obj["x1"]) / 2
+                            y = (obj["top"] + obj["bottom"]) / 2
+                            return left <= x < right and region_top <= y < region_bottom
+
+                        lines = text_page.filter(in_region).extract_text_lines(layout=False, strip=False)
+                        items: list[tuple[float, float, object]] = [
+                            (line["top"], line["x0"], line) for line in lines
+                        ]
+                        items.extend(
+                            (table.bbox[1], table.bbox[0], table)
+                            for table in table_blocks
+                            if left <= table.bbox[0] < right and region_top <= table.bbox[1] < region_bottom
+                        )
+                        items.extend(
+                            block for block in image_blocks
+                            if left <= block[1] < right and region_top <= block[0] < region_bottom
+                        )
+                        items.sort(key=lambda item: (item[0], item[1]))
+                        ordered_page.extend(_blocks(items, body_size, page.height))
+                page_columns = [ordered_page]
 
                 has_text = has_text or bool(text_page.chars) or any(
                     cell.text
@@ -353,14 +562,18 @@ class LayoutPdfConverter:
             if page.media_token is not None:
                 body = body + ("\n\n" if body else "") + page.media_token
             if body:
-                sections.append(f"## Page {page.number}\n\n{body}")
+                # Readable exports keep page boundaries out of the heading outline.
+                marker = (f"## Page {page.number}" if self.options.metadata_mode == "embedded"
+                          else f"<!-- Page {page.number} -->")
+                sections.append(f"{marker}\n\n{body}")
 
         if not has_text:
             warnings.append("No PDF text layer was extracted. Images are not OCR text.")
-        warnings.append(
-            "PDF text follows page geometry. Choose pdf_columns=2 only for equal-width "
-            "two-column pages; irregular layouts require source review."
-        )
+        if two_column_pages:
+            warnings.append(
+                f"Detected two text columns on {two_column_pages} PDF page(s) from page "
+                "geometry; review the reading order for irregular layouts."
+            )
         return ConversionResult(
             source,
             "pdf",

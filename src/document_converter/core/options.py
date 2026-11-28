@@ -8,7 +8,7 @@ class ConversionOptions:
     text_mode: str = "preserve"
     csv_delimiter: str | None = None
     pdf_mode: str = "pages"
-    pdf_columns: int = 1
+    pdf_columns: int | str = "auto"
     media_placement: str = "context"
     spreadsheet_view: str = "formula"
     metadata_mode: str = "embedded"
@@ -27,8 +27,8 @@ class ConversionOptions:
             raise ValueError("text_mode must be preserve or prose")
         if self.pdf_mode not in {"pages", "images", "text"}:
             raise ValueError("pdf_mode must be pages, images or text")
-        if self.pdf_columns not in {1, 2}:
-            raise ValueError("pdf_columns must be 1 or 2")
+        if self.pdf_columns not in {"auto", 1, 2}:
+            raise ValueError("pdf_columns must be auto, 1 or 2")
         if self.csv_delimiter is not None and len(self.csv_delimiter) != 1:
             raise ValueError("csv_delimiter must be one character")
         if self.spreadsheet_view not in {"formula", "cached"}:
