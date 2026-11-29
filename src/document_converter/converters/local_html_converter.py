@@ -1,14 +1,30 @@
 """Semantic HTML conversion with local assets and untouched pre blocks."""
+import html
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
+import re
 from uuid import uuid4
 
 from bs4 import BeautifulSoup
 from markitdown.converters._html_converter import HtmlConverter
 
+from ..core.encoding import decode_text
 from ..core.models import ConversionResult
 from ..core.serialization import fenced
 from ..embedded_media.converter import MIME_TYPES, encode_image_data_uri
+
+
+HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden", re.I)
+
+
+def protect_scripts(soup, preserved):
+    """Keep superscript/subscript; the Markdown writer would flatten x² to x2."""
+    for node in soup.find_all(["sup", "sub"]):
+        if node.find_parent("pre") is not None or node.find(True) is not None:
+            continue
+        token = "PRESERVEDSCRIPT" + uuid4().hex.upper()
+        preserved[token] = f"<{node.name}>{html.escape(node.get_text(), quote=False)}</{node.name}>"
+        node.replace_with(token)
 
 
 class LocalHtmlConverter:
@@ -16,10 +32,23 @@ class LocalHtmlConverter:
         self.options = options
 
     def convert(self, source: Path):
-        soup = BeautifulSoup(source.read_bytes().decode(self.options.encoding), "html.parser")
+        data = source.read_bytes()
+        text, decode_warning = decode_text(data, self.options.encoding)
+        soup = BeautifulSoup(text, "html.parser")
         warnings, preserved = [], {}
+        if decode_warning:
+            warnings.append(decode_warning)
         for node in soup(["script", "style", "iframe", "object"]):
             node.decompose()
+        if not self.options.include_hidden:
+            hidden = [node for node in soup.find_all(True)
+                      if node.has_attr("hidden") or HIDDEN_STYLE.search(str(node.get("style", "")))]
+            for node in hidden:
+                if not node.decomposed:
+                    node.decompose()
+            if hidden:
+                warnings.append("Hidden HTML elements were skipped.")
+        protect_scripts(soup, preserved)
         for node in soup.find_all("pre"):
             if node.find_parent("table") is not None:
                 continue  # Keep semantic <pre> inside its protected HTML table.
@@ -62,5 +91,6 @@ class LocalHtmlConverter:
                 warnings.append("Complex table preserved as HTML to retain cell spans and nesting.")
         markdown = HtmlConverter().convert_string(str(soup), keep_data_uris=True).markdown
         for token, block in reversed(list(preserved.items())):
-            markdown = markdown.replace(token, "\n\n" + block + "\n")
+            inline = token.startswith("PRESERVEDSCRIPT")
+            markdown = markdown.replace(token, block if inline else "\n\n" + block + "\n")
         return ConversionResult(source, source.suffix[1:], markdown, tuple(dict.fromkeys(warnings)))

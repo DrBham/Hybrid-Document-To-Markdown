@@ -13,6 +13,7 @@ class ConversionOptions:
     spreadsheet_view: str = "formula"
     metadata_mode: str = "embedded"
     sheets: tuple[str, ...] = ()
+    include_hidden: bool = False
     max_archive_entries: int = 10000
     max_uncompressed_bytes: int = 256 * 1024 * 1024
     max_output_bytes: int = 128 * 1024 * 1024

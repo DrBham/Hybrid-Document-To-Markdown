@@ -181,6 +181,9 @@ def _render_table(table: _TableBlock, metadata_mode: str) -> str:
 
 
 # Bullets, [n], 1. / 1) and a. / a); not initials ("A.") or abbreviations ("no.", "vol.").
+# Word gap relative to font size; pdfplumber's fixed 3 pt glues LaTeX words together.
+WORD_GAP = {"x_tolerance_ratio": 0.15}
+
 _LIST_MARKER = re.compile(r"^(?:\[\d+\]|[•∙▪◦·\-–*]|\(?\d{1,2}[.)]|\(?[a-z][.)])\s")
 _NUMBERED_HEADING = re.compile(r"^(\d+(?:\.\d+)*)\.?\s+\S")
 
@@ -212,8 +215,17 @@ def _column_regions(words, left, right, top, bottom):
     best = max(scores)
     if best < 8:
         return [(top, bottom, None)]
-    peak = [lo + index for index, score in enumerate(scores) if score == best]
-    gutter = (peak[0] + peak[-1]) / 2
+    # Use the middle of the longest run of best positions; averaging two separate
+    # gutters would land inside the column between them.
+    runs: list[list[int]] = []
+    for index, score in enumerate(scores):
+        if score == best:
+            if runs and runs[-1][-1] == lo + index - 1:
+                runs[-1].append(lo + index)
+            else:
+                runs.append([lo + index])
+    widest = max(runs, key=len)
+    gutter = (widest[0] + widest[-1]) / 2
 
     spacings = [
         b["x0"] - a["x1"]
@@ -265,6 +277,61 @@ def _column_regions(words, left, right, top, bottom):
         else:
             regions.append((band_top, band_bottom, band_gutter))
     return regions
+
+
+def _split_columns(words, left, right, band_top, band_bottom, depth=0):
+    """Split one column side again when it holds further columns (3 or 4 total)."""
+    inside = [w for w in words if left <= (w["x0"] + w["x1"]) / 2 < right
+              and band_top <= (w["top"] + w["bottom"]) / 2 < band_bottom]
+    if depth >= 1 or not inside:
+        return [(left, right)]
+    for start, end, gutter in _column_regions(inside, left, right, band_top, band_bottom):
+        if gutter is None or end - start < (band_bottom - band_top) * 0.6:
+            continue
+        parts = [
+            [w for w in inside if w["x1"] <= gutter],
+            [w for w in inside if w["x0"] >= gutter],
+        ]
+        gap = min(w["x0"] for w in parts[1]) - max(w["x1"] for w in parts[0]) if all(parts) else 0
+        # Require a real gutter and prose on both sides, so a hanging "[1]"
+        # number column or a table column is never split off.
+        if gap >= 12 and all(len(part) >= 2 * len({round(w["top"]) for w in part}) for part in parts):
+            return (_split_columns(words, left, gutter, band_top, band_bottom, depth + 1)
+                    + _split_columns(words, gutter, right, band_top, band_bottom, depth + 1))
+    return [(left, right)]
+
+
+def _rotated_lines(page):
+    """Rebuild reading lines when a page shows its text sideways or upside down."""
+    chars = [c for c in page.chars if c.get("text", "")]
+    if not chars or sum(1 for c in chars if c.get("upright", True)) >= len(chars) / 2:
+        return None
+    a, b = chars[0]["matrix"][0], chars[0]["matrix"][1]
+    mapped = []
+    for c in chars:
+        if b < 0:  # reads top to bottom
+            along, across = (c["top"], c["bottom"]), (page.width - c["x1"], page.width - c["x0"])
+        elif b > 0:  # reads bottom to top
+            along, across = (page.height - c["bottom"], page.height - c["top"]), (c["x0"], c["x1"])
+        elif a < 0:  # upside down
+            along, across = (page.width - c["x1"], page.width - c["x0"]), (page.height - c["bottom"], page.height - c["top"])
+        else:
+            return None
+        mapped.append({**c, "x0": along[0], "x1": along[1], "top": across[0], "bottom": across[1],
+                       "doctop": across[0], "upright": True, "width": along[1] - along[0]})
+    rows: dict[int, list] = {}
+    for c in sorted(mapped, key=lambda c: (c["top"], c["x0"])):
+        rows.setdefault(round(c["top"] / 3), []).append(c)
+    lines = []
+    for key in sorted(rows):
+        row = sorted(rows[key], key=lambda c: c["x0"])
+        text = row[0]["text"]
+        for previous, current in zip(row, row[1:]):
+            if current["x0"] - previous["x1"] > float(current.get("size", 10)) * 0.15:
+                text += " "
+            text += current["text"]
+        lines.append(" ".join(text.split()))
+    return [line for line in lines if line]
 
 
 def _line_style(line, body_size):
@@ -375,6 +442,7 @@ class LayoutPdfConverter:
         pages: list[_PageRecord] = []
         has_text = False
         two_column_pages = 0
+        rotated_pages = 0
         with pdfplumber.open(source) as document:
             for number, page in enumerate(document.pages, 1):
                 if number > self.options.max_pdf_pages:
@@ -385,7 +453,7 @@ class LayoutPdfConverter:
 
                 table_blocks: list[_TableBlock] = []
                 for detected in detected_tables:
-                    raw_rows = detected.extract()
+                    raw_rows = detected.extract(**WORD_GAP)
                     repaired_rows: list[list[str]] = []
                     repair_count = 0
                     for row in raw_rows:
@@ -478,17 +546,20 @@ class LayoutPdfConverter:
                 elif self.options.pdf_columns == 2:
                     regions = [(page_top, page_bottom, (page_left + page_right) / 2)]
                 else:
-                    regions = _column_regions(
-                        text_page.extract_words(), page_left, page_right, page_top, page_bottom
-                    )
+                    words = text_page.extract_words(**WORD_GAP)
+                    regions = _column_regions(words, page_left, page_right, page_top, page_bottom)
                     two_column_pages += any(gutter is not None for *_bounds, gutter in regions)
                 sizes = [float(char["size"]) for char in text_page.chars if char.get("text", "").strip()]
                 body_size = statistics.median(sizes) if sizes else 10.0
                 ordered_page: list[tuple[float, float, str | _TableBlock]] = []
                 for region_top, region_bottom, gutter in regions:
-                    sides = [(page_left, page_right)] if gutter is None else [
-                        (page_left, gutter), (gutter, page_right)
-                    ]
+                    if gutter is None:
+                        sides = [(page_left, page_right)]
+                    elif self.options.pdf_columns == "auto":
+                        sides = (_split_columns(words, page_left, gutter, region_top, region_bottom)
+                                 + _split_columns(words, gutter, page_right, region_top, region_bottom))
+                    else:
+                        sides = [(page_left, gutter), (gutter, page_right)]
                     for left, right in sides:
                         def in_region(obj, left=left, right=right, region_top=region_top, region_bottom=region_bottom):
                             if obj.get("object_type") != "char":
@@ -497,7 +568,9 @@ class LayoutPdfConverter:
                             y = (obj["top"] + obj["bottom"]) / 2
                             return left <= x < right and region_top <= y < region_bottom
 
-                        lines = text_page.filter(in_region).extract_text_lines(layout=False, strip=False)
+                        lines = text_page.filter(in_region).extract_text_lines(
+                            layout=False, strip=False, **WORD_GAP
+                        )
                         items: list[tuple[float, float, object]] = [
                             (line["top"], line["x0"], line) for line in lines
                         ]
@@ -512,6 +585,13 @@ class LayoutPdfConverter:
                         )
                         items.sort(key=lambda item: (item[0], item[1]))
                         ordered_page.extend(_blocks(items, body_size, page.height))
+                rotated = _rotated_lines(text_page)
+                if rotated is not None:
+                    rotated_pages += 1
+                    ordered_page = [(0.0, 0.0, "\n".join(rotated))] + [
+                        item for item in ordered_page if not isinstance(item[2], str)
+                        or item[2].startswith("HYBRIDPAGE")
+                    ]
                 page_columns = [ordered_page]
 
                 has_text = has_text or bool(text_page.chars) or any(
@@ -567,11 +647,15 @@ class LayoutPdfConverter:
                           else f"<!-- Page {page.number} -->")
                 sections.append(f"{marker}\n\n{body}")
 
+        if rotated_pages:
+            warnings.append(
+                f"Rotated text on {rotated_pages} PDF page(s) was re-ordered line by line; check it."
+            )
         if not has_text:
             warnings.append("No PDF text layer was extracted. Images are not OCR text.")
         if two_column_pages:
             warnings.append(
-                f"Detected two text columns on {two_column_pages} PDF page(s) from page "
+                f"Detected multiple text columns on {two_column_pages} PDF page(s) from page "
                 "geometry; review the reading order for irregular layouts."
             )
         return ConversionResult(

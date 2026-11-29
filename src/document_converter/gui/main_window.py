@@ -335,6 +335,7 @@ class MainWindow(QMainWindow):
                 options=ConversionOptions(
                     pdf_mode="images",
                     metadata_mode="omit",
+                    encoding="auto",
                 )
             )
         )

@@ -13,6 +13,8 @@ from ..core.options import ConversionOptions
 from ..core.serialization import metadata_section
 from ..embedded_media.placement import ImageCollector
 from .docx_structure import HEADING_STYLE_MAP, analyze_docx, restore_structure
+from .local_html_converter import protect_scripts
+from .pptx_source import prepare_pptx
 from .office_structure import presentation_structure
 
 
@@ -53,13 +55,13 @@ class SemanticOfficeConverter:
                     alt = shape._element._nvXxPr.cNvPr.get("descr") or shape.name
                     return "\n" + images.add(data, mime or "image/png", alt) + "\n"
 
-            with source.open("rb") as stream:
-                converted = PositionedPptx().convert(stream, StreamInfo(extension=".pptx"))
-            result = ConversionResult(source, "pptx", converted.markdown, inline_images=tuple(images.images))
+            package, warnings = prepare_pptx(source.read_bytes(), self.options.include_hidden)
+            converted = PositionedPptx().convert(BytesIO(package), StreamInfo(extension=".pptx"))
+            result = ConversionResult(source, "pptx", converted.markdown, warnings, inline_images=tuple(images.images))
             if self.options.metadata_mode == "embedded":
                 result.markdown += "\n\n" + metadata_section(
                     "Presentation source structure",
-                    presentation_structure(source),
+                    presentation_structure(BytesIO(package)),
                     "presentation-structure",
                 )
                 result.warnings += ("Presentation topology and chart source data are preserved in the source-structure appendix; spatial relationships are not inferred.",)
@@ -70,7 +72,7 @@ class SemanticOfficeConverter:
                 data = stream.read()
             return {"src": images.add(data, image.content_type, image.alt_text or "Word document image")}
 
-        structure = analyze_docx(source.read_bytes())
+        structure = analyze_docx(source.read_bytes(), include_hidden=self.options.include_hidden)
         with (BytesIO(structure.package) if structure.package else source.open("rb")) as stream:
             result = mammoth.convert_to_html(stream, style_map=HEADING_STYLE_MAP, include_embedded_style_map=False, convert_image=collect_image)
         soup = BeautifulSoup(result.value, "html.parser")
@@ -102,7 +104,13 @@ class SemanticOfficeConverter:
                 node.replace_with(token)
         for table in soup.find_all("table"):
             _promote_header_row(table)
+        scripts = {}
+        protect_scripts(soup, scripts)
         markdown = HtmlConverter().convert_string(str(soup)).markdown
+        for token, block in scripts.items():
+            markdown = markdown.replace(token, block)
+        for token, block in scripts.items():
+            protected = {key: value.replace(token, block) for key, value in protected.items()}
         # Restore outer blocks before reference tokens captured inside them.
         for token, html in reversed(list(protected.items())):
             markdown = markdown.replace(token, html if token.startswith("OFFICEREFERENCE") else "\n\n" + html + "\n\n")

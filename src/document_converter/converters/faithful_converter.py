@@ -6,6 +6,7 @@ import re
 from datetime import date, datetime, time
 from pathlib import Path
 
+from ..core.encoding import decode_text
 from ..core.models import ConversionResult
 from ..core.options import ConversionOptions
 from ..core.serialization import fenced, metadata_section, table
@@ -19,7 +20,7 @@ class FaithfulConverter:
         suffix = source.suffix.lower()
         if suffix == ".xlsx":
             return self._xlsx(source)
-        text = source.read_bytes().decode(self.options.encoding, errors="strict")
+        text, decode_warning = decode_text(source.read_bytes(), self.options.encoding)
         warnings = ()
         if suffix in {".json", ".xml"}:
             markdown = fenced(text, suffix[1:])
@@ -39,7 +40,7 @@ class FaithfulConverter:
                             candidates.append(candidate)
                     delimiter = candidates[0] if len(candidates) == 1 else ","
                     if len(candidates) != 1:
-                        warnings = ("CSV delimiter could not be inferred; comma was used. Set csv_delimiter explicitly if needed.",)
+                        warnings += ("CSV delimiter could not be inferred; comma was used. Set csv_delimiter explicitly if needed.",)
             rows = []
             count = 0
             for row in csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True):
@@ -55,7 +56,16 @@ class FaithfulConverter:
             if self.options.text_mode == "prose":
                 paragraphs = re.split(r"\n[ \t]*\n", text.replace("\r\n", "\n").replace("\r", "\n"))
                 markdown = "\n\n".join(" ".join(line.strip() for line in paragraph.splitlines()) for paragraph in paragraphs if paragraph.strip())
-                warnings = ("Explicit prose mode normalizes whitespace; use preserve mode for code, logs and exact formatting.",)
+                warnings += ("Explicit prose mode normalizes whitespace; use preserve mode for code, logs and exact formatting.",)
+        if decode_warning:
+            warnings += (decode_warning,)
+        if suffix == ".json":
+            try:
+                json.loads(text)
+            except ValueError:
+                warnings += ("The JSON is not valid; its text was kept unchanged.",)
+        if not text.strip():
+            warnings += ("The source file has no text.",)
         return ConversionResult(source, suffix[1:], markdown, warnings)
 
     def _xlsx(self, source):
@@ -79,6 +89,20 @@ class FaithfulConverter:
             for sheet in formulas:
                 if self.options.sheets and sheet.title not in self.options.sheets:
                     continue
+                keep_hidden = self.options.include_hidden or sheet.title in self.options.sheets
+                if sheet.sheet_state != "visible" and not keep_hidden:
+                    warnings.append(f"Hidden worksheet skipped: {sheet.title}")
+                    continue
+                hidden_rows = set() if self.options.include_hidden else {
+                    index for index, dimension in sheet.row_dimensions.items() if dimension.hidden
+                }
+                hidden_columns = set() if self.options.include_hidden else {
+                    index
+                    for dimension in sheet.column_dimensions.values() if dimension.hidden
+                    for index in range(dimension.min or 1, (dimension.max or dimension.min or 1) + 1)
+                }
+                if hidden_rows or hidden_columns:
+                    warnings.append(f"Hidden rows or columns skipped in worksheet: {sheet.title}")
                 count += sheet.max_row * sheet.max_column
                 if count > self.options.max_cells:
                     raise ValueError("Workbook exceeds max_cells; narrow the source data range")
@@ -92,7 +116,11 @@ class FaithfulConverter:
                 for row in sheet.iter_rows():
                     cached_row = next(cached_rows, ())
                     values = []
+                    if row and row[0].row in hidden_rows:
+                        continue
                     for column_index, cell in enumerate(row):
+                        if column_index + 1 in hidden_columns:
+                            continue
                         value = cell.value
                         display = "" if value is None else (value.isoformat() if isinstance(value, (date, datetime, time)) else str(value))
                         values.append(display)

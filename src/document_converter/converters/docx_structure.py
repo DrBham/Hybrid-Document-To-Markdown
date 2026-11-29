@@ -499,7 +499,19 @@ def _fill_alt_text(root, styles):
     return changed
 
 
-def analyze_docx(data):
+def _remove_hidden_runs(root):
+    """Drop w:vanish runs, which Word never shows or prints."""
+    removed = False
+    for run in list(root.iter(w("r"))):
+        properties = run.find(w("rPr"))
+        vanish = None if properties is None else properties.find(w("vanish"))
+        if vanish is not None and _on(vanish):
+            run.getparent().remove(run)
+            removed = True
+    return removed
+
+
+def analyze_docx(data, include_hidden=False):
     """Return a rewritten DOCX package when Word structure needs to be exposed."""
     with ZipFile(BytesIO(data)) as archive:
         names = set(archive.namelist())
@@ -510,11 +522,12 @@ def analyze_docx(data):
         styles = _Styles(_parse(archive.read("word/styles.xml")) if "word/styles.xml" in names else None)
         result = DocxStructure()
 
+        hidden = False if include_hidden else _remove_hidden_runs(root)
         fell_back = _replace_equations(root, result)
         labels = _label_lists(root, numbering, styles, result)
         changed = _apply_bold_overrides(root)
         changed = _mark_headings(root, labels, styles) or changed
-        changed = _fill_alt_text(root, styles) or changed
+        changed = _fill_alt_text(root, styles) or changed or hidden
 
         if not result.lists and not result.math and not changed:
             return DocxStructure()
@@ -527,6 +540,8 @@ def analyze_docx(data):
         result.package = output.getvalue()
         if fell_back:
             result.warnings = ("Some Word equations could not be converted to LaTeX; their plain text was kept.",)
+        if hidden:
+            result.warnings += ("Hidden Word text was skipped.",)
         return result
 
 

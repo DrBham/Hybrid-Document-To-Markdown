@@ -30,6 +30,7 @@ Hybrid Document to Markdown turns Word, PDF, Office, web, and text files into Ma
 - One self-contained `.md` file per document, with images embedded as Base64.
 - Headings, numbered lists, tables, footnotes, and Word equations (as LaTeX) carry over when the source defines them.
 - Batches of same-type files convert together, and one failed file does not stop the rest.
+- Hidden sheets, slides, and text are left out, with a warning that names what was skipped.
 - A preview shows the Markdown before you copy or save it.
 - Each conversion runs in a separate process, so the window stays responsive and a stuck file times out after 120 seconds.
 

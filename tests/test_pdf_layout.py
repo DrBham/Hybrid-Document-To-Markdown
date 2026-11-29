@@ -40,7 +40,7 @@ def test_two_columns_read_left_then_right_below_a_full_width_header(tmp_path):
     assert "left line 0 keeps the first column left line 1" in markdown
     assert "width before the columns start and its second line" in markdown
     assert "\n1\n" not in markdown + "\n"  # footer page number dropped
-    assert any("two text columns" in warning for warning in result.warnings)
+    assert any("multiple text columns" in warning for warning in result.warnings)
 
 
 def test_forced_single_column_keeps_rows_together(tmp_path):
@@ -66,7 +66,7 @@ def test_single_column_text_with_a_chance_gap_is_not_split(tmp_path):
     positions = [markdown.index(value) for value in
                  ["row 3 begins", "row 3 ends", "row 4 begins", "row 4 ends", "row 5 begins", "row 5 ends"]]
     assert positions == sorted(positions)
-    assert not any("two text columns" in warning for warning in result.warnings)
+    assert not any("multiple text columns" in warning for warning in result.warnings)
 
 
 def test_page_markers_stay_out_of_the_readable_heading_outline(tmp_path):

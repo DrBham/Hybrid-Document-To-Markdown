@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — Stress-test fixes
+
+- Keep word spaces in tightly set PDFs (LaTeX papers) by measuring word gaps relative to font size, including table cells.
+- Keep superscripts and subscripts in DOCX, PPTX, and HTML as `<sup>` / `<sub>`.
+- Read three- and four-column PDF pages in order, and re-order sideways or upside-down page text with a warning.
+- Read UTF-16/32 files with a byte-order mark; the GUI also detects legacy encodings (cp1252, Shift-JIS, and others) and warns. The API stays strict unless `encoding="auto"`.
+- Skip hidden worksheets, rows, columns, slides, Word text, and HTML elements by default, with a warning; `include_hidden=True` keeps them.
+- Warn on empty text sources and invalid JSON.
+
 ## Unreleased — PDF reading order
 
 - Detect two text columns per PDF page from word geometry (`pdf_columns="auto"`, now the default); full-width bands such as titles and abstracts stay whole. `pdf_columns=1` or `2` still forces the layout.
