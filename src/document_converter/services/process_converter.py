@@ -41,6 +41,9 @@ class ProcessConverter:
         self.scratch_root = scratch_root
 
     def _command(self, request):
+        if getattr(sys, "frozen", False):
+            # Packaged app: the executable itself runs the worker (see __main__.run).
+            return [sys.executable, "--conversion-worker", str(request)]
         return [sys.executable, "-m", "document_converter.services.conversion_worker", str(request)]
 
     def convert(self, source: Path, *, cancelled: Event | None = None):

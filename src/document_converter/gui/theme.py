@@ -1,11 +1,13 @@
 """Pixel theme tokens, font loading, and Qt stylesheet."""
 
+import sys
 from pathlib import Path
 
 from PySide6.QtGui import QFontDatabase
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
+# A PyInstaller build unpacks bundled assets under sys._MEIPASS.
+PROJECT_ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[3]))
 APP_LOGO_PATH = PROJECT_ROOT / "assets" / "branding" / "app-logo.png"
 
 

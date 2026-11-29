@@ -6,10 +6,10 @@
 
 A Windows desktop app that converts local documents into one clean Markdown file, with images kept inside.
 
-[![Tests](https://img.shields.io/badge/tests-244%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
-[![Python](https://img.shields.io/badge/python-3.13-3776AB?style=flat-square&logo=python&logoColor=white)](#-quick-start)
+[![Tests](https://img.shields.io/badge/tests-260%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
+[![Python](https://img.shields.io/badge/python-3.13-3776AB?style=flat-square&logo=python&logoColor=white)](#-run-from-source)
 [![PySide6](https://img.shields.io/badge/PySide6-6.12-41CD52?style=flat-square&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
-[![Platform](https://img.shields.io/badge/platform-Windows-0078D4?style=flat-square&logo=windows&logoColor=white)](#-quick-start)
+[![Platform](https://img.shields.io/badge/platform-Windows-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-F59E0B?style=flat-square)](LICENSE)
 
 </div>
@@ -34,7 +34,24 @@ Hybrid Document to Markdown turns Word, PDF, Office, web, and text files into Ma
 - A preview shows the Markdown before you copy or save it.
 - Each conversion runs in a separate process, so the window stays responsive and a stuck file times out after 120 seconds.
 
-## 🚀 Quick start
+## ⬇️ Download
+
+The portable build runs on 64-bit Windows 10 or 11 and needs no Python.
+
+1. Open the [latest release](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases/latest) and download `HybridDocToMarkdown-<version>-beta-windows-x64.zip` (about 85 MB).
+2. Extract the zip to any folder (about 195 MB).
+3. Run `HybridDocToMarkdown.exe` inside the extracted `HybridDocToMarkdown` folder.
+
+> [!IMPORTANT]
+> The app is not code-signed yet, so Windows SmartScreen may say it "protected your PC". Choose **More info**, then **Run anyway**.
+
+To check that the download is intact, compare its hash with the `.sha256` file on the release page:
+
+```powershell
+Get-FileHash .\HybridDocToMarkdown-0.1.0-beta-windows-x64.zip -Algorithm SHA256
+```
+
+## 🚀 Run from source
 
 You need Windows 10 or 11, Python 3.13, and Git. Dependencies are installed locally and are not stored in this repository.
 
@@ -198,7 +215,7 @@ python -m pytest -q
 Expected last line:
 
 ```text
-244 passed
+260 passed
 ```
 
 The benchmark converts a generated corpus in fresh processes and exits non-zero if any check fails:
@@ -209,6 +226,19 @@ python tools/evaluate_q5.py --repeat 3 --output benchmark-result.json
 
 The latest recorded run is in [docs/benchmarks/q6-final-windows.json](docs/benchmarks/q6-final-windows.json).
 
+<details>
+<summary>Build the portable release</summary>
+
+```powershell
+python -m pip install pyinstaller
+python tools/build_release.py
+python tools/smoke_release.py dist/HybridDocToMarkdown/HybridDocToMarkdown.exe <folder-with-sample-files>
+```
+
+`build_release.py` writes the app folder to `dist/` and the zip plus its `.sha256` to `release/`. `smoke_release.py` starts the packaged window off screen and converts every file in the sample folder with the packaged parser; it exits non-zero on any failure.
+
+</details>
+
 ## ⚠️ Limitations
 
 > [!WARNING]
@@ -217,7 +247,7 @@ The latest recorded run is in [docs/benchmarks/q6-final-windows.json](docs/bench
 - Images are kept, not described. There is no OCR.
 - A batch accepts one file type at a time, and files over 100 MiB are rejected.
 - Encrypted or damaged files may fail to convert.
-- No packaged installer exists yet.
+- The release is a portable zip; a Setup installer is not available yet.
 
 ## 🗺️ Roadmap
 
@@ -226,7 +256,8 @@ The latest recorded run is in [docs/benchmarks/q6-final-windows.json](docs/bench
 | Conversion core | Ten extensions, desktop app, embedded images | ✅ |
 | Quality hardening | Fidelity, reliability, and benchmark gate ([final audit](docs/Q6_FINAL_AUDIT.md)) | ✅ |
 | Word fidelity | Equations, list numbering, headings, image alt text | ✅ |
-| Windows release | Installer and GitHub release | 🔜 |
+| Portable release | Windows zip on GitHub Releases (v0.1.0-beta) | ✅ |
+| Windows installer | Setup.exe with Start menu entry and uninstaller | 🔜 |
 
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
 

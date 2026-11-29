@@ -51,6 +51,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import __version__
 from ..core.models import BatchConversionResult, FileConversionOutcome
 from ..core.options import ConversionOptions
 from ..core.validator import SUPPORTED_FORMATS
@@ -346,7 +347,7 @@ class MainWindow(QMainWindow):
         self._thread: QThread | None = None
         self._worker: ConversionWorker | None = None
 
-        self.setWindowTitle("Hybrid Document to Markdown")
+        self.setWindowTitle(f"Hybrid Document to Markdown {__version__}")
         if APP_LOGO_PATH.exists():
             self.setWindowIcon(QIcon(str(APP_LOGO_PATH)))
         self.setMinimumSize(1080, 720)

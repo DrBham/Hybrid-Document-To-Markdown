@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-beta — First portable release
+
+- Ship a portable Windows build (PyInstaller folder in a zip, about 85 MB) with a SHA256 checksum; no Python needed.
+- Packaged app runs its parser worker through the executable (`--conversion-worker`) and finds bundled fonts and logo; `--self-test` checks the window builds.
+- Slim dependencies: PySide6-Essentials instead of full PySide6, no pandas-based markitdown `[xlsx]` extra; drop unused Qt translations, software OpenGL, network plugins, and Pillow AVIF from the build.
+- Show the version (0.1.0) in the window title; add `tools/build_release.py` and `tools/smoke_release.py`.
+
 ## Unreleased — Stress-test fixes
 
 - Keep word spaces in tightly set PDFs (LaTeX papers) by measuring word gaps relative to font size, including table cells.
