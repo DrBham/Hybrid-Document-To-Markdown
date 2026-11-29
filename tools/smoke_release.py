@@ -1,6 +1,8 @@
 """Smoke-test a built release: start the GUI offscreen and convert one file per format.
 
-    python tools/smoke_release.py dist/HybridDocToMarkdown/HybridDocToMarkdown.exe SAMPLE_DIR
+    python tools/smoke_release.py dist/HybridDocToMarkdown/HybridDocToMarkdown.exe [SAMPLE_DIR]
+
+Without SAMPLE_DIR it generates one fixture per format from tools/q5_corpus.py.
 """
 import json
 import os
@@ -10,8 +12,19 @@ import tempfile
 import time
 from pathlib import Path
 
-exe, samples = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
+exe = Path(sys.argv[1]).resolve()
 failures = 0
+if len(sys.argv) > 2:
+    samples = Path(sys.argv[2])
+else:
+    sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "src"), str(Path(__file__).resolve().parents[1])]
+    from tools.q5_corpus import FORMATS, build
+
+    samples = Path(tempfile.mkdtemp(prefix="hdm-smoke-"))
+    for case in FORMATS:
+        made = Path(tempfile.mkdtemp(prefix=case + "-"))
+        source = build(made, case)[0]
+        (samples / source.name.replace("fixture", case)).write_bytes(source.read_bytes())
 
 try:
     code = subprocess.run([str(exe), "--self-test"], timeout=60).returncode

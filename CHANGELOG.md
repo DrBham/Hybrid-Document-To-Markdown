@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0-beta.2 — Trusted builds
+
+- Build releases with GitHub Actions from the tagged source: install pinned dependencies, run the tests, build, smoke-test the packaged app, attach a signed build-provenance attestation, and create a draft release. The workflow fails if the tag and app version differ.
+- Add Windows file properties to the executable (product name, version, author, MIT copyright).
+- Smoke test generates one fixture per format when no sample folder is given.
+- README: Privacy and trust section (no network use, file handling, verifying downloads with SHA256 and gh attestation verify).
+- Version follows Semantic Versioning; this release is 0.1.0-beta.2 and the zip name carries the full version.
+
 ## 0.1.0-beta — First portable release
 
 - Ship a portable Windows build (PyInstaller folder in a zip, about 85 MB) with a SHA256 checksum; no Python needed.

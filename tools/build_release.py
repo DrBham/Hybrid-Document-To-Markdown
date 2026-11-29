@@ -31,12 +31,36 @@ def icon() -> Path:
     return target
 
 
+def version_file() -> Path:
+    """Windows file properties: product name, version, author (Explorer > Properties > Details)."""
+    numbers = tuple(int(part) for part in __version__.split("-")[0].split(".")) + (0,)
+    target = BUILD / "version_info.txt"
+    target.write_text(f"""VSVersionInfo(
+  ffi=FixedFileInfo(filevers={numbers}, prodvers={numbers}, mask=0x3f, flags=0x0, OS=0x40004,
+                    fileType=0x1, subtype=0x0, date=(0, 0)),
+  kids=[
+    StringFileInfo([StringTable('040904B0', [
+      StringStruct('CompanyName', 'DrBham'),
+      StringStruct('FileDescription', 'Hybrid Document to Markdown'),
+      StringStruct('FileVersion', '{__version__}'),
+      StringStruct('InternalName', '{NAME}'),
+      StringStruct('LegalCopyright', 'Copyright (c) DrBham. MIT License.'),
+      StringStruct('OriginalFilename', '{NAME}.exe'),
+      StringStruct('ProductName', 'Hybrid Document to Markdown'),
+      StringStruct('ProductVersion', '{__version__}')])]),
+    VarFileInfo([VarStruct('Translation', [1033, 1200])])
+  ]
+)
+""", encoding="utf-8")
+    return target
+
+
 def build() -> Path:
     command = [
         sys.executable, "-m", "PyInstaller", str(ROOT / "packaging" / "launcher.py"),
         "--name", NAME, "--onedir", "--windowed", "--noconfirm", "--clean",
         "--distpath", str(DIST), "--workpath", str(BUILD / "pyinstaller"), "--specpath", str(BUILD),
-        "--paths", str(ROOT / "src"), "--icon", str(icon()),
+        "--paths", str(ROOT / "src"), "--icon", str(icon()), "--version-file", str(version_file()),
         "--add-data", f"{ROOT / 'assets'};assets",
         # Data files loaded at runtime by parsers (models, CMaps, templates).
         "--collect-data", "magika", "--collect-data", "pdfminer",
@@ -65,7 +89,7 @@ def build() -> Path:
 
 def package(folder: Path) -> tuple[Path, str]:
     RELEASE.mkdir(exist_ok=True)
-    archive = RELEASE / f"{NAME}-{__version__}-beta-windows-x64.zip"
+    archive = RELEASE / f"{NAME}-{__version__}-windows-x64.zip"
     with ZipFile(archive, "w", ZIP_DEFLATED, compresslevel=9) as target:
         for path in sorted(folder.rglob("*")):
             if path.is_file():

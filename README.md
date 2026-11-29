@@ -38,7 +38,7 @@ Hybrid Document to Markdown turns Word, PDF, Office, web, and text files into Ma
 
 The portable build runs on 64-bit Windows 10 or 11 and needs no Python.
 
-1. Open the [latest release](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases/latest) and download `HybridDocToMarkdown-<version>-beta-windows-x64.zip` (about 85 MB).
+1. Open the [latest release](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases/latest) and download `HybridDocToMarkdown-<version>-windows-x64.zip` (about 85 MB).
 2. Extract the zip to any folder (about 195 MB).
 3. Run `HybridDocToMarkdown.exe` inside the extracted `HybridDocToMarkdown` folder.
 
@@ -48,7 +48,19 @@ The portable build runs on 64-bit Windows 10 or 11 and needs no Python.
 To check that the download is intact, compare its hash with the `.sha256` file on the release page:
 
 ```powershell
-Get-FileHash .\HybridDocToMarkdown-0.1.0-beta-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\HybridDocToMarkdown-<version>-windows-x64.zip -Algorithm SHA256
+```
+
+## 🔒 Privacy and trust
+
+- **No network use.** The app opens no network connections. Conversion runs in a separate process that blocks Python network access, and links or remote images inside documents are never fetched.
+- **Your files stay where you put them.** The app reads only the files you add, writes Markdown only when you press **Save Markdown**, and deletes the worker's temporary files after each conversion.
+- **Built in public.** From v0.1.0-beta.2 on, each release is built by [GitHub Actions](.github/workflows/release.yml) from the tagged source, tested, smoke-tested as a packaged app, and published with a signed build-provenance attestation.
+
+To confirm a download came from that workflow, use the [GitHub CLI](https://cli.github.com/):
+
+```powershell
+gh attestation verify .\HybridDocToMarkdown-<version>-windows-x64.zip --repo DrBham/Hybrid-Document-To-Markdown
 ```
 
 ## 🚀 Run from source
