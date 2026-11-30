@@ -9,7 +9,8 @@ A Windows desktop app that converts local documents into one clean Markdown file
 [![Tests](https://img.shields.io/badge/tests-260%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
 [![Python](https://img.shields.io/badge/python-3.13-3776AB?style=flat-square&logo=python&logoColor=white)](#-run-from-source)
 [![PySide6](https://img.shields.io/badge/PySide6-6.12-41CD52?style=flat-square&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
-[![Platform](https://img.shields.io/badge/platform-Windows-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases/latest)
+[![Release](https://img.shields.io/github/v/release/DrBham/Hybrid-Document-To-Markdown?include_prereleases&style=flat-square&color=B59A68)](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases)
+[![Platform](https://img.shields.io/badge/platform-Windows-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases)
 [![License](https://img.shields.io/badge/license-MIT-F59E0B?style=flat-square)](LICENSE)
 
 </div>
@@ -36,9 +37,9 @@ Hybrid Document to Markdown turns Word, PDF, Office, web, and text files into Ma
 
 ## ⬇️ Download
 
-The portable build runs on 64-bit Windows 10 or 11 and needs no Python.
+The portable build runs on 64-bit Windows 10 or 11 and needs no Python. Current version: **0.1.0-beta.2** (beta).
 
-1. Open the [latest release](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases/latest) and download `HybridDocToMarkdown-<version>-windows-x64.zip` (about 85 MB).
+1. Open [v0.1.0-beta.2](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases/tag/v0.1.0-beta.2), or the [list of all releases](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases), and download `HybridDocToMarkdown-<version>-windows-x64.zip` (about 87 MB).
 2. Extract the zip to any folder (about 195 MB).
 3. Run `HybridDocToMarkdown.exe` inside the extracted `HybridDocToMarkdown` folder.
 
@@ -247,7 +248,14 @@ python tools/build_release.py
 python tools/smoke_release.py dist/HybridDocToMarkdown/HybridDocToMarkdown.exe <folder-with-sample-files>
 ```
 
-`build_release.py` writes the app folder to `dist/` and the zip plus its `.sha256` to `release/`. `smoke_release.py` starts the packaged window off screen and converts every file in the sample folder with the packaged parser; it exits non-zero on any failure.
+`build_release.py` writes the app folder to `dist/` and the zip plus its `.sha256` to `release/`. `smoke_release.py` starts the packaged window off screen and converts every file in the sample folder (or one generated sample per format when no folder is given) with the packaged parser; it exits non-zero on any failure.
+
+Published releases are built by CI instead. Versions follow [Semantic Versioning](https://semver.org/): set `__version__` in `src/document_converter/__init__.py`, commit, then push a matching tag. The workflow refuses a tag that differs from `__version__` and creates a draft release to review and publish.
+
+```powershell
+git tag v<version>
+git push origin v<version>
+```
 
 </details>
 
@@ -269,7 +277,9 @@ python tools/smoke_release.py dist/HybridDocToMarkdown/HybridDocToMarkdown.exe <
 | Quality hardening | Fidelity, reliability, and benchmark gate ([final audit](docs/Q6_FINAL_AUDIT.md)) | ✅ |
 | Word fidelity | Equations, list numbering, headings, image alt text | ✅ |
 | Portable release | Windows zip on GitHub Releases (v0.1.0-beta) | ✅ |
+| Trusted builds | Releases built by GitHub Actions with build provenance and file version info (v0.1.0-beta.2) | ✅ |
 | Windows installer | Setup.exe with Start menu entry and uninstaller | 🔜 |
+| Code signing | Signed executable to reduce SmartScreen warnings | 🔜 |
 
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
 
