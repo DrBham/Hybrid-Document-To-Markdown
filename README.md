@@ -19,6 +19,10 @@ A Windows desktop app that converts local documents into one clean Markdown file
   <img src="docs/images/app-window.png" alt="The app after converting an HTML report: the file list shows it as Converted, and the preview shows the resulting Markdown headings, numbered list, and table" width="900">
 </p>
 
+## 💡 In plain words
+
+You give the app a document, for example a Word report with a table and a photo. It gives back one text file in Markdown, a simple format that AI chat tools and note apps read well. The text, headings, tables, and pictures stay together in that one file. Everything happens on your own computer, so the document never leaves it.
+
 ## 🔎 Overview
 
 Hybrid Document to Markdown turns Word, PDF, Office, web, and text files into Markdown that people and LLMs can read. It runs entirely on your computer, with no cloud service, account, or API key. Each document becomes one `.md` file, and its images travel inside that file as Base64.
@@ -110,17 +114,39 @@ You need Windows 10 or 11, Python 3.13, and Git. Dependencies are installed loca
 
 ## 🔬 Try it
 
-This small Word document has a heading, a paragraph, a numbered list, a table, and an equation:
+These scenarios take about 10 minutes and use two Word documents of your own (any `.docx` files) plus one `.csv` file. Every result below was checked on 2026-12-01 by driving the app's window from a script, off screen.
 
-| Word element | Content |
-|---|---|
-| Heading 1 | Quarterly results |
-| Paragraph | Revenue grew in every region. |
-| Numbered list | North, South |
-| Table | Region / Growth, North / 12% |
-| Paragraph with an equation | Growth rate: new over old, as a Word fraction |
+### Scenario 1: Convert Word documents and save the Markdown
 
-The app produces this Markdown:
+1. In **File type**, pick **Word document (.docx)**.
+   ✅ The line under it reads *Browse filter: .DOCX*.
+2. Click **Choose files** and pick your two `.docx` files. You can also drop them onto the **Add documents** card.
+   ✅ **Selected files** shows *2 files selected · .DOCX batch*, and both rows say *Pending*.
+3. Click **Convert files**.
+   ✅ Each row changes to *Converted* (or *Converted with warnings*), a notice says *Converted 2 files — ready to save*, and **Markdown preview** shows the first file.
+4. Check the folder in **Conversion and output**, or click **Choose folder** to pick another one. The default is `Documents\Markdown Output`.
+5. Click **Save Markdown**.
+   ✅ Both rows change to *Saved*, a notice says *Saved 2 files to …*, and the folder now holds one `.md` file per document.
+
+### Scenario 2: Review a result and copy it
+
+1. Click a row in **Selected files**.
+   ✅ **Markdown preview** shows that file's Markdown.
+2. If the row says *Converted with warnings*, click the yellow **1 warning** chip under the preview.
+   ✅ A dialog lists the notes, for example that hidden Word text was skipped. Warnings are not errors; the file is saved normally.
+3. Click **Copy**.
+   ✅ The button shows *Copied!* for a moment, and the full Markdown is on your clipboard, ready to paste into a chat or note.
+
+### Scenario 3: One file type per batch
+
+1. Drop a `.docx` file and a `.csv` file onto the window at the same time.
+   ✅ A message explains that dropped files use different formats and asks for one file type per batch.
+2. Click **Clear all**.
+   ✅ The list empties and reads *0 files selected*, ready for a new batch.
+
+### Example result
+
+A Word file with a heading, a paragraph, a numbered list, a table, and an equation becomes this Markdown:
 
 ```markdown
 # Quarterly results
@@ -137,6 +163,18 @@ Revenue grew in every region.
 Growth rate: $\frac{new}{old}$
 ```
 
+### If something goes wrong
+
+| Symptom | Fix |
+|---|---|
+| Windows shows "Windows protected your PC" | The app is not code-signed yet. Choose **More info**, then **Run anyway**. |
+| *Dropped files use different formats* | Add one file type per batch; click **Clear all** before switching types. |
+| The file picker does not show your files | Pick the matching **File type** first; dropping files works for any supported type. |
+| A scanned PDF gives images but no text | The app does not read text from pictures (no OCR). |
+| A row says *Failed* | Click it to read the reason. Encrypted, damaged, or over-100 MiB files cannot be converted. |
+
+To start over, click **Clear all**. Saved `.md` files stay in the output folder until you delete them; when you save again, the app asks before overwriting files with the same name.
+
 ## 🗂️ Supported formats
 
 | Format | Extensions | What carries over | Status |
@@ -147,19 +185,13 @@ Growth rate: $\frac{new}{old}$
 | Excel | `.xlsx` | Cell values, formulas, images by cell anchor | ✅ |
 | Text and data | `.txt`, `.csv`, `.json`, `.xml` | Source text, unchanged | ✅ |
 | Web | `.html`, `.htm` | Text, tables, preformatted blocks | ✅ |
-| Scanned PDF | `.pdf` (image only) | No OCR, so no text | ❌ |
+| Scanned PDF | `.pdf` (image only) | Page images are kept; text is not extracted (no OCR) | ⚠️ |
 
 ## 🧭 Usage
 
-1. Add documents with **Choose files** or by dropping them onto the window.
-2. Convert them. Each file shows its status in the list.
-3. Open a result in the preview.
-4. Save the Markdown to the output folder.
-
-> [!TIP]
-> A file marked *Converted with warnings* converted fine. Click the warnings chip under the preview to see what is worth a quick check.
-
-**Cancel conversion** stops a running batch and keeps the files that already finished.
+- **Cancel conversion** appears while a batch runs. It stops the current file and keeps the files that already finished.
+- From the keyboard, press **Tab** until the **Add documents** card is focused, then **Enter** or **Space** opens the file picker.
+- The app writes nothing except the `.md` files you save. If a file with the same name already exists, it asks whether to overwrite it, keep it, or cancel.
 
 <details>
 <summary>Use the converter from Python</summary>
@@ -250,7 +282,7 @@ python tools/smoke_release.py dist/HybridDocToMarkdown/HybridDocToMarkdown.exe <
 
 `build_release.py` writes the app folder to `dist/` and the zip plus its `.sha256` to `release/`. `smoke_release.py` starts the packaged window off screen and converts every file in the sample folder (or one generated sample per format when no folder is given) with the packaged parser; it exits non-zero on any failure.
 
-Published releases are built by CI instead. Versions follow [Semantic Versioning](https://semver.org/): set `__version__` in `src/document_converter/__init__.py`, commit, then push a matching tag. The workflow refuses a tag that differs from `__version__` and creates a draft release to review and publish.
+Published releases are built by GitHub Actions instead. Versions follow [Semantic Versioning](https://semver.org/): set `__version__` in `src/document_converter/__init__.py`, commit, then push a matching tag. The workflow refuses a tag that differs from `__version__` and creates a draft release to review and publish.
 
 ```powershell
 git tag v<version>
@@ -282,6 +314,19 @@ git push origin v<version>
 | Code signing | Signed executable to reduce SmartScreen warnings | 🔜 |
 
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
+
+## 📖 Glossary
+
+| Term | Meaning |
+|---|---|
+| Markdown (`.md`) | A plain-text format that marks headings, lists, and tables with simple symbols such as `#` and `-`. |
+| LLM | A large language model, the kind of AI behind chat assistants. |
+| Base64 | A way to write a picture as plain text so it can live inside the `.md` file. |
+| OCR | Optical character recognition: reading text out of a picture. This app does not do it. |
+| LaTeX | A text notation for math formulas, such as `\frac{a}{b}` for a fraction. |
+| SHA256 hash | A fingerprint of a file; if one byte changes, the fingerprint changes. |
+| SmartScreen | The Windows feature that warns about apps it does not know yet. |
+| Build provenance | A signed record, kept by GitHub, of which source code and workflow produced a download. |
 
 ## 📄 License
 
