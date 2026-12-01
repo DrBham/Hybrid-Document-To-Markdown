@@ -299,7 +299,7 @@ git push origin v<version>
 - Images are kept, not described. There is no OCR.
 - A batch accepts one file type at a time, and files over 100 MiB are rejected.
 - Encrypted or damaged files may fail to convert.
-- The release is a portable zip; a Setup installer is not available yet.
+- The app ships as a portable zip with no installer: to remove it, delete its folder.
 
 ## 🗺️ Roadmap
 
@@ -310,7 +310,6 @@ git push origin v<version>
 | Word fidelity | Equations, list numbering, headings, image alt text | ✅ |
 | Portable release | Windows zip on GitHub Releases (v0.1.0-beta) | ✅ |
 | Trusted builds | Releases built by GitHub Actions with build provenance and file version info (v0.1.0-beta.2) | ✅ |
-| Windows installer | Setup.exe with Start menu entry and uninstaller | 🔜 |
 | Code signing | Signed executable to reduce SmartScreen warnings | 🔜 |
 
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
