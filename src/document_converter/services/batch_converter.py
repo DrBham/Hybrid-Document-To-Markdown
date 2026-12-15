@@ -1,6 +1,6 @@
 """Same-extension batch conversion service."""
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from threading import Event
 
@@ -33,8 +33,15 @@ class BatchConverter:
     def reset_cancellation(self) -> None:
         self._cancelled.clear()
 
-    def convert(self, file_paths: Iterable[Path]) -> BatchConversionResult:
-        """Convert a non-empty batch whose extensions all match."""
+    def convert(
+        self,
+        file_paths: Iterable[Path],
+        on_outcome: Callable[[FileConversionOutcome], None] | None = None,
+    ) -> BatchConversionResult:
+        """Convert a non-empty batch whose extensions all match.
+
+        ``on_outcome`` is called after each file so a caller can show progress.
+        """
 
         paths = tuple(Path(path) for path in file_paths)
 
@@ -53,27 +60,22 @@ class BatchConverter:
 
         for path in paths:
             if self._cancelled.is_set():
-                outcomes.append(FileConversionOutcome(source_path=path, error="Cancelled before conversion"))
-                continue
-            try:
-                result = (self._process.convert(path, cancelled=self._cancelled)
-                          if self._process is not None else self._router.convert(path))
-            except Exception as exc:
-                outcomes.append(
-                    FileConversionOutcome(
-                        source_path=path,
-                        error=f"{type(exc).__name__}: {exc}",
-                    )
-                )
+                outcome = FileConversionOutcome(source_path=path, error="Cancelled before conversion")
             else:
-                outcomes.append(
-                    FileConversionOutcome(
-                        source_path=path,
-                        result=result,
-                    )
-                )
+                outcome = self._convert_one(path)
+            outcomes.append(outcome)
+            if on_outcome is not None:
+                on_outcome(outcome)
 
         return BatchConversionResult(
             extension=extension,
             outcomes=tuple(outcomes),
         )
+
+    def _convert_one(self, path: Path) -> FileConversionOutcome:
+        try:
+            result = (self._process.convert(path, cancelled=self._cancelled)
+                      if self._process is not None else self._router.convert(path))
+        except Exception as exc:
+            return FileConversionOutcome(source_path=path, error=f"{type(exc).__name__}: {exc}")
+        return FileConversionOutcome(source_path=path, result=result)

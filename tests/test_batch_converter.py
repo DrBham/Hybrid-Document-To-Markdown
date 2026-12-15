@@ -80,6 +80,17 @@ def test_batch_preserves_successes_when_one_file_fails(tmp_path):
     assert "RuntimeError" in result.failed[0].error
 
 
+def test_batch_reports_each_outcome_as_it_finishes(tmp_path):
+    paths = create_files(tmp_path, "one.pdf", "broken.pdf")
+    service = BatchConverter(ConverterRouter({".pdf": SelectiveConverter(failing_name="broken.pdf")}))
+    seen = []
+
+    result = service.convert(paths, on_outcome=seen.append)
+
+    assert seen == list(result.outcomes)
+    assert [outcome.succeeded for outcome in seen] == [True, False]
+
+
 def test_batch_rejects_empty_input():
     with pytest.raises(ValueError, match="at least one file"):
         BatchConverter().convert([])
