@@ -1,4 +1,5 @@
 """Adjust a presentation in memory before Markdown conversion."""
+import html
 from io import BytesIO
 
 from pptx import Presentation
@@ -24,7 +25,7 @@ def _mark_baseline(frame):
             offset = int(properties.get("baseline", "0").rstrip("%") or 0) if properties is not None else 0
             if offset and run.text.strip():
                 tag = "sup" if offset > 0 else "sub"
-                run.text = f"<{tag}>{run.text}</{tag}>"
+                run.text = f"<{tag}>{html.escape(run.text, quote=False)}</{tag}>"
 
 
 def prepare_pptx(data: bytes, include_hidden: bool):

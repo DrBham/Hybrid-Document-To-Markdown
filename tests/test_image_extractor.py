@@ -58,3 +58,15 @@ def test_renders_real_pdf_page_locally(tmp_path):
     assert images[0].path.suffix == ".png"
     assert images[0].path.stat().st_size > 0
     assert images[0].context == "Rendered PDF page 1"
+
+
+def test_rejects_utf16_relationships_that_declare_a_dtd(tmp_path):
+    document = tmp_path / "entity.docx"
+    rels = '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE r [<!ENTITY a "x">]><Relationships/>'
+    with ZipFile(document, "w") as archive:
+        archive.writestr("word/document.xml", "<document/>")
+        archive.writestr("word/_rels/document.xml.rels", rels.encode("utf-16"))
+        archive.writestr("word/media/image.png", b"png")
+
+    with pytest.raises(ValueError, match="DTD"):
+        DocumentImageExtractor().extract(document, tmp_path / "output")

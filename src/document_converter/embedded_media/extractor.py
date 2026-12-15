@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import re
 import posixpath
-from xml.etree import ElementTree
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from zipfile import BadZipFile, ZipFile
+from ..converters.office_structure import parse_xml
 from ..core.options import ConversionOptions
 
 
@@ -83,7 +83,7 @@ class DocumentImageExtractor:
                     owner = base + "/" + filename[:-5]
                     if owner not in archive.namelist():
                         continue
-                    relationships = self._safe_xml(archive.read(rel_name))
+                    relationships = parse_xml(archive.read(rel_name))
                     lookup = {}
                     for relation in relationships:
                         if relation.get("TargetMode") == "External":
@@ -93,7 +93,7 @@ class DocumentImageExtractor:
                             lookup[relation.get("Id")] = target
                     if not lookup:
                         continue
-                    owner_xml = self._safe_xml(archive.read(owner))
+                    owner_xml = parse_xml(archive.read(owner))
                     for element in owner_xml.iter():
                         for key, value in element.attrib.items():
                             if key.startswith("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}") and value in lookup:
@@ -115,12 +115,6 @@ class DocumentImageExtractor:
         except BadZipFile as exc:
             raise ValueError(f"invalid {source.suffix.upper()} container") from exc
         return tuple(extracted)
-
-    @staticmethod
-    def _safe_xml(data):
-        if b"<!DOCTYPE" in data.upper() or b"<!ENTITY" in data.upper():
-            raise ValueError("DTD/entity declarations are unsupported in OOXML relationships")
-        return ElementTree.fromstring(data)
 
     def _render_pdf_pages(
         self,
