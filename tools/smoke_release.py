@@ -5,7 +5,6 @@
 Without SAMPLE_DIR it generates one fixture per format from tools/q5_corpus.py.
 """
 import json
-import os
 import subprocess
 import sys
 import tempfile

@@ -180,10 +180,10 @@ def _render_table(table: _TableBlock, metadata_mode: str) -> str:
     return "\n".join(content)
 
 
-# Bullets, [n], 1. / 1) and a. / a); not initials ("A.") or abbreviations ("no.", "vol.").
 # Word gap relative to font size; pdfplumber's fixed 3 pt glues LaTeX words together.
 WORD_GAP = {"x_tolerance_ratio": 0.15}
 
+# Bullets, [n], 1. / 1) and a. / a); not initials ("A.") or abbreviations ("no.", "vol.").
 _LIST_MARKER = re.compile(r"^(?:\[\d+\]|[•∙▪◦·\-–*]|\(?\d{1,2}[.)]|\(?[a-z][.)])\s")
 _NUMBERED_HEADING = re.compile(r"^(\d+(?:\.\d+)*)\.?\s+\S")
 

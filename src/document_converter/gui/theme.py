@@ -42,7 +42,6 @@ COLORS = {
     "danger": "#B07F6E",
     "success": "#87967D",
     "success_text": "#B9C2B5",
-    "warning": "#B59A68",
     "warning_chip": "#C9A54E",
     "ink": "#171512",
     "selection": "#413D36",
@@ -181,11 +180,6 @@ QLabel#toast {{
     color: {C["foreground"]};
     font-size: 21px;
     padding: 8px 16px;
-}}
-
-QLabel#fieldLabel {{
-    color: {C["muted_foreground"]};
-    font-weight: 600;
 }}
 
 QLabel#dropHint {{

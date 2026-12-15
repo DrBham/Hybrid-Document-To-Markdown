@@ -82,6 +82,8 @@ FILE_TYPES = {
                                      (5, 4, 2, 1, 1), (5, 7, 2, 1, 1)]),
     ".xml": ("#4A5A6B", "#E4EAF0", _ANGLES + [(4, 4, 1, 1, 1), (6, 4, 1, 1, 1), (5, 5, 1, 2, 1), (4, 7, 1, 1, 1), (6, 7, 1, 1, 1)]),
 }
+
+
 def file_type_icon(extension: str) -> QIcon:
     """A 14 px bevelled tile with the document type glyph, drawn at 4x for HiDPI."""
     tile, light, glyph = FILE_TYPES.get(extension.lower(), FILE_TYPES[".txt"])
