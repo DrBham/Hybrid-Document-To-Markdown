@@ -537,3 +537,57 @@ def test_format_sync_ignores_the_index_a_dying_combo_box_emits(window):
     window._sync_format_buttons(-1)
 
     assert window.format_buttons.checkedId() == 0
+
+
+def test_file_count_stays_on_the_batch_format_button(window, tmp_path):
+    window.add_files(create_files(tmp_path, "one.txt", "two.txt"))
+
+    pdf_index = window.drop_zone.format_selector.findText("PDF document (.pdf)")
+    window.format_buttons.button(pdf_index).click()
+
+    assert window.format_buttons.button(0).text() == "TXT  2"
+    assert window.format_buttons.button(pdf_index).text() == "PDF"
+
+
+class _FailingExporter:
+    def export(self, markdown, output_path, overwrite=False):
+        raise PermissionError("read-only folder")
+
+
+def test_failed_save_still_counts_as_converted(app, tmp_path):
+    window = MainWindow(exporter=_FailingExporter())
+    try:
+        source = create_files(tmp_path, "report.txt")[0]
+        window.add_files([source])
+        window._conversion_finished(_converted_batch(source))
+        window.output_path.setText(str(tmp_path / "out"))
+
+        window._export_successful()
+
+        assert window.file_tree.topLevelItem(0).text(3) == "Save failed"
+        assert window.stat_labels["converted"].text() == "1"
+    finally:
+        window.close()
+        window.deleteLater()
+
+
+def test_batch_failure_keeps_rows_that_already_converted(window, tmp_path):
+    first, second = create_files(tmp_path, "one.txt", "two.txt")
+    window.add_files([first, second])
+    window._file_converted(_converted_batch(first).outcomes[0])
+
+    window._conversion_failed("RuntimeError: worker stopped")
+
+    assert window.file_tree.topLevelItem(0).text(3) == "Converted"
+    assert window.file_tree.topLevelItem(1).text(3) == "Failed"
+
+
+def test_copy_turns_on_when_a_converted_row_is_selected_mid_batch(window, tmp_path):
+    first, second = create_files(tmp_path, "one.txt", "two.txt")
+    window.add_files([first, second])
+    window._file_converted(_converted_batch(first).outcomes[0])
+    assert not window.copy_button.isEnabled()
+
+    window.file_tree.setCurrentItem(window.file_tree.topLevelItem(0))
+
+    assert window.copy_button.isEnabled()

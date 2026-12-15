@@ -36,7 +36,6 @@ from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QFileDialog,
-    QFrame,
     QHBoxLayout,
     QHeaderView,
     QButtonGroup,
@@ -49,7 +48,6 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSplitter,
     QTabWidget,
-    QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
@@ -1009,7 +1007,9 @@ class MainWindow(QMainWindow):
 
     @Slot(str)
     def _conversion_failed(self, message: str) -> None:
-        for item in self._items.values():
+        for key, item in self._items.items():
+            if key in self._outcomes:
+                continue  # Already reported by file_done; keep its real result.
             set_status(item, "Failed")
             item.setToolTip(3, message)
         self._show_error(
@@ -1036,13 +1036,13 @@ class MainWindow(QMainWindow):
         outcome = self._outcomes.get(self._path_key(path))
         if outcome is not None:
             self._display_outcome(outcome)
-            return
-
-        self._set_preview_filename(path)
-        self.preview.clear()
-        self.preview_summary.setText("Not converted yet")
-        self._set_preview_warnings(())
-        self._set_preview_details(path, None)
+        else:
+            self._set_preview_filename(path)
+            self.preview.clear()
+            self.preview_summary.setText("Not converted yet")
+            self._set_preview_warnings(())
+            self._set_preview_details(path, None)
+        self.copy_button.setEnabled(bool(self.preview.toPlainText()))
 
     def _display_outcome(self, outcome: FileConversionOutcome) -> None:
         self._set_preview_filename(outcome.source_path)
@@ -1284,25 +1284,24 @@ class MainWindow(QMainWindow):
         self._update_stats(count)
 
     def _update_stats(self, count: int) -> None:
-        statuses = [item.text(3) for item in self._items.values()]
         values = {
             "files": count,
-            "converted": sum(s.startswith("Converted") or s == "Saved" for s in statuses),
+            "converted": sum(outcome.succeeded for outcome in self._outcomes.values()),
             "warnings": sum(
                 len(outcome.result.warnings)
                 for outcome in self._outcomes.values()
                 if outcome.result is not None
             ),
-            "saved": statuses.count("Saved"),
+            "saved": sum(item.text(3) == "Saved" for item in self._items.values()),
         }
         for key, value in values.items():
             label = self.stat_labels[key]
             label.setText(str(value))
             label.parentWidget().setAccessibleName(f"{key}: {value}")
-        current = self.drop_zone.format_selector.currentIndex()
+        batch = self._files[0].suffix.lower() if self._files else None
         for index, (_, extensions) in enumerate(FORMAT_OPTIONS):
             name = extensions[0].lstrip(".").upper()
-            self.format_buttons.button(index).setText(f"{name}  {count}" if index == current and count else name)
+            self.format_buttons.button(index).setText(f"{name}  {count}" if batch in extensions else name)
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override
         super().resizeEvent(event)
