@@ -52,6 +52,7 @@ COLORS = {
     "scroll_track": "#1C1A17",
     "drop_hover": "#29261F",
     "drop_active": "#302D24",
+    "drop_idle": "#1A1816",
 }
 
 
@@ -84,7 +85,7 @@ QWidget {{
 QLabel#appTitle {{
     color: {C["primary"]};
     font-family: "Press Start 2P";
-    font-size: 18px;
+    font-size: 16px;
 }}
 
 QLabel#sectionTitle {{
@@ -97,36 +98,70 @@ QLabel#mutedText, QLabel#previewFile, QLabel#summaryLabel {{
     color: {C["muted_foreground"]};
 }}
 
-QLabel#appLogo {{
-    background-color: {C["surface"]};
-    border: 3px solid {C["outline"]};
-    padding: 3px;
-}}
-
-QLabel#stepChip {{
+QLabel#statNumber {{
     font-family: "Press Start 2P";
-    font-size: 9px;
-    padding: 8px 10px;
-    border: 3px solid {C["outline"]};
-    background-color: {C["surface"]};
+    font-size: 16px;
+}}
+
+QWidget#statBlock {{
+    border-left: 3px solid {C["surface_alt"]};
+}}
+
+QPushButton#formatButton {{
+    background-color: transparent;
+    border: 0;
     color: {C["muted_foreground"]};
+    font-size: 8px;
+    min-height: 38px;
+    padding: 0 8px;
+    text-align: left;
 }}
 
-QLabel#stepChip[state="done"] {{
-    background-color: {C["surface_alt"]};
-    color: {C["success_text"]};
-    border-bottom-color: {C["accent"]};
+QPushButton#formatButton:hover {{
+    background-color: {C["row_hover"]};
+    color: {C["strong_text"]};
 }}
 
-QLabel#stepChip[state="active"] {{
-    background-color: {C["primary"]};
-    color: {C["ink"]};
-    border-color: {C["primary_light"]} {C["outline"]} {C["outline"]} {C["primary_light"]};
+QPushButton#formatButton:checked {{
+    background-color: {C["selection"]};
+    color: {C["strong_text"]};
 }}
 
-QLabel#stepConnector {{
-    color: {C["border"]};
-    font-size: 10px;
+QPushButton#formatButton:disabled {{
+    background-color: transparent;
+    color: {C["dim_text"]};
+}}
+
+QPushButton#formatButton:checked:disabled {{
+    background-color: {C["selection"]};
+}}
+
+QTabWidget::pane {{
+    border: 0;
+}}
+
+QTabBar {{
+    qproperty-drawBase: 0;
+}}
+
+QTabBar::tab {{
+    background-color: {C["surface"]};
+    border: 3px solid {C["border"]};
+    border-bottom: 0;
+    color: {C["muted_foreground"]};
+    font-family: "Press Start 2P";
+    font-size: 8px;
+    margin-right: 4px;
+    padding: 10px 12px;
+}}
+
+QTabBar::tab:hover {{
+    color: {C["strong_text"]};
+}}
+
+QTabBar::tab:selected {{
+    background-color: {C["input"]};
+    color: {C["primary"]};
 }}
 
 QLabel#errorBanner {{
@@ -307,7 +342,7 @@ QTreeWidget {{
 }}
 
 QTreeWidget::item {{
-    min-height: 34px;
+    min-height: 40px;
     padding: 2px 8px;
 }}
 
