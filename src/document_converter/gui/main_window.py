@@ -396,11 +396,19 @@ class MainWindow(QMainWindow):
         page.addLayout(body, stretch=1)
 
         self.statusBar().showMessage("Ready — local conversion only")
-        self.toast = Toast(root)
+        # Over the queue, where it never hides the output folder or Save.
+        self.toast = Toast(self.file_tree)
 
         self._pulse = QTimer(self)
         self._pulse.setInterval(90)
         self._pulse.timeout.connect(self._advance_pulse)
+
+        # A child timer dies with the window; a pending static singleShot
+        # holding a Python callback crashed the process on exit.
+        self._copy_reset = QTimer(self)
+        self._copy_reset.setSingleShot(True)
+        self._copy_reset.setInterval(1500)
+        self._copy_reset.timeout.connect(self._restore_copy_button)
 
     def _build_header(self) -> QWidget:
         header = PixelCard()
@@ -1125,18 +1133,18 @@ class MainWindow(QMainWindow):
 
     def _flash_copy_button(self) -> None:
         """Briefly confirm the copy on the button itself."""
-        self.copy_button.setText("Copied!")
-        self.copy_button.setObjectName("copiedButton")
+        self._style_copy_button("Copied!", "copiedButton")
+        self._copy_reset.start()
+
+    @Slot()
+    def _restore_copy_button(self) -> None:
+        self._style_copy_button("Copy", "")
+
+    def _style_copy_button(self, text: str, object_name: str) -> None:
+        self.copy_button.setText(text)
+        self.copy_button.setObjectName(object_name)
         self.copy_button.style().unpolish(self.copy_button)
         self.copy_button.style().polish(self.copy_button)
-
-        def restore() -> None:
-            self.copy_button.setText("Copy")
-            self.copy_button.setObjectName("")
-            self.copy_button.style().unpolish(self.copy_button)
-            self.copy_button.style().polish(self.copy_button)
-
-        QTimer.singleShot(1500, self.copy_button, restore)
 
     @Slot()
     def _export_successful(self) -> None:

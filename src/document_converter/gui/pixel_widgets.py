@@ -241,11 +241,9 @@ class Toast(QLabel):
         parent = self.parentWidget()
         if parent is None:
             return
-        width = min(self.sizeHint().width(), parent.width() - 48)
+        width = min(self.sizeHint().width(), parent.width() - 32)
         self.resize(width, self.sizeHint().height())
-        # Inside the preview's lower-right corner: clear of Convert/Save, the card
-        # border and the preview summary line.
-        self.move(parent.width() - width - 56, parent.height() - self.height() - 84)
+        self.move((parent.width() - width) // 2, parent.height() - self.height() - 16)
 
 
 STATUS_COLORS = {
