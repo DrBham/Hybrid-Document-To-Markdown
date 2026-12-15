@@ -22,7 +22,7 @@ def run(argv: list[str] | None = None) -> int:
 
         app = QApplication([argv[0]])
         window = MainWindow()
-        ok = not window.logo_label.pixmap().isNull()
+        ok = not window.windowIcon().isNull()
         window.close()
         app.quit()
         return 0 if ok else 3

@@ -67,8 +67,6 @@ def test_window_exposes_accessible_file_workflow(window):
     assert window.export_button.text() == "Save Markdown"
     assert window.export_button.isHidden()
     assert not window.windowIcon().isNull()
-    assert window.logo_label.pixmap() is not None
-    assert not window.logo_label.pixmap().isNull()
     assert window.drop_zone.format_selector.currentText() == (
         "Text document (.txt)"
     )
@@ -292,6 +290,7 @@ def test_conversion_result_updates_status_and_preview(window, tmp_path):
     assert window.preview.toPlainText() == conversion.markdown
     assert window.preview_file.text() == "report.txt"
     assert window.preview_file.toolTip() == str(source.resolve())
+    assert "report.md" in window.details_view.toPlainText()
     assert window.export_button.isEnabled()
     assert not window.export_button.isHidden()
 
@@ -431,25 +430,47 @@ def _converted_batch(source, markdown="# Report\n\nConverted locally."):
     )
 
 
-def _stage_states(window):
-    return [chip.property("state") for chip in window.workflow_steps.chips]
+def _stats(window):
+    return {key: label.text() for key, label in window.stat_labels.items()}
 
 
-def test_workflow_steps_follow_add_convert_save(window, tmp_path):
-    assert _stage_states(window) == ["active", "next", "next"]
+def test_header_stats_follow_add_convert_save(window, tmp_path):
+    assert _stats(window) == {"files": "0", "converted": "0", "warnings": "0", "saved": "0"}
     source = create_files(tmp_path, "report.txt")[0]
     window.add_files([source])
-    assert _stage_states(window) == ["done", "active", "next"]
+    assert _stats(window)["files"] == "1"
 
     window._conversion_finished(_converted_batch(source))
-    assert _stage_states(window) == ["done", "done", "active"]
+    assert _stats(window)["converted"] == "1"
     assert window.toast.isVisible() or window.toast.text().endswith("ready to save")
 
     window.output_path.setText(str(tmp_path / "out"))
     window._export_successful()
     assert window.file_tree.topLevelItem(0).text(3) == "Saved"
-    assert _stage_states(window) == ["done", "done", "done"]
+    assert _stats(window) == {"files": "1", "converted": "1", "warnings": "0", "saved": "1"}
     assert "Saved 1 file" in window.toast.text()
+
+
+def test_format_sidebar_drives_the_browse_filter(window):
+    pdf_index = window.drop_zone.format_selector.findText("PDF document (.pdf)")
+
+    window.format_buttons.button(pdf_index).click()
+
+    assert window.drop_zone.selected_extensions() == (".pdf",)
+    assert window.format_buttons.checkedId() == pdf_index
+    assert ".PDF" in window.drop_zone.drop_hint.text()
+
+
+def test_each_finished_file_updates_its_row_before_the_batch_ends(window, tmp_path):
+    first, second = create_files(tmp_path, "one.txt", "two.txt")
+    window.add_files([first, second])
+    window.file_tree.topLevelItem(0).setText(3, "Converting")
+
+    window._file_converted(_converted_batch(first).outcomes[0])
+
+    assert window.file_tree.topLevelItem(0).text(3) == "Converted"
+    assert window.file_tree.topLevelItem(1).text(3) == "Converting"
+    assert window.stat_labels["converted"].text() == "1"
 
 
 def test_status_tags_are_coloured(window, tmp_path):
@@ -494,8 +515,7 @@ def test_preview_highlighter_handles_long_embedded_media(window, tmp_path):
     assert formats, "headings should be coloured"
 
 
-def test_warnings_chip_explains_converted_with_warnings(window, tmp_path, monkeypatch):
-    from PySide6.QtWidgets import QMessageBox
+def test_warnings_chip_explains_converted_with_warnings(window, tmp_path):
     source = create_files(tmp_path, "report.txt")[0]
     window.add_files([source])
     result = ConversionResult(source.resolve(), "txt", "# Report", ("Table kept as HTML",))
@@ -503,10 +523,17 @@ def test_warnings_chip_explains_converted_with_warnings(window, tmp_path, monkey
     assert not window.warnings_button.isHidden()
     assert window.warnings_button.text() == "1 warning"
     assert "not errors" in window.file_tree.topLevelItem(0).toolTip(3)
-    shown = {}
-    monkeypatch.setattr(QMessageBox, "information", lambda parent, title, text: shown.update(title=title, text=text))
     window.warnings_button.click()
-    assert shown["title"] == "Conversion warnings"
-    assert "not errors" in shown["text"] and "Table kept as HTML" in shown["text"]
+    assert window.preview_tabs.currentWidget() is window.warnings_view
+    assert window.preview_tabs.tabText(1) == "Warnings · 1"
+    shown = window.warnings_view.toPlainText()
+    assert "not errors" in shown and "Table kept as HTML" in shown
     window._clear_files()
     assert window.warnings_button.isHidden()
+
+
+def test_format_sync_ignores_the_index_a_dying_combo_box_emits(window):
+    # QComboBox emits currentIndexChanged(-1) while the window is destroyed.
+    window._sync_format_buttons(-1)
+
+    assert window.format_buttons.checkedId() == 0

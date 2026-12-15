@@ -8,6 +8,8 @@ from pathlib import Path
 
 from PySide6.QtCore import (
     QEvent,
+    QRect,
+    QSize,
     QTimer,
     QMimeData,
     QObject,
@@ -26,7 +28,8 @@ from PySide6.QtGui import (
     QFontDatabase,
     QIcon,
     QKeyEvent,
-    QPixmap,
+    QPainter,
+    QColor,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -36,15 +39,16 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QHeaderView,
+    QButtonGroup,
     QLabel,
     QLineEdit,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
-    QProgressBar,
     QPushButton,
     QSizePolicy,
     QSplitter,
+    QTabWidget,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -61,9 +65,11 @@ from .pixel_widgets import (
     MarkdownHighlighter,
     PixelBackground,
     PixelCard,
+    ProgressDelegate,
+    QueueTree,
     Toast,
+    file_type_icon,
     pixel_icon,
-    WorkflowSteps,
     add_press_shadow,
     set_status,
 )
@@ -110,33 +116,23 @@ class DropZone(PixelCard):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("dropZone")
+        self.setContentsMargins(0, 0, 0, 0)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
         self.setAcceptDrops(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName("Document drop zone")
-        self.setAccessibleDescription(
-            "Drop documents here or press Enter to open the file picker"
-        )
-        self.setMinimumHeight(150)
+        self.setMinimumHeight(62)
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 18, 20, 20)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(18, 8, 12, 8)
         layout.setSpacing(12)
 
-        title = QLabel("Add documents")
-        title.setObjectName("sectionTitle")
+        arrow = QLabel()
+        arrow.setPixmap(pixel_icon("drop", COLORS["primary"]).pixmap(20, 20))
+        arrow.setAccessibleName("")
 
-        helper = QLabel(
-            "Drop files on this card. Their type is detected automatically."
-        )
-        helper.setObjectName("mutedText")
-        helper.setWordWrap(True)
-
-        selector_row = QHBoxLayout()
-        selector_row.setSpacing(10)
-        selector_label = QLabel("File type")
-        selector_label.setObjectName("fieldLabel")
-
+        # The format sidebar drives this selector; it stays hidden as the single
+        # source of truth for the browse filter and the batch type.
         self.format_selector = QComboBox()
         self.format_selector.setAccessibleName("Document file type")
         self.format_selector.setToolTip(
@@ -144,6 +140,7 @@ class DropZone(PixelCard):
         )
         for label, extensions in FORMAT_OPTIONS:
             self.format_selector.addItem(label, extensions)
+        self.format_selector.hide()
 
         self.browse_button = QPushButton("Choose files")
         self.browse_button.setIcon(pixel_icon("folder", COLORS["foreground"]))
@@ -153,23 +150,21 @@ class DropZone(PixelCard):
 
         self.drop_hint = QLabel()
         self.drop_hint.setObjectName("dropHint")
-        self.drop_hint.setWordWrap(True)
         self.format_selector.currentIndexChanged.connect(
             self._update_drop_hint
         )
         self._update_drop_hint()
 
-        layout.addWidget(title)
-        layout.addWidget(helper)
-        selector_row.addWidget(selector_label)
-        selector_row.addWidget(self.format_selector, stretch=1)
-        selector_row.addWidget(self.browse_button)
-        layout.addLayout(selector_row)
+        layout.addStretch()
+        layout.addWidget(arrow)
         layout.addWidget(self.drop_hint)
+        layout.addWidget(self.format_selector)
+        layout.addWidget(self.browse_button)
+        layout.addStretch()
 
         # Native Explorer events are delivered to the child below the cursor
         # (label, selector, or button), not necessarily to this QFrame.  Make
-        # every surface inside Add documents forward those events here while
+        # every surface inside the drop strip forward those events here while
         # keeping the rest of the application outside the drop target.
         for widget in self.findChildren(QWidget):
             widget.setAcceptDrops(True)
@@ -197,9 +192,7 @@ class DropZone(PixelCard):
             extension.upper()
             for extension in self.selected_extensions()
         )
-        self.drop_hint.setText(
-            f"Browse filter: {extensions}"
-        )
+        self.drop_hint.setText(f"Drop {extensions} files here, or")
         self.setAccessibleDescription(
             f"Browse filter is {extensions}. Drag supported local documents here, "
             "or press Enter to open the file picker."
@@ -236,7 +229,21 @@ class DropZone(PixelCard):
     def surface_color(self) -> str:
         if self.property("dragActive"):
             return COLORS["drop_active"]
-        return COLORS["drop_hover"] if self.underMouse() else COLORS["surface"]
+        return COLORS["drop_hover"] if self.underMouse() else COLORS["drop_idle"]
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt override
+        """Dashed 3 px pixel border: a drop target, not another card."""
+        painter = QPainter(self)
+        body = self.rect()
+        painter.fillRect(body, QColor(self.surface_color()))
+        color = QColor(self.border_color() if self.property("dragActive") or self.underMouse() else COLORS["primary_dark"])
+        for x in range(body.left(), body.right() + 1, 10):
+            painter.fillRect(QRect(x, body.top(), 6, 3), color)
+            painter.fillRect(QRect(x, body.bottom() - 2, 6, 3), color)
+        for y in range(body.top(), body.bottom() + 1, 10):
+            painter.fillRect(QRect(body.left(), y, 3, 6), color)
+            painter.fillRect(QRect(body.right() - 2, y, 3, 6), color)
+        painter.end()
 
     def event(self, event: QEvent) -> bool:
         if event.type() in (QEvent.Type.HoverEnter, QEvent.Type.HoverLeave, QEvent.Type.FocusIn, QEvent.Type.FocusOut):
@@ -304,6 +311,7 @@ class ConversionWorker(QObject):
 
     finished = Signal(object)
     failed = Signal(str)
+    file_done = Signal(object)
 
     def __init__(self, service: BatchConverter, paths: tuple[Path, ...]):
         super().__init__()
@@ -313,7 +321,7 @@ class ConversionWorker(QObject):
     @Slot()
     def run(self) -> None:
         try:
-            result = self._service.convert(self._paths)
+            result = self._service.convert(self._paths, on_outcome=self.file_done.emit)
         except Exception as exc:
             self.failed.emit(f"{type(exc).__name__}: {exc}")
         else:
@@ -350,7 +358,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"Hybrid Document to Markdown {__version__}")
         if APP_LOGO_PATH.exists():
             self.setWindowIcon(QIcon(str(APP_LOGO_PATH)))
-        self.setMinimumSize(1080, 720)
+        self.setMinimumSize(1180, 740)
         self.resize(1280, 820)
         load_theme_fonts()
         self.setStyleSheet(APP_STYLESHEET)
@@ -365,9 +373,9 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
 
         page = QVBoxLayout(root)
-        page.setContentsMargins(24, 20, 24, 16)
-        page.setSpacing(16)
-        page.addLayout(self._build_header())
+        page.setContentsMargins(20, 14, 20, 12)
+        page.setSpacing(14)
+        page.addWidget(self._build_header())
 
         self.error_banner = QLabel()
         self.error_banner.setObjectName("errorBanner")
@@ -376,39 +384,35 @@ class MainWindow(QMainWindow):
         self.error_banner.hide()
         page.addWidget(self.error_banner)
 
+        body = QHBoxLayout()
+        body.setSpacing(16)
+        body.addWidget(self._build_format_sidebar())
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setChildrenCollapsible(False)
-        splitter.addWidget(self._build_workflow_panel())
+        splitter.addWidget(self._build_queue_card())
         splitter.addWidget(self._build_preview_panel())
-        splitter.setStretchFactor(0, 3)
-        splitter.setStretchFactor(1, 2)
-        splitter.setSizes([690, 450])
-        page.addWidget(splitter, stretch=1)
+        splitter.setStretchFactor(0, 5)
+        splitter.setStretchFactor(1, 4)
+        splitter.setSizes([640, 400])
+        body.addWidget(splitter, stretch=1)
+        page.addLayout(body, stretch=1)
 
         self.statusBar().showMessage("Ready — local conversion only")
         self.toast = Toast(root)
 
-    def _build_header(self) -> QHBoxLayout:
-        header = QHBoxLayout()
-        header.setSpacing(16)
+        self._pulse = QTimer(self)
+        self._pulse.setInterval(90)
+        self._pulse.timeout.connect(self._advance_pulse)
+
+    def _build_header(self) -> QWidget:
+        header = PixelCard()
+        header.setObjectName("headerCard")
+        layout = QHBoxLayout(header)
+        layout.setContentsMargins(22, 10, 18, 12)
+        layout.setSpacing(0)
 
         title_stack = QVBoxLayout()
-        title_stack.setSpacing(2)
-
-        self.logo_label = QLabel()
-        self.logo_label.setObjectName("appLogo")
-        self.logo_label.setFixedSize(52, 52)
-        self.logo_label.setAccessibleName("")
-        if APP_LOGO_PATH.exists():
-            logo = QPixmap(str(APP_LOGO_PATH))
-            self.logo_label.setPixmap(
-                logo.scaled(
-                    52,
-                    52,
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.FastTransformation,
-                )
-            )
+        title_stack.setSpacing(4)
         title = QLabel("Hybrid Document to Markdown")
         title.setObjectName("appTitle")
         subtitle = QLabel(
@@ -417,65 +421,88 @@ class MainWindow(QMainWindow):
         subtitle.setObjectName("mutedText")
         title_stack.addWidget(title)
         title_stack.addWidget(subtitle)
+        layout.addLayout(title_stack)
+        layout.addStretch()
 
-        self.workflow_steps = WorkflowSteps()
-
-        header.addWidget(self.logo_label)
-        header.addLayout(title_stack)
-        header.addStretch()
-        header.addWidget(
-            self.workflow_steps,
-            alignment=Qt.AlignmentFlag.AlignVCenter,
-        )
+        self.stat_labels: dict[str, QLabel] = {}
+        for key, caption, color in (
+            ("files", "files", COLORS["foreground"]),
+            ("converted", "converted", COLORS["success_text"]),
+            ("warnings", "warnings", COLORS["warning_chip"]),
+            ("saved", "saved", COLORS["success"]),
+        ):
+            block = QWidget()
+            block.setObjectName("statBlock")
+            stack = QVBoxLayout(block)
+            stack.setContentsMargins(16, 0, 16, 0)
+            stack.setSpacing(2)
+            number = QLabel("0")
+            number.setObjectName("statNumber")
+            number.setStyleSheet(f"color: {color};")
+            number.setAlignment(Qt.AlignmentFlag.AlignRight)
+            label = QLabel(caption)
+            label.setObjectName("mutedText")
+            label.setAlignment(Qt.AlignmentFlag.AlignRight)
+            stack.addWidget(number)
+            stack.addWidget(label)
+            block.setAccessibleName(f"{caption}: 0")
+            self.stat_labels[key] = number
+            layout.addWidget(block)
         return header
 
-    def _build_workflow_panel(self) -> QWidget:
-        panel = QWidget()
-        layout = QVBoxLayout(panel)
-        layout.setContentsMargins(0, 0, 8, 0)
-        layout.setSpacing(16)
+    def _build_format_sidebar(self) -> QWidget:
+        card = PixelCard()
+        card.setFixedWidth(172)
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(12, 14, 12, 14)
+        layout.setSpacing(4)
+        title = QLabel("Formats")
+        title.setObjectName("sectionTitle")
+        layout.addWidget(title)
+        layout.addSpacing(6)
+
+        self.format_buttons = QButtonGroup(self)
+        self.format_buttons.setExclusive(True)
+        for index, (label, extensions) in enumerate(FORMAT_OPTIONS):
+            button = QPushButton(extensions[0].lstrip(".").upper())
+            button.setObjectName("formatButton")
+            button.setCheckable(True)
+            button.setIcon(file_type_icon(extensions[0]))
+            button.setIconSize(QSize(28, 28))
+            button.setToolTip(f"Browse for {label}")
+            button.setAccessibleName(label)
+            self.format_buttons.addButton(button, index)
+            layout.addWidget(button)
+        self.format_buttons.button(0).setChecked(True)
+        layout.addStretch()
+        return card
+
+    def _build_queue_card(self) -> QWidget:
+        card = PixelCard()
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(18, 14, 18, 16)
+        layout.setSpacing(10)
+
+        title_row = QHBoxLayout()
+        title = QLabel("Quest log")
+        title.setObjectName("sectionTitle")
+        self.summary_label = QLabel("0 files selected")
+        self.summary_label.setObjectName("summaryLabel")
+        title_row.addWidget(title)
+        title_row.addSpacing(10)
+        title_row.addWidget(self.summary_label)
+        title_row.addStretch()
+        layout.addLayout(title_row)
 
         self.drop_zone = DropZone()
         layout.addWidget(self.drop_zone)
-        layout.addWidget(self._build_files_card(), stretch=1)
-        layout.addWidget(self._build_output_card())
-        return panel
 
-    def _build_files_card(self) -> QWidget:
-        files_card = PixelCard()
-        files_layout = QVBoxLayout(files_card)
-        files_layout.setContentsMargins(20, 18, 20, 20)
-        files_layout.setSpacing(12)
-
-        files_header = QVBoxLayout()
-        files_header.setSpacing(10)
-        files_title_row = QHBoxLayout()
-        files_title = QLabel("Selected files")
-        files_title.setObjectName("sectionTitle")
-        self.summary_label = QLabel("0 files selected")
-        self.summary_label.setObjectName("summaryLabel")
-        files_title_row.addWidget(files_title)
-        files_title_row.addWidget(self.summary_label)
-        files_title_row.addStretch()
-
-        self.remove_button = QPushButton("Remove")
-        self.remove_button.setIcon(pixel_icon("trash", COLORS["foreground"]))
-        self.clear_button = QPushButton("Clear all")
-        self.clear_button.setIcon(pixel_icon("clear", COLORS["foreground"]))
-        files_title_row.addWidget(self.remove_button)
-        files_title_row.addWidget(self.clear_button)
-
-        self.remove_button.setToolTip("Remove the highlighted files")
-        self.clear_button.setToolTip("Remove every file from this batch")
-
-        files_header.addLayout(files_title_row)
-
-        self.file_tree = QTreeWidget()
+        self.file_tree = QueueTree()
         self.file_tree.setAccessibleName("Selected document list")
-        self.file_tree.setHeaderLabels(["File", "Type", "Size", "Status"])
-        self.file_tree.setAlternatingRowColors(True)
+        self.file_tree.setHeaderLabels(["File", "Type", "Size", "Status", "Progress"])
         self.file_tree.setMouseTracking(True)
         self.file_tree.setRootIsDecorated(False)
+        self.file_tree.setIconSize(QSize(28, 28))
         self.file_tree.setSelectionMode(
             QAbstractItemView.SelectionMode.ExtendedSelection
         )
@@ -492,89 +519,53 @@ class MainWindow(QMainWindow):
         self.file_tree.setVerticalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAsNeeded
         )
+        self._progress_delegate = ProgressDelegate(self.file_tree)
+        self.file_tree.setItemDelegateForColumn(4, self._progress_delegate)
         header = self.file_tree.header()
         # The name column absorbs spare width so the status tag stays readable;
         # the full path remains in the name tooltip.
         header.setStretchLastSection(False)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        header.setMinimumSectionSize(96)
-
-        files_layout.addLayout(files_header)
-        files_layout.addWidget(self.file_tree)
-        return files_card
-
-    def _build_output_card(self) -> QWidget:
-        output_card = PixelCard()
-        output_layout = QVBoxLayout(output_card)
-        output_layout.setContentsMargins(20, 18, 20, 20)
-        output_layout.setSpacing(12)
-
-        output_title = QLabel("Conversion and output")
-        output_title.setObjectName("sectionTitle")
-
-        self.media_helper = QLabel(
-            "Images are embedded automatically as Base64. No AI model is required."
-        )
-        self.media_helper.setObjectName("mediaHelper")
-        self.media_helper.setAccessibleName(
-            "Automatic single-file image embedding information"
-        )
-        self.media_helper.setWordWrap(True)
-        output_row = QHBoxLayout()
-        self.output_path = QLineEdit(self._default_output_directory())
-        self.output_path.setReadOnly(True)
-        self.output_path.setAccessibleName("Markdown output directory")
-        self.choose_output_button = QPushButton("Choose folder")
-        self.choose_output_button.setIcon(pixel_icon("folder", COLORS["foreground"]))
-        self.choose_output_button.setToolTip("Choose where Markdown files are saved")
-        output_row.addWidget(self.output_path, stretch=1)
-        output_row.addWidget(self.choose_output_button)
+        for column in (1, 2, 3):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
+        header.resizeSection(4, 96)
+        header.setMinimumSectionSize(72)
+        # The row icon already shows the type; the column stays for the data model.
+        self.file_tree.setColumnHidden(1, True)
+        layout.addWidget(self.file_tree, stretch=1)
 
         action_row = QHBoxLayout()
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 0)
-        self.progress.setTextVisible(False)
-        self.progress.setAccessibleName("Conversion in progress")
-        self.progress.hide()
-        action_row.addWidget(self.progress, stretch=1)
-        self.cancel_button = QPushButton("Cancel conversion")
+        action_row.setSpacing(10)
+        self.remove_button = QPushButton("Remove")
+        self.remove_button.setIcon(pixel_icon("trash", COLORS["foreground"]))
+        self.remove_button.setToolTip("Remove the highlighted files")
+        self.clear_button = QPushButton("Clear all")
+        self.clear_button.setIcon(pixel_icon("clear", COLORS["foreground"]))
+        self.clear_button.setToolTip("Remove every file from this batch")
+        self.cancel_button = QPushButton("Cancel")
         self.cancel_button.setToolTip("Stop the current conversion and cancel remaining files; completed results are kept")
         self.cancel_button.clicked.connect(self._batch_converter.cancel)
         self.cancel_button.hide()
-        action_row.addWidget(self.cancel_button)
-
         self.convert_button = QPushButton("Convert files")
         self.convert_button.setObjectName("primaryButton")
         self.convert_button.setIcon(pixel_icon("convert", COLORS["ink"]))
         self.convert_button.setToolTip("Convert the selected documents locally")
-        self.export_button = QPushButton("Save Markdown")
-        self.export_button.setObjectName("accentButton")
-        self.export_button.setIcon(pixel_icon("save", COLORS["ink"]))
-        self.export_button.setAccessibleName("Save converted Markdown files")
-        self.export_button.setToolTip(
-            "Save successful conversions to the selected output folder"
-        )
+        action_row.addWidget(self.remove_button)
+        action_row.addWidget(self.clear_button)
+        action_row.addStretch()
+        action_row.addWidget(self.cancel_button)
         action_row.addWidget(self.convert_button)
-        action_row.addWidget(self.export_button)
-
-        output_layout.addWidget(output_title)
-        output_layout.addWidget(self.media_helper)
-        output_layout.addLayout(output_row)
-        output_layout.addLayout(action_row)
-        return output_card
+        layout.addLayout(action_row)
+        return card
 
     def _build_preview_panel(self) -> QWidget:
         card = PixelCard()
+        card.setMinimumWidth(400)
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(20, 18, 20, 20)
-        layout.setSpacing(12)
+        layout.setContentsMargins(18, 14, 18, 16)
+        layout.setSpacing(10)
 
-        header = QHBoxLayout()
-        title = QLabel("Markdown preview")
-        title.setObjectName("sectionTitle")
         self.preview_file = QLabel("Select a converted file")
         self.preview_file.setObjectName("previewFile")
         self.preview_file.setWordWrap(True)
@@ -591,9 +582,6 @@ class MainWindow(QMainWindow):
         self.copy_button.setIcon(pixel_icon("copy", COLORS["foreground"]))
         self.copy_button.setAccessibleName("Copy Markdown preview")
         self.copy_button.setToolTip("Copy the complete Markdown preview")
-        header.addWidget(title)
-        header.addStretch()
-        header.addWidget(self.copy_button, alignment=Qt.AlignmentFlag.AlignTop)
 
         self.preview = QPlainTextEdit()
         self.preview.setReadOnly(True)
@@ -614,17 +602,23 @@ class MainWindow(QMainWindow):
         self.preview.setFont(
             QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         )
-        self.preview.setSizePolicy(
-            QSizePolicy.Policy.Expanding,
-            QSizePolicy.Policy.Expanding,
-        )
-
         self._highlighter = MarkdownHighlighter(self.preview.document())
+
+        self.warnings_view = QPlainTextEdit()
+        self.warnings_view.setReadOnly(True)
+        self.warnings_view.setAccessibleName("Conversion warnings")
+        self.details_view = QPlainTextEdit()
+        self.details_view.setReadOnly(True)
+        self.details_view.setAccessibleName("Conversion details")
+
+        self.preview_tabs = QTabWidget()
+        self.preview_tabs.setDocumentMode(True)
+        self.preview_tabs.addTab(self.preview, "Markdown")
+        self.preview_tabs.addTab(self.warnings_view, "Warnings")
+        self.preview_tabs.addTab(self.details_view, "Details")
 
         self.preview_summary = QLabel("No conversion result yet")
         self.preview_summary.setObjectName("summaryLabel")
-
-        layout.addLayout(header)
         self.warnings_button = QPushButton()
         self.warnings_button.setObjectName("warningChip")
         self.warnings_button.setAccessibleName("Show conversion warnings")
@@ -634,14 +628,45 @@ class MainWindow(QMainWindow):
         self.warnings_button.clicked.connect(self._show_warnings)
         self.warnings_button.hide()
         self._preview_warnings: tuple[str, ...] = ()
-
         footer = QHBoxLayout()
-        footer.addWidget(self.preview_summary, stretch=1)
+        footer.addStretch()
         footer.addWidget(self.warnings_button)
+        footer.addWidget(self.copy_button)
+
+        self.media_helper = QLabel(
+            "Images are embedded automatically as Base64. No AI model is required."
+        )
+        self.media_helper.setObjectName("mediaHelper")
+        self.media_helper.setAccessibleName(
+            "Automatic single-file image embedding information"
+        )
+        self.media_helper.setWordWrap(True)
+        output_row = QHBoxLayout()
+        self.output_path = QLineEdit(self._default_output_directory())
+        self.output_path.setReadOnly(True)
+        self.output_path.setAccessibleName("Markdown output directory")
+        self.output_path.setCursorPosition(0)
+        self.choose_output_button = QPushButton("Folder")
+        self.choose_output_button.setIcon(pixel_icon("folder", COLORS["foreground"]))
+        self.choose_output_button.setToolTip("Choose where Markdown files are saved")
+        output_row.addWidget(self.output_path, stretch=1)
+        output_row.addWidget(self.choose_output_button)
+
+        self.export_button = QPushButton("Save Markdown")
+        self.export_button.setObjectName("accentButton")
+        self.export_button.setIcon(pixel_icon("save", COLORS["ink"]))
+        self.export_button.setAccessibleName("Save converted Markdown files")
+        self.export_button.setToolTip(
+            "Save successful conversions to the selected output folder"
+        )
 
         layout.addWidget(self.preview_file)
-        layout.addWidget(self.preview, stretch=1)
+        layout.addWidget(self.preview_summary)
+        layout.addWidget(self.preview_tabs, stretch=1)
         layout.addLayout(footer)
+        layout.addWidget(self.media_helper)
+        layout.addLayout(output_row)
+        layout.addWidget(self.export_button)
         return card
 
     def _connect_signals(self) -> None:
@@ -655,12 +680,23 @@ class MainWindow(QMainWindow):
         self.copy_button.clicked.connect(self._copy_preview)
         self.file_tree.itemSelectionChanged.connect(self._show_selected_preview)
         self.file_tree.itemEntered.connect(self._show_file_hover_hint)
+        self.format_buttons.idClicked.connect(self.drop_zone.format_selector.setCurrentIndex)
+        self.drop_zone.format_selector.currentIndexChanged.connect(self._sync_format_buttons)
+
+    @Slot(int)
+    def _sync_format_buttons(self, index: int) -> None:
+        # The combo box emits -1 while it is being destroyed with the window.
+        if index < 0:
+            return
+        self.format_buttons.button(index).setChecked(True)
+        self._update_actions()
 
     def _configure_interaction_cursors(self) -> None:
         pointer = QCursor(Qt.CursorShape.PointingHandCursor)
         for button in self.findChildren(QPushButton):
             button.setCursor(pointer)
-            add_press_shadow(button, 2 if button is self.warnings_button else 4)
+            if button.objectName() != "formatButton":
+                add_press_shadow(button, 2 if button is self.warnings_button else 4)
         for combo_box in self.findChildren(QComboBox):
             combo_box.setCursor(pointer)
         self.file_tree.viewport().setCursor(pointer)
@@ -804,6 +840,7 @@ class MainWindow(QMainWindow):
                 "Pending",
             ])
             set_status(item, "Pending")
+            item.setIcon(0, file_type_icon(resolved.suffix))
             item.setData(0, Qt.ItemDataRole.UserRole, str(resolved))
             item.setToolTip(0, str(resolved))
             self.file_tree.addTopLevelItem(item)
@@ -860,6 +897,7 @@ class MainWindow(QMainWindow):
         )
         if directory:
             self.output_path.setText(directory)
+            self.output_path.setCursorPosition(0)
 
     @Slot()
     def _start_conversion(self) -> None:
@@ -870,8 +908,9 @@ class MainWindow(QMainWindow):
         self._outcomes.clear()
         self.export_button.hide()
         for item in self._items.values():
-            set_status(item, "Converting")
+            set_status(item, "Pending")
             item.setToolTip(3, "")
+        set_status(self._items[self._path_key(self._files[0])], "Converting")
 
         self._set_busy(True)
         self.statusBar().showMessage(
@@ -888,6 +927,7 @@ class MainWindow(QMainWindow):
         self._thread.started.connect(self._worker.run)
         self._worker.finished.connect(self._conversion_finished)
         self._worker.failed.connect(self._conversion_failed)
+        self._worker.file_done.connect(self._file_converted)
         self._worker.finished.connect(self._thread.quit)
         self._worker.failed.connect(self._thread.quit)
         self._worker.finished.connect(self._worker.deleteLater)
@@ -903,16 +943,7 @@ class MainWindow(QMainWindow):
         }
 
         for outcome in batch.outcomes:
-            item = self._items[self._path_key(outcome.source_path)]
-            if outcome.succeeded:
-                set_status(item, "Converted with warnings" if outcome.result.warnings else "Converted")
-                item.setToolTip(3, (
-                    "Converted. Notes worth a quick check (not errors):\n"
-                    + "\n".join(outcome.result.warnings)
-                ) if outcome.result.warnings else "")
-            else:
-                set_status(item, "Failed")
-                item.setToolTip(3, outcome.error or "Conversion failed")
+            self._show_outcome_status(outcome)
 
         succeeded = len(batch.successful)
         failed = len(batch.failed)
@@ -945,6 +976,36 @@ class MainWindow(QMainWindow):
                 f"Converted {succeeded} file{'s' if succeeded != 1 else ''} — ready to save"
             )
         self._update_actions()
+
+    def _show_outcome_status(self, outcome: FileConversionOutcome) -> None:
+        item = self._items[self._path_key(outcome.source_path)]
+        if outcome.succeeded:
+            set_status(item, "Converted with warnings" if outcome.result.warnings else "Converted")
+            item.setToolTip(3, (
+                "Converted. Notes worth a quick check (not errors):\n"
+                + "\n".join(outcome.result.warnings)
+            ) if outcome.result.warnings else "")
+        else:
+            set_status(item, "Failed")
+            item.setToolTip(3, outcome.error or "Conversion failed")
+
+    @Slot(object)
+    def _file_converted(self, outcome: FileConversionOutcome) -> None:
+        """Show each file's result while the rest of the batch runs."""
+        key = self._path_key(outcome.source_path)
+        if key not in self._items:
+            return
+        self._outcomes[key] = outcome
+        self._show_outcome_status(outcome)
+        waiting = next((item for item in self._items.values() if item.text(3) == "Pending"), None)
+        if waiting is not None:
+            set_status(waiting, "Converting")
+        self._update_actions()
+
+    @Slot()
+    def _advance_pulse(self) -> None:
+        self._progress_delegate.phase += 1
+        self.file_tree.viewport().update()
 
     @Slot(str)
     def _conversion_failed(self, message: str) -> None:
@@ -981,6 +1042,7 @@ class MainWindow(QMainWindow):
         self.preview.clear()
         self.preview_summary.setText("Not converted yet")
         self._set_preview_warnings(())
+        self._set_preview_details(path, None)
 
     def _display_outcome(self, outcome: FileConversionOutcome) -> None:
         self._set_preview_filename(outcome.source_path)
@@ -999,24 +1061,44 @@ class MainWindow(QMainWindow):
             self.preview.setPlainText(outcome.error or "Conversion failed")
             self.preview_summary.setText("Conversion failed — review the message")
             self._set_preview_warnings(())
+        self._set_preview_details(outcome.source_path, outcome)
+
+    def _set_preview_details(self, path: Path, outcome: FileConversionOutcome | None) -> None:
+        item = self._items.get(self._path_key(path))
+        rows = [
+            ("Source", str(path)),
+            ("Size", item.text(2) if item else ""),
+            ("Status", item.text(3) if item else ""),
+            ("Output", f"{path.stem}.md"),
+        ]
+        if outcome is not None and outcome.result is not None:
+            markdown = outcome.result.markdown
+            rows += [
+                ("Lines", f"{markdown.count(chr(10)) + 1:,}"),
+                ("Characters", f"{len(markdown):,}"),
+                ("Images", f"{len(_DATA_URI.findall(markdown))} embedded as Base64"),
+                ("Warnings", str(len(outcome.result.warnings))),
+            ]
+        elif outcome is not None:
+            rows.append(("Error", outcome.error or "Conversion failed"))
+        self.details_view.setPlainText("\n".join(f"{name:<11} {value}" for name, value in rows))
 
     def _set_preview_warnings(self, warnings: tuple[str, ...]) -> None:
         self._preview_warnings = tuple(warnings)
         count = len(self._preview_warnings)
         self.warnings_button.setText(f"{count} warning{'s' if count != 1 else ''}")
         self.warnings_button.setVisible(bool(count))
+        self.preview_tabs.setTabText(1, f"Warnings · {count}" if count else "Warnings")
+        self.warnings_view.setPlainText(
+            "The file was converted and can be saved. These notes point to parts "
+            "worth a quick check; they are not errors.\n\n"
+            + "\n".join(f"• {warning}" for warning in self._preview_warnings)
+            if count else "No warnings for this file."
+        )
 
     @Slot()
     def _show_warnings(self) -> None:
-        if not self._preview_warnings:
-            return
-        QMessageBox.information(
-            self,
-            "Conversion warnings",
-            "The file was converted and can be saved. These notes point to parts "
-            "worth a quick check; they are not errors.\n\n"
-            + "\n".join(f"• {warning}" for warning in self._preview_warnings),
-        )
+        self.preview_tabs.setCurrentWidget(self.warnings_view)
 
     def _set_preview_filename(self, path: Path) -> None:
         """Show a long unspaced filename without clipping the preview header."""
@@ -1167,8 +1249,13 @@ class MainWindow(QMainWindow):
         return targets
 
     def _set_busy(self, busy: bool) -> None:
+        if busy:
+            self._pulse.start()
+        else:
+            self._pulse.stop()
+        for button in self.format_buttons.buttons():
+            button.setDisabled(busy)
         self.cancel_button.setVisible(busy)
-        self.progress.setVisible(busy)
         self.drop_zone.browse_button.setDisabled(busy)
         self.remove_button.setDisabled(busy)
         self.clear_button.setDisabled(busy)
@@ -1194,25 +1281,28 @@ class MainWindow(QMainWindow):
         self.remove_button.setEnabled(bool(self._files) and not busy)
         self.clear_button.setEnabled(bool(self._files) and not busy)
         self.copy_button.setEnabled(bool(self.preview.toPlainText()))
-        self._update_workflow_steps(busy, count, has_success)
+        self._update_stats(count)
 
-    def _update_workflow_steps(self, busy: bool, count: int, has_success: bool) -> None:
+    def _update_stats(self, count: int) -> None:
         statuses = [item.text(3) for item in self._items.values()]
-        saved = statuses.count("Saved")
-        unsaved = sum(status.startswith("Converted") for status in statuses)
-        if count == 0:
-            stage = 0
-        elif busy or not has_success:
-            stage = 1
-        elif unsaved:
-            stage = 2
-        else:
-            stage = 3
-        self.workflow_steps.set_stage(stage, (
-            f"{count} file{'s' if count != 1 else ''} in the batch" if count else "Drop or choose documents",
-            "Converting…" if busy else f"{len([s for s in statuses if s.startswith('Converted') or s == 'Saved'])} of {count} converted",
-            f"{unsaved} ready to save" if unsaved else f"{saved} saved" if saved else "Convert first, then save",
-        ))
+        values = {
+            "files": count,
+            "converted": sum(s.startswith("Converted") or s == "Saved" for s in statuses),
+            "warnings": sum(
+                len(outcome.result.warnings)
+                for outcome in self._outcomes.values()
+                if outcome.result is not None
+            ),
+            "saved": statuses.count("Saved"),
+        }
+        for key, value in values.items():
+            label = self.stat_labels[key]
+            label.setText(str(value))
+            label.parentWidget().setAccessibleName(f"{key}: {value}")
+        current = self.drop_zone.format_selector.currentIndex()
+        for index, (_, extensions) in enumerate(FORMAT_OPTIONS):
+            name = extensions[0].lstrip(".").upper()
+            self.format_buttons.button(index).setText(f"{name}  {count}" if index == current and count else name)
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override
         super().resizeEvent(event)
@@ -1225,6 +1315,7 @@ class MainWindow(QMainWindow):
         self.preview_file.setText("Select a converted file")
         self.preview_summary.setText("No conversion result yet")
         self._set_preview_warnings(())
+        self.details_view.clear()
 
     def _reset_preview_if_needed(self) -> None:
         selected = self.file_tree.selectedItems()
