@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.0-beta.3 — Quest Log window
+
+- Redesign the window as a quest log: a header with live counters (files, converted, warnings, saved), a format list with an icon per document type, a compact drop strip, and a queue where each file shows its own progress bar.
+- Show each file's result as soon as it finishes instead of after the whole batch; `BatchConverter.convert` takes an optional `on_outcome` callback.
+- Split the preview into Markdown, Warnings, and Details tabs; the warning chip opens the Warnings tab instead of a dialog.
+- Reject UTF-16 Office relationship parts that declare a DTD, like every other Office XML part.
+- Escape `<` and `&` inside PowerPoint superscripts and subscripts.
+- Remove unused code, imports, colours, and style rules.
+
 ## 0.1.0-beta.2 — Trusted builds
 
 - Build releases with GitHub Actions from the tagged source: install pinned dependencies, run the tests, build, smoke-test the packaged app, attach a signed build-provenance attestation, and create a draft release. The workflow fails if the tag and app version differ.

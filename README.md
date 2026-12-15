@@ -6,7 +6,7 @@
 
 A Windows desktop app that converts local documents into one clean Markdown file, with images kept inside.
 
-[![Tests](https://img.shields.io/badge/tests-260%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
+[![Tests](https://img.shields.io/badge/tests-270%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
 [![Python](https://img.shields.io/badge/python-3.13-3776AB?style=flat-square&logo=python&logoColor=white)](#-run-from-source)
 [![PySide6](https://img.shields.io/badge/PySide6-6.12-41CD52?style=flat-square&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Release](https://img.shields.io/github/v/release/DrBham/Hybrid-Document-To-Markdown?include_prereleases&style=flat-square&color=B59A68)](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases)
@@ -16,7 +16,7 @@ A Windows desktop app that converts local documents into one clean Markdown file
 </div>
 
 <p align="center">
-  <img src="docs/images/app-window.png" alt="The app after converting an HTML report: the file list shows it as Converted, and the preview shows the resulting Markdown headings, numbered list, and table" width="900">
+  <img src="docs/images/app-window.png" alt="The app after converting two Word files: the format list on the left marks DOCX, the queue shows one row as Converted and one as Converted with warnings, and the Markdown tab shows the resulting heading, numbered list, and table" width="900">
 </p>
 
 ## 💡 In plain words
@@ -36,14 +36,15 @@ Hybrid Document to Markdown turns Word, PDF, Office, web, and text files into Ma
 - Headings, numbered lists, tables, footnotes, and Word equations (as LaTeX) carry over when the source defines them.
 - Batches of same-type files convert together, and one failed file does not stop the rest.
 - Hidden sheets, slides, and text are left out, with a warning that names what was skipped.
-- A preview shows the Markdown before you copy or save it.
+- Each file in the queue shows its own progress and status, and counters at the top track files, conversions, warnings, and saves.
+- A preview shows the Markdown, any warnings, and file details before you copy or save it.
 - Each conversion runs in a separate process, so the window stays responsive and a stuck file times out after 120 seconds.
 
 ## ⬇️ Download
 
-The portable build runs on 64-bit Windows 10 or 11 and needs no Python. Current version: **0.1.0-beta.2** (beta).
+The portable build runs on 64-bit Windows 10 or 11 and needs no Python. Current version: **0.1.0-beta.3** (beta).
 
-1. Open [v0.1.0-beta.2](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases/tag/v0.1.0-beta.2), or the [list of all releases](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases), and download `HybridDocToMarkdown-<version>-windows-x64.zip` (about 87 MB).
+1. Open [v0.1.0-beta.3](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases/tag/v0.1.0-beta.3), or the [list of all releases](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases), and download `HybridDocToMarkdown-<version>-windows-x64.zip` (about 87 MB).
 2. Extract the zip to any folder (about 195 MB).
 3. Run `HybridDocToMarkdown.exe` inside the extracted `HybridDocToMarkdown` folder.
 
@@ -114,32 +115,32 @@ You need Windows 10 or 11, Python 3.13, and Git. Dependencies are installed loca
 
 ## 🔬 Try it
 
-These scenarios take about 10 minutes and use two Word documents of your own (any `.docx` files) plus one `.csv` file. Every result below was checked on 2026-12-01 by driving the app's window from a script, off screen.
+These scenarios take about 10 minutes and use two Word documents of your own (any `.docx` files) plus one `.csv` file. Every result below was checked on 2026-12-15 by driving the app's window from a script, off screen, with real conversions.
 
 ### Scenario 1: Convert Word documents and save the Markdown
 
-1. In **File type**, pick **Word document (.docx)**.
-   ✅ The line under it reads *Browse filter: .DOCX*.
-2. Click **Choose files** and pick your two `.docx` files. You can also drop them onto the **Add documents** card.
-   ✅ **Selected files** shows *2 files selected · .DOCX batch*, and both rows say *Pending*.
+1. In **Formats** on the left, click **DOCX**.
+   ✅ The dashed drop strip reads *Drop .DOCX files here, or*.
+2. Click **Choose files** and pick your two `.docx` files. You can also drop them onto the drop strip.
+   ✅ **Quest log** shows *2 files selected · .DOCX batch*, both rows say *Pending*, and the **DOCX** button shows *2*.
 3. Click **Convert files**.
-   ✅ Each row changes to *Converted* (or *Converted with warnings*), a notice says *Converted 2 files — ready to save*, and **Markdown preview** shows the first file.
-4. Check the folder in **Conversion and output**, or click **Choose folder** to pick another one. The default is `Documents\Markdown Output`.
+   ✅ Each row moves from *Pending* to *Converting* to *Converted* (or *Converted with warnings*) as its file finishes. A notice says *Converted 2 files — ready to save*, the **converted** counter at the top reads *2*, and the **Markdown** tab shows the first file.
+4. Check the folder field under the preview, or click **Folder** to pick another one. The default is `Documents\Markdown Output`.
 5. Click **Save Markdown**.
-   ✅ Both rows change to *Saved*, a notice says *Saved 2 files to …*, and the folder now holds one `.md` file per document.
+   ✅ Both rows change to *Saved*, a notice says *Saved 2 files to …*, the **saved** counter reads *2*, and the folder now holds one `.md` file per document.
 
 ### Scenario 2: Review a result and copy it
 
-1. Click a row in **Selected files**.
-   ✅ **Markdown preview** shows that file's Markdown.
+1. Click a row in **Quest log**.
+   ✅ The **Markdown** tab shows that file's Markdown, and the **Details** tab lists its size, status, output name, and line count.
 2. If the row says *Converted with warnings*, click the yellow **1 warning** chip under the preview.
-   ✅ A dialog lists the notes, for example that hidden Word text was skipped. Warnings are not errors; the file is saved normally.
+   ✅ The **Warnings · 1** tab opens and lists the notes, for example *Hidden Word text was skipped*. Warnings are not errors; the file is saved normally.
 3. Click **Copy**.
    ✅ The button shows *Copied!* for a moment, and the full Markdown is on your clipboard, ready to paste into a chat or note.
 
 ### Scenario 3: One file type per batch
 
-1. Drop a `.docx` file and a `.csv` file onto the window at the same time.
+1. Drop a `.docx` file and a `.csv` file onto the drop strip at the same time.
    ✅ A message explains that dropped files use different formats and asks for one file type per batch.
 2. Click **Clear all**.
    ✅ The list empties and reads *0 files selected*, ready for a new batch.
@@ -169,7 +170,7 @@ Growth rate: $\frac{new}{old}$
 |---|---|
 | Windows shows "Windows protected your PC" | The app is not code-signed yet. Choose **More info**, then **Run anyway**. |
 | *Dropped files use different formats* | Add one file type per batch; click **Clear all** before switching types. |
-| The file picker does not show your files | Pick the matching **File type** first; dropping files works for any supported type. |
+| The file picker does not show your files | Click the matching format under **Formats** first; dropping files works for any supported type. |
 | A scanned PDF gives images but no text | The app does not read text from pictures (no OCR). |
 | A row says *Failed* | Click it to read the reason. Encrypted, damaged, or over-100 MiB files cannot be converted. |
 
@@ -189,8 +190,8 @@ To start over, click **Clear all**. Saved `.md` files stay in the output folder 
 
 ## 🧭 Usage
 
-- **Cancel conversion** appears while a batch runs. It stops the current file and keeps the files that already finished.
-- From the keyboard, press **Tab** until the **Add documents** card is focused, then **Enter** or **Space** opens the file picker.
+- **Cancel** appears while a batch runs. It stops the current file and keeps the files that already finished.
+- From the keyboard, press **Tab** until the drop strip is focused, then **Enter** or **Space** opens the file picker.
 - The app writes nothing except the `.md` files you save. If a file with the same name already exists, it asks whether to overwrite it, keep it, or cancel.
 
 <details>
@@ -260,7 +261,7 @@ python -m pytest -q
 Expected last line:
 
 ```text
-260 passed
+270 passed
 ```
 
 The benchmark converts a generated corpus in fresh processes and exits non-zero if any check fails:
@@ -310,6 +311,7 @@ git push origin v<version>
 | Word fidelity | Equations, list numbering, headings, image alt text | ✅ |
 | Portable release | Windows zip on GitHub Releases (v0.1.0-beta) | ✅ |
 | Trusted builds | Releases built by GitHub Actions with build provenance and file version info (v0.1.0-beta.2) | ✅ |
+| Quest Log window | Format list, per-file progress, Markdown / Warnings / Details tabs (v0.1.0-beta.3) | ✅ |
 | Code signing | Signed executable to reduce SmartScreen warnings | 🔜 |
 
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
