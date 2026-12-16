@@ -14,6 +14,26 @@ from ..core.serialization import fenced
 from ..embedded_media.converter import MIME_TYPES, encode_image_data_uri
 
 
+META_CHARSET = re.compile(rb"<meta[^>]+charset\s*=\s*[\"']?\s*([A-Za-z0-9_.:-]+)", re.I)
+# WHATWG Encoding: these labels mean windows-1252 in HTML.
+WINDOWS_1252_LABELS = {"iso-8859-1", "iso8859-1", "latin1", "l1", "us-ascii", "ascii", "windows-1252", "cp1252"}
+
+
+def declared_charset(data):
+    """Return the <meta> charset when it is a known, non-UTF codec."""
+    import codecs
+    match = META_CHARSET.search(data[:4096])
+    if match is None:
+        return None
+    label = match.group(1).decode("ascii").lower()
+    label = "cp1252" if label in WINDOWS_1252_LABELS else label
+    try:
+        name = codecs.lookup(label).name
+    except LookupError:
+        return None
+    return None if name.startswith("utf") else name
+
+
 HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden", re.I)
 
 
@@ -33,7 +53,15 @@ class LocalHtmlConverter:
 
     def convert(self, source: Path):
         data = source.read_bytes()
-        text, decode_warning = decode_text(data, self.options.encoding)
+        text, decode_warning = None, None
+        declared = declared_charset(data) if self.options.encoding in {"utf-8-sig", "auto"} else None
+        if declared and not data.startswith((b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")):
+            try:
+                text = data.decode(declared)
+            except UnicodeDecodeError:
+                pass
+        if text is None:
+            text, decode_warning = decode_text(data, self.options.encoding)
         soup = BeautifulSoup(text, "html.parser")
         warnings, preserved = [], {}
         if decode_warning:

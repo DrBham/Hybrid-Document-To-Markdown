@@ -11,6 +11,9 @@
 - JSON nested too deeply to validate is kept as raw text with a warning instead of failing with `RecursionError`.
 - Text that is not UTF-8 and cannot be guessed is read as Latin-1 with a warning; binary data reports "Source looks like binary data, not text" instead of a raw decode error.
 - An Excel sheet whose few cells span a huge range (for example A1 and XFD1048576) is listed cell by cell instead of being rejected by `max_cells`.
+- Warn when PDF text contains `(cid:N)` glyphs that have no Unicode mapping in their font.
+- Warn when a text file has an unclosed ``` or ~~~ line, which makes Markdown viewers show the rest as code; the text itself is still kept exactly.
+- HTML: honour a `<meta charset>` declaration (Latin-1 and ASCII labels read as windows-1252, as browsers do) instead of guessing the encoding.
 
 ## 0.1.0-beta.3 — Quest Log window
 

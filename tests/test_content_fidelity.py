@@ -129,3 +129,17 @@ def test_hidden_slide_word_text_and_html_elements_are_skipped(tmp_path):
         assert "SECRET" not in result.markdown, source.name
         assert any("Hidden" in warning for warning in result.warnings), source.name
         assert "SECRET" in convert(source, include_hidden=True).markdown, source.name
+
+
+def test_pdf_glyphs_without_unicode_are_reported(tmp_path):
+    source = tmp_path / "cid.pdf"
+    make_pdf(source, ["BT /F1 12 Tf 72 700 Td <00410042> Tj ET"])
+    # Identity-H CID font with no ToUnicode map: pdfminer can only emit (cid:N).
+    source.write_bytes(source.read_bytes().replace(
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding /Identity-H /DescendantFonts "
+        b"[<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /CIDSystemInfo "
+        b"<< /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>] >>"))
+    result = ConverterRouter().convert(source)
+    assert "(cid:65)" in result.markdown
+    assert any(warning.startswith("2 PDF character(s) have no Unicode") for warning in result.warnings)

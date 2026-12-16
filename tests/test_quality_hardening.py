@@ -280,3 +280,25 @@ def test_sparse_worksheet_lists_cells_instead_of_failing(tmp_path):
     result = ConverterRouter().convert(source)
     assert "| XFD1048576 | corner |" in result.markdown
     assert any("sparse" in warning for warning in result.warnings)
+
+
+def test_text_with_unclosed_fence_is_kept_and_flagged(tmp_path):
+    source = tmp_path / "notes.txt"
+    source.write_bytes(b"# kept\n```\nunclosed\n")
+    result = ConverterRouter().convert(source)
+    assert result.markdown == "# kept\n```\nunclosed\n"
+    assert any("unclosed" in warning for warning in result.warnings)
+    source.write_bytes(b"```\nclosed\n```\n")
+    assert not ConverterRouter().convert(source).warnings
+
+
+@pytest.mark.parametrize("label, data, expected", [
+    ("iso-8859-1", "Caf\xe9 \u2019".encode("cp1252"), "Café ’"),
+    ("shift_jis", "東京".encode("shift_jis"), "東京"),
+])
+def test_html_meta_charset_is_honoured(tmp_path, label, data, expected):
+    source = tmp_path / "page.html"
+    source.write_bytes(f'<html><head><meta charset="{label}"></head><body><p>'.encode() + data + b"</p></body></html>")
+    result = ConverterRouter().convert(source)
+    assert expected in result.markdown
+    assert not any("not UTF-8" in warning for warning in result.warnings)

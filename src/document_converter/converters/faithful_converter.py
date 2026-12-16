@@ -58,6 +58,9 @@ class FaithfulConverter:
                 markdown += "\n## Original CSV\n\n" + fenced(text, "csv")
         else:
             markdown = text
+            # Text is kept exactly; an unclosed fence would render the rest as code.
+            if len(re.findall(r"^ {0,3}(?:```|~~~)", text, re.M)) % 2:
+                warnings += ("The text has an unclosed ``` or ~~~ line; Markdown viewers show everything after it as code.",)
             if self.options.text_mode == "prose":
                 paragraphs = re.split(r"\n[ \t]*\n", text.replace("\r\n", "\n").replace("\r", "\n"))
                 markdown = "\n\n".join(" ".join(line.strip() for line in paragraph.splitlines()) for paragraph in paragraphs if paragraph.strip())

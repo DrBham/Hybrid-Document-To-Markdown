@@ -658,10 +658,17 @@ class LayoutPdfConverter:
                 f"Detected multiple text columns on {two_column_pages} PDF page(s) from page "
                 "geometry; review the reading order for irregular layouts."
             )
+        markdown = "\n\n".join(sections)
+        unmapped = len(re.findall(r"\(cid:\d+\)", markdown))
+        if unmapped:
+            warnings.append(
+                f"{unmapped} PDF character(s) have no Unicode mapping in their font and appear "
+                "as (cid:N); that text cannot be recovered without OCR."
+            )
         return ConversionResult(
             source,
             "pdf",
-            "\n\n".join(sections),
+            markdown,
             tuple(warnings),
             page_media_slots=tuple(media_slots),
         )
