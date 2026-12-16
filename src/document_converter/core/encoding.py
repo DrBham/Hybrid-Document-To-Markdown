@@ -39,7 +39,12 @@ def decode_text(data: bytes, preferred: str = DEFAULT_ENCODING) -> tuple[str, st
         try:
             encoding, text = "cp1252", data.decode("cp1252")
         except UnicodeDecodeError:
-            if match is None:
-                raise
-            encoding, text = match.encoding, str(match)
+            if match is not None:
+                encoding, text = match.encoding, str(match)
+            else:
+                # Latin-1 maps every byte; refuse it only when the result is clearly binary.
+                encoding, text = "latin-1", data.decode("latin-1")
+                controls = sum(1 for char in text if (ord(char) < 32 and char not in "\t\n\r") or 127 <= ord(char) < 160)
+                if controls > len(text) * 0.1:
+                    raise ValueError("Source looks like binary data, not text")
     return text, f"Source is not UTF-8; it was read as {encoding}. Check names and symbols."

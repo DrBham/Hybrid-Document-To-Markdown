@@ -7,6 +7,10 @@
 - Check an Excel workbook's real cell count against `max_cells` before openpyxl loads it, so oversized workbooks fail in seconds.
 - Remove NUL characters from the output with a warning instead of failing the file.
 - Word: keep simple-field results (`w:fldSimple`) and ruby base text, and warn when headers, footers, or comments hold text that is not converted.
+- Malformed CSV (for example an unclosed quote) is kept as raw text with a warning instead of failing.
+- JSON nested too deeply to validate is kept as raw text with a warning instead of failing with `RecursionError`.
+- Text that is not UTF-8 and cannot be guessed is read as Latin-1 with a warning; binary data reports "Source looks like binary data, not text" instead of a raw decode error.
+- An Excel sheet whose few cells span a huge range (for example A1 and XFD1048576) is listed cell by cell instead of being rejected by `max_cells`.
 
 ## 0.1.0-beta.3 — Quest Log window
 

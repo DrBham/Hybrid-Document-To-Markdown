@@ -225,11 +225,15 @@ def test_valid_empty_office_or_pdf_has_no_invented_content(tmp_path, extension):
         assert any("text layer" in warning for warning in result.warnings)
 
 
-def test_malformed_csv_fails_and_structured_source_is_preserved(tmp_path):
+def test_malformed_structured_source_is_preserved(tmp_path):
     source = tmp_path / "bad.csv"
     source.write_text('id,note\n00123,"unclosed')
-    with pytest.raises(Exception, match="unexpected end"):
-        ConverterRouter().convert(source)
+    result = ConverterRouter().convert(source)
+    assert '00123,"unclosed' in result.markdown
+    assert any("malformed" in warning for warning in result.warnings)
+    deep = tmp_path / "deep.json"
+    deep.write_text("[" * 100_000 + "]" * 100_000)
+    assert any("too deeply" in warning for warning in ConverterRouter().convert(deep).warnings)
     for extension, content in [("json", '{"broken":'), ("xml", "<unclosed>")]:
         path = source.with_suffix("." + extension)
         path.write_text(content)

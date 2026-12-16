@@ -253,3 +253,30 @@ def test_invalid_encoding_fails_without_dropping_bytes(tmp_path):
     with pytest.raises(UnicodeDecodeError):
         ConverterRouter().convert(source)
     assert ConverterRouter(options=ConversionOptions(encoding="cp1252")).convert(source).markdown == "caf\xe9"
+
+
+def test_auto_encoding_falls_back_to_latin1_but_rejects_binary(monkeypatch):
+    import charset_normalizer
+    from document_converter.core.encoding import decode_text
+
+    class NoGuess:
+        def best(self):
+            return None
+
+    monkeypatch.setattr(charset_normalizer, "from_bytes", lambda data: NoGuess())
+    # 0x81 has no cp1252 mapping; with no guess the text must still decode.
+    text, warning = decode_text(b"caf\xe9 \x81 " + b"plain words " * 40, "auto")
+    assert "plain words" in text and "latin-1" in warning
+    with pytest.raises(ValueError, match="binary"):
+        decode_text(bytes(range(256)) * 4, "auto")
+
+
+def test_sparse_worksheet_lists_cells_instead_of_failing(tmp_path):
+    source = tmp_path / "sparse.xlsx"
+    workbook = Workbook()
+    workbook.active["A1"] = "start"
+    workbook.active["XFD1048576"] = "corner"
+    workbook.save(source)
+    result = ConverterRouter().convert(source)
+    assert "| XFD1048576 | corner |" in result.markdown
+    assert any("sparse" in warning for warning in result.warnings)

@@ -43,14 +43,19 @@ class FaithfulConverter:
                         warnings += ("CSV delimiter could not be inferred; comma was used. Set csv_delimiter explicitly if needed.",)
             rows = []
             count = 0
-            for row in csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True):
-                count += max(1, len(row))
-                if count > self.options.max_cells:
-                    raise ValueError("CSV exceeds max_cells")
-                rows.append(row)
-            markdown = table(rows)
-            # Raw source makes quoting, whitespace, and multiline fields recoverable.
-            markdown += "\n## Original CSV\n\n" + fenced(text, "csv")
+            try:
+                for row in csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True):
+                    count += max(1, len(row))
+                    if count > self.options.max_cells:
+                        raise ValueError("CSV exceeds max_cells")
+                    rows.append(row)
+            except csv.Error:
+                markdown = fenced(text, "csv")
+                warnings += ("The CSV is malformed (for example an unclosed quote); its text was kept unchanged.",)
+            else:
+                markdown = table(rows)
+                # Raw source makes quoting, whitespace, and multiline fields recoverable.
+                markdown += "\n## Original CSV\n\n" + fenced(text, "csv")
         else:
             markdown = text
             if self.options.text_mode == "prose":
@@ -64,6 +69,8 @@ class FaithfulConverter:
                 json.loads(text)
             except ValueError:
                 warnings += ("The JSON is not valid; its text was kept unchanged.",)
+            except RecursionError:
+                warnings += ("The JSON nests too deeply to validate; its text was kept unchanged.",)
         if not text.strip():
             warnings += ("The source file has no text.",)
         return ConversionResult(source, suffix[1:], markdown, warnings)
@@ -109,43 +116,60 @@ class FaithfulConverter:
                 }
                 if hidden_rows or hidden_columns:
                     warnings.append(f"Hidden rows or columns skipped in worksheet: {sheet.title}")
-                count += sheet.max_row * sheet.max_column
-                if count > self.options.max_cells:
-                    raise ValueError("Workbook exceeds max_cells; narrow the source data range")
                 rows, metadata = [], []
-                # Read the cached worksheet once. Random access on a read-only
-                # sheet reparses XML for every formula and becomes quadratic.
-                cached_rows = cached[sheet.title].iter_rows(
-                    min_row=1, max_row=sheet.max_row, min_col=1,
-                    max_col=sheet.max_column, values_only=True,
-                )
-                for row in sheet.iter_rows():
-                    cached_row = next(cached_rows, ())
-                    values = []
-                    if row and row[0].row in hidden_rows:
-                        continue
-                    for column_index, cell in enumerate(row):
-                        if column_index + 1 in hidden_columns:
+                sheet_raw = raw_values.get(sheet.title, {})
+
+                def display(cell, cached_value):
+                    value = cell.value
+                    shown = "" if value is None else (value.isoformat() if isinstance(value, (date, datetime, time)) else str(value))
+                    if value is None:
+                        return shown
+                    record = {"cell": cell.coordinate, "type": cell.data_type, "value": value,
+                              "number_format": cell.number_format}
+                    record.update(sheet_raw.get(cell.coordinate, {}))
+                    if cell.data_type == "n" and record.get("xml_value") is not None:
+                        shown = record["xml_value"]
+                    if cell.hyperlink:
+                        record["hyperlink"] = cell.hyperlink.target
+                    if cell.data_type == "f":
+                        record["cached_value"] = cached_value
+                        if self.options.spreadsheet_view == "cached":
+                            shown = "[cache unavailable]" if cached_value is None else str(cached_value)
+                        warnings.append("Formula caches may be absent or stale; formulas were not recalculated.")
+                    metadata.append(record)
+                    return shown
+
+                grid = sheet.max_row * sheet.max_column
+                if count + grid <= self.options.max_cells:
+                    count += grid
+                    # Read the cached worksheet once. Random access on a read-only
+                    # sheet reparses XML for every formula and becomes quadratic.
+                    cached_rows = cached[sheet.title].iter_rows(
+                        min_row=1, max_row=sheet.max_row, min_col=1,
+                        max_col=sheet.max_column, values_only=True,
+                    )
+                    for row in sheet.iter_rows():
+                        cached_row = next(cached_rows, ())
+                        if row and row[0].row in hidden_rows:
                             continue
-                        value = cell.value
-                        display = "" if value is None else (value.isoformat() if isinstance(value, (date, datetime, time)) else str(value))
-                        values.append(display)
-                        if value is not None:
-                            record = {"cell": cell.coordinate, "type": cell.data_type, "value": value,
-                                      "number_format": cell.number_format}
-                            record.update(raw_values.get(sheet.title, {}).get(cell.coordinate, {}))
-                            if cell.data_type == "n" and record.get("xml_value") is not None:
-                                values[-1] = record["xml_value"]
-                            if cell.hyperlink:
-                                record["hyperlink"] = cell.hyperlink.target
-                            if cell.data_type == "f":
-                                record["cached_value"] = cached_row[column_index] if column_index < len(cached_row) else None
-                                if self.options.spreadsheet_view == "cached":
-                                    cached_value = record["cached_value"]
-                                    values[-1] = "[cache unavailable]" if cached_value is None else str(cached_value)
-                                warnings.append("Formula caches may be absent or stale; formulas were not recalculated.")
-                            metadata.append(record)
-                    rows.append(values)
+                        rows.append([
+                            display(cell, cached_row[index] if index < len(cached_row) else None)
+                            for index, cell in enumerate(row) if index + 1 not in hidden_columns
+                        ])
+                else:
+                    # A few cells far apart (e.g. A1 and XFD1048576) make an empty grid
+                    # too large for a table; list the cells that hold data instead.
+                    # shortcut: reads openpyxl's private _cells; switch if openpyxl drops it.
+                    cells = sorted(sheet._cells.values(), key=lambda cell: (cell.row, cell.column))
+                    count += len(cells)
+                    if count > self.options.max_cells:
+                        raise ValueError("Workbook exceeds max_cells; narrow the source data range")
+                    rows.append(["Cell", "Value"])
+                    for cell in cells:
+                        if cell.value is None or cell.row in hidden_rows or cell.column in hidden_columns:
+                            continue
+                        rows.append([cell.coordinate, display(cell, sheet_raw.get(cell.coordinate, {}).get("xml_value"))])
+                    warnings.append(f"Worksheet {sheet.title} is sparse over a large range; its cells are listed instead of a grid.")
                 sections.append("## " + sheet.title.replace("\n", " ") + "\n\n" + table(rows))
                 for part, location, alt, data in source_images.get(sheet.title, []):
                     mime = MIME_TYPES.get(Path(part).suffix.lower(), "application/octet-stream")
