@@ -146,16 +146,35 @@ class DocumentImageExtractor:
                         import pypdfium2.raw as raw
                         for index, obj in enumerate(page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE]), 1):
                             label = f"PDF page {page_index + 1}, image {index}"
-                            info = obj.get_metadata()
-                            if info.width * info.height > self.options.max_page_pixels:
+                            # JPEG 2000 is never embedded, and PDFium's JPX decoder can abort the
+                            # process on malformed data, so skip it before anything decodes it.
+                            if "JPXDecode" in obj.get_filters():
+                                self.warnings.append(f"{label} uses an unsupported encoding (JPEG 2000) and was left out.")
+                                continue
+                            width, height = obj.get_px_size()
+                            if width * height > self.options.max_page_pixels:
                                 self.warnings.append(f"{label} exceeds max_page_pixels and was left out.")
                                 continue
                             prefix = output_directory / f"page-{page_index + 1:04d}-image-{index:04d}"
                             try:
                                 obj.extract(prefix, fb_format="png")
-                            except pdfium.PdfiumError:
-                                self.warnings.append(f"{label} could not be decoded and was left out.")
-                                continue
+                            except (pdfium.PdfiumError, OSError, ValueError):
+                                # Pillow cannot save some raw forms (CMYK, low bit depth);
+                                # PDFium's own render turns them into plain RGB.
+                                for partial in output_directory.glob(prefix.name + ".*"):
+                                    partial.unlink()
+                                try:
+                                    bitmap = obj.get_bitmap(render=True)
+                                    picture = bitmap.to_pil()
+                                    try:
+                                        picture.convert("RGBA" if "A" in picture.mode else "RGB").save(
+                                            prefix.with_suffix(".png"), format="PNG")
+                                    finally:
+                                        picture.close()
+                                        bitmap.close()
+                                except (pdfium.PdfiumError, OSError, ValueError):
+                                    self.warnings.append(f"{label} could not be decoded and was left out.")
+                                    continue
                             candidates = list(output_directory.glob(prefix.name + ".*"))
                             for image_path in candidates:
                                 if image_path.suffix.lower() not in SUPPORTED_IMAGE_FORMATS:

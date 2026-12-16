@@ -302,3 +302,58 @@ def test_html_meta_charset_is_honoured(tmp_path, label, data, expected):
     result = ConverterRouter().convert(source)
     assert expected in result.markdown
     assert not any("not UTF-8" in warning for warning in result.warnings)
+
+
+def _pdf(path, page_extra, image_dict, image_data, contents):
+    """Write a one-page PDF with one image XObject and a Helvetica text font."""
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R " + page_extra + b" /Resources << /XObject << /Im1 4 0 R >> "
+        b"/Font << /F1 6 0 R >> >> /Contents 5 0 R >>",
+        image_dict + b" /Length " + str(len(image_data)).encode() + b" >>\nstream\n" + image_data + b"\nendstream",
+        b"<< /Length " + str(len(contents)).encode() + b" >>\nstream\n" + contents + b"\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    content, offsets = bytearray(b"%PDF-1.7\n"), []
+    for index, obj in enumerate(objects, 1):
+        offsets.append(len(content))
+        content.extend(f"{index} 0 obj\n".encode() + obj + b"\nendobj\n")
+    xref = len(content)
+    content.extend(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode())
+    content.extend(b"".join(f"{offset:010d} 00000 n \n".encode() for offset in offsets))
+    content.extend(f"trailer << /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF".encode())
+    path.write_bytes(bytes(content))
+
+
+DRAW = b"BT /F1 12 Tf 72 700 Td (Kept text) Tj ET q 20 0 0 20 72 600 cm /Im1 Do Q"
+
+
+def test_pdf_jpeg2000_image_is_skipped_before_decoding(tmp_path):
+    source = tmp_path / "jpx.pdf"
+    _pdf(source, b"/MediaBox [0 0 300 800]",
+         b"<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB "
+         b"/BitsPerComponent 8 /Filter /JPXDecode", b"not really jpeg 2000", DRAW)
+    result = ConverterRouter(options=ConversionOptions(pdf_mode="images")).convert(source)
+    assert "Kept text" in result.markdown
+    assert any("JPEG 2000" in warning for warning in result.warnings)
+
+
+def test_pdf_cmyk_image_is_rendered_as_rgb(tmp_path):
+    source = tmp_path / "cmyk.pdf"
+    _pdf(source, b"/MediaBox [0 0 300 800]",
+         b"<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceCMYK "
+         b"/BitsPerComponent 8", bytes([0, 255, 255, 0] * 4), DRAW)
+    result = ConverterRouter(options=ConversionOptions(pdf_mode="images")).convert(source)
+    assert "data:image/png" in result.markdown
+    assert not any("left out" in warning for warning in result.warnings)
+
+
+def test_pdf_layout_failure_falls_back_to_plain_text(tmp_path):
+    source = tmp_path / "no-mediabox.pdf"
+    _pdf(source, b"",
+         b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray "
+         b"/BitsPerComponent 8", b"\x80", DRAW)
+    result = ConverterRouter(options=ConversionOptions(pdf_mode="text")).convert(source)
+    assert "Kept text" in result.markdown
+    assert any("layout analysis failed" in warning for warning in result.warnings)

@@ -437,6 +437,45 @@ class LayoutPdfConverter:
         self.options = options
 
     def convert(self, source):
+        from pdfplumber.utils.exceptions import MalformedPDFException, PdfminerException
+        try:
+            return self._layout(source)
+        except (PdfminerException, MalformedPDFException, TypeError) as exc:
+            # pdfminer rejects some files PDFium reads (missing MediaBox, Brotli, odd dicts).
+            import pypdfium2 as pdfium
+            try:
+                return self._plain_text(source)
+            except pdfium.PdfiumError:
+                raise exc from None
+
+    def _plain_text(self, source):
+        import pypdfium2 as pdfium
+        document = pdfium.PdfDocument(str(source))
+        sections = []
+        try:
+            if len(document) > self.options.max_pdf_pages:
+                raise ValueError("PDF exceeds max_pdf_pages")
+            for number in range(1, len(document) + 1):
+                page = document[number - 1]
+                try:
+                    text_page = page.get_textpage()
+                    body = text_page.get_text_range().replace("\r\n", "\n").strip()
+                    text_page.close()
+                finally:
+                    page.close()
+                if body:
+                    marker = (f"## Page {number}" if self.options.metadata_mode == "embedded"
+                              else f"<!-- Page {number} -->")
+                    sections.append(f"{marker}\n\n{body}")
+        finally:
+            document.close()
+        warnings = ["PDF layout analysis failed on this file; plain text was extracted "
+                    "without tables, headings, or reading-order repair."]
+        if not sections:
+            warnings.append("No PDF text layer was extracted. Images are not OCR text.")
+        return ConversionResult(source, "pdf", "\n\n".join(sections), tuple(warnings))
+
+    def _layout(self, source):
         warnings: list[str] = []
         media_slots: list[PageMediaSlot] = []
         pages: list[_PageRecord] = []

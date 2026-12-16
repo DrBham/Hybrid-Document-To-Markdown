@@ -14,6 +14,9 @@
 - Warn when PDF text contains `(cid:N)` glyphs that have no Unicode mapping in their font.
 - Warn when a text file has an unclosed ``` or ~~~ line, which makes Markdown viewers show the rest as code; the text itself is still kept exactly.
 - HTML: honour a `<meta charset>` declaration (Latin-1 and ASCII labels read as windows-1252, as browsers do) instead of guessing the encoding.
+- PDF images that Pillow cannot save directly (CMYK, low bit depth) are rendered to RGB through PDFium instead of failing the file.
+- JPEG 2000 images in PDFs are skipped before anything decodes them, which avoids a native PDFium abort on malformed JPX data.
+- When pdfplumber cannot parse a PDF that PDFium can open (for example a page without a MediaBox), its plain text is extracted with a warning instead of failing.
 
 ## 0.1.0-beta.3 — Quest Log window
 
