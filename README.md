@@ -6,7 +6,7 @@
 
 A Windows desktop app that converts local documents into one clean Markdown file, with images kept inside.
 
-[![Tests](https://img.shields.io/badge/tests-270%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
+[![Tests](https://img.shields.io/badge/tests-282%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
 [![Python](https://img.shields.io/badge/python-3.13-3776AB?style=flat-square&logo=python&logoColor=white)](#-run-from-source)
 [![PySide6](https://img.shields.io/badge/PySide6-6.12-41CD52?style=flat-square&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Release](https://img.shields.io/github/v/release/DrBham/Hybrid-Document-To-Markdown?include_prereleases&style=flat-square&color=B59A68)](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases)
@@ -38,13 +38,13 @@ Hybrid Document to Markdown turns Word, PDF, Office, web, and text files into Ma
 - Hidden sheets, slides, and text are left out, with a warning that names what was skipped.
 - Each file in the queue shows its own progress and status, and counters at the top track files, conversions, warnings, and saves.
 - A preview shows the Markdown, any warnings, and file details before you copy or save it.
-- Each conversion runs in a separate process, so the window stays responsive and a stuck file times out after 120 seconds.
+- Each conversion runs in a separate process, so the window stays responsive a stuck file times out after 120 seconds, and a file that needs more than 2 GiB of memory stops with a clear message.
 
 ## ⬇️ Download
 
-The portable build runs on 64-bit Windows 10 or 11 and needs no Python. Current version: **0.1.0-beta.3** (beta).
+The portable build runs on 64-bit Windows 10 or 11 and needs no Python. Current version: **0.1.0-beta.4** (beta).
 
-1. Open [v0.1.0-beta.3](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases/tag/v0.1.0-beta.3), or the [list of all releases](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases), and download `HybridDocToMarkdown-<version>-windows-x64.zip` (about 87 MB).
+1. Open [v0.1.0-beta.4](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases/tag/v0.1.0-beta.4), or the [list of all releases](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases), and download `HybridDocToMarkdown-<version>-windows-x64.zip` (about 87 MB).
 2. Extract the zip to any folder (about 195 MB).
 3. Run `HybridDocToMarkdown.exe` inside the extracted `HybridDocToMarkdown` folder.
 
@@ -261,7 +261,7 @@ python -m pytest -q
 Expected last line:
 
 ```text
-270 passed
+282 passed
 ```
 
 The benchmark converts a generated corpus in fresh processes and exits non-zero if any check fails:
@@ -300,6 +300,8 @@ git push origin v<version>
 - Images are kept, not described. There is no OCR.
 - A batch accepts one file type at a time, and files over 100 MiB are rejected.
 - Encrypted or damaged files may fail to convert.
+- A file that needs more than 2 GiB of memory to convert stops with a memory message.
+- Scanned PDFs, and PDF text whose font has no Unicode mapping (shown as `(cid:N)` with a warning), need OCR, which the app does not do.
 - The app ships as a portable zip with no installer: to remove it, delete its folder.
 
 ## 🗺️ Roadmap
@@ -312,6 +314,7 @@ git push origin v<version>
 | Portable release | Windows zip on GitHub Releases (v0.1.0-beta) | ✅ |
 | Trusted builds | Releases built by GitHub Actions with build provenance and file version info (v0.1.0-beta.2) | ✅ |
 | Quest Log window | Format list, per-file progress, Markdown / Warnings / Details tabs (v0.1.0-beta.3) | ✅ |
+| Stress-tested parsing | 2,443 public test files; damaged images, odd encodings, and malformed CSV or JSON no longer fail a whole file (v0.1.0-beta.4) | ✅ |
 | Code signing | Signed executable to reduce SmartScreen warnings | 🔜 |
 
 See [CHANGELOG.md](CHANGELOG.md) for the full history.

@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-beta.4 — Stress-tested parsing
+
+Tested against 2,443 public and synthetic files (pdf.js and Apache POI test corpora, py-pdf samples, JSONTestSuite, csv-spectrum, Wikipedia pages, and generated edge cases). Files that used to fail as a whole now keep their text and say what was left out.
 
 - PDF images that are too large, JPEG 2000 encoded, or undecodable are left out with a warning per image; the PDF's text is still converted instead of the whole file failing.
 - Cap each conversion worker at 2 GiB of committed memory on Windows; a file that needs more fails with a clear memory message.
