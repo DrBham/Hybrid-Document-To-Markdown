@@ -115,6 +115,15 @@ def test_failed_file_does_not_break_following_real_process(tmp_path):
     assert "PRIVATE_CONTENT" not in result.failed[0].error
 
 
+@pytest.mark.skipif(os.name != "nt", reason="job-object memory cap is Windows only")
+def test_worker_memory_cap_fails_cleanly(tmp_path):
+    source = tmp_path / "large.txt"
+    source.write_bytes(b"x" * (40 * 1024 * 1024))
+    with pytest.raises(ConversionProcessError, match="memory"):
+        ProcessConverter(memory_limit_bytes=64 * 1024 * 1024).convert(source)
+    assert ProcessConverter().convert(source).markdown.startswith("x")
+
+
 def test_worker_enforces_output_budget(tmp_path):
     source = tmp_path / "large.txt"
     source.write_text("0123456789")

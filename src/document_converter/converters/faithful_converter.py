@@ -72,6 +72,12 @@ class FaithfulConverter:
         from openpyxl import load_workbook
         from .office_structure import worksheet_values, worksheet_images
         raw_values = worksheet_values(source)
+        # Real cells are a lower bound of the grid checked below; fail before
+        # openpyxl loads the workbook twice, which costs far more memory and time.
+        # shortcut: hidden sheets count here too; check sheet state if that rejects real files.
+        wanted = [values for name, values in raw_values.items() if not self.options.sheets or name in self.options.sheets]
+        if sum(map(len, wanted)) > self.options.max_cells:
+            raise ValueError("Workbook exceeds max_cells; narrow the source data range")
         source_images = worksheet_images(source, self.options.sheets)
         from ..embedded_media.placement import ImageCollector
         from ..embedded_media.converter import MIME_TYPES

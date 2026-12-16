@@ -15,7 +15,7 @@ Completed on 2026-11-11 for the scope below. **205 tests passed in 40.50 seconds
 
 The GUI's existing `QThread` now supervises a disposable Python process for each file. The child receives the source path and options through a private temporary request, returns UTF-8 Markdown plus warning metadata, and never writes the final export. The parent polls every 50 ms. Cancellation or timeout terminates and joins the child before removing its scratch directory. All parser temporary directories inherit that scratch root.
 
-No unsafe thread termination is used. A parser failure becomes one file outcome, so subsequent files can continue. Cancellation instead skips the remaining files and retains completed outcomes. The default deadline is **120 seconds per file**, including Python startup and parser imports. The deadline does not impose a hard memory limit.
+No unsafe thread termination is used. A parser failure becomes one file outcome, so subsequent files can continue. Cancellation instead skips the remaining files and retains completed outcomes. The default deadline is **120 seconds per file**, including Python startup and parser imports. On Windows the worker also caps its own committed memory at 2 GiB through a job object; a file that needs more fails with a memory message instead of exhausting the machine.
 
 Parser stdout/stderr are not published or logged. Exception text can contain document content, so worker diagnostics expose the exception class and a general recovery hint. Missing imports suggest reinstalling requirements. This improves privacy but provides less detail than direct API debugging.
 

@@ -72,6 +72,7 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
             warnings.append("PDF reading order and complex tables require source review.")
         with TemporaryDirectory(prefix="hybrid-document-media-") as temporary:
             images = self._extractor.extract(file_path, Path(temporary))
+            warnings.extend(getattr(self._extractor, "warnings", ()))
             sections = []
             used = len(base_result.markdown.encode("utf-8"))
             for image in images:
@@ -150,6 +151,7 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
 
         with TemporaryDirectory(prefix="hybrid-document-media-") as temporary:
             images = self._extractor.extract(file_path, Path(temporary))
+            warnings.extend(getattr(self._extractor, "warnings", ()))
             positioned_images = []
             for image in images:
                 data = image.path.read_bytes()

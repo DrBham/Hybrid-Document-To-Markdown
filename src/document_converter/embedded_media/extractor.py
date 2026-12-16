@@ -42,8 +42,11 @@ class DocumentImageExtractor:
     ):
         self.options = options or ConversionOptions()
         self._pdf_renderer = pdf_renderer or self._render_pdf_pages
+        # Media left out of the last extract(); the text is still converted.
+        self.warnings: list[str] = []
 
     def extract(self, source: Path, output_directory: Path) -> tuple[ExtractedImage, ...]:
+        self.warnings = []
         suffix = source.suffix.lower()
         output_directory.mkdir(parents=True, exist_ok=True)
         if suffix == ".pdf":
@@ -142,15 +145,24 @@ class DocumentImageExtractor:
                     if self.options.pdf_mode == "images":
                         import pypdfium2.raw as raw
                         for index, obj in enumerate(page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE]), 1):
+                            label = f"PDF page {page_index + 1}, image {index}"
                             info = obj.get_metadata()
                             if info.width * info.height > self.options.max_page_pixels:
-                                raise ValueError("PDF image exceeds max_page_pixels")
+                                self.warnings.append(f"{label} exceeds max_page_pixels and was left out.")
+                                continue
                             prefix = output_directory / f"page-{page_index + 1:04d}-image-{index:04d}"
-                            obj.extract(prefix, fb_format="png")
+                            try:
+                                obj.extract(prefix, fb_format="png")
+                            except pdfium.PdfiumError:
+                                self.warnings.append(f"{label} could not be decoded and was left out.")
+                                continue
                             candidates = list(output_directory.glob(prefix.name + ".*"))
                             for image_path in candidates:
                                 if image_path.suffix.lower() not in SUPPORTED_IMAGE_FORMATS:
-                                    raise ValueError("PDF image encoding unsupported; use pages mode")
+                                    self.warnings.append(
+                                        f"{label} uses an unsupported encoding ({image_path.suffix}) and was left out."
+                                    )
+                                    continue
                                 total_bytes += image_path.stat().st_size
                                 if total_bytes > self.options.max_uncompressed_bytes:
                                     raise ValueError("PDF images exceed media budget")
@@ -164,7 +176,7 @@ class DocumentImageExtractor:
                                 )
                                 extracted.append(ExtractedImage(
                                     image_path,
-                                    f"PDF page {page_index + 1}, image {index}",
+                                    label,
                                     page_index + 1,
                                     bbox,
                                 ))
@@ -172,7 +184,8 @@ class DocumentImageExtractor:
                     import math
                     width, height = page.get_size()
                     if math.ceil(width * 2) * math.ceil(height * 2) > self.options.max_page_pixels:
-                        raise ValueError("PDF page exceeds max_page_pixels")
+                        self.warnings.append(f"PDF page {page_index + 1} exceeds max_page_pixels; its image was left out.")
+                        continue
                     bitmap = page.render(scale=2)
                     picture = bitmap.to_pil()
                     try:

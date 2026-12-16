@@ -246,3 +246,20 @@ def test_two_column_docx_keeps_order_and_full_resolution_image(tmp_path):
     assert positions == sorted(positions)
     payloads = re.findall(r"data:image/png;base64,([A-Za-z0-9+/=]+)", markdown)
     assert [base64.b64decode(payload) for payload in payloads] == [original]
+
+
+def test_simple_fields_ruby_and_skipped_parts_are_not_silent(tmp_path):
+    document = Document()
+    document.sections[0].header.paragraphs[0].text = "Header text"
+    paragraph = document.add_paragraph("File: ")
+    paragraph._p.append(parse_xml(
+        f'<w:fldSimple {nsdecls("w")} w:instr=" FILENAME "><w:r><w:t>report.docx</w:t></w:r></w:fldSimple>'))
+    ruby = document.add_paragraph()
+    ruby._p.append(parse_xml(
+        f'<w:r {nsdecls("w")}><w:ruby><w:rt><w:r><w:t>とうきょう</w:t></w:r></w:rt>'
+        '<w:rubyBase><w:r><w:t>東京</w:t></w:r></w:rubyBase></w:ruby></w:r>'))
+    result = convert(document, tmp_path / "fields.docx")
+    assert "File: report.docx" in result.markdown
+    assert "東京" in result.markdown and "とうきょう" not in result.markdown
+    assert any("headers and footers" in warning for warning in result.warnings)
+    assert any("Ruby" in warning for warning in result.warnings)

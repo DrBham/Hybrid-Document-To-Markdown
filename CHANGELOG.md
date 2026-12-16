@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- PDF images that are too large, JPEG 2000 encoded, or undecodable are left out with a warning per image; the PDF's text is still converted instead of the whole file failing.
+- Cap each conversion worker at 2 GiB of committed memory on Windows; a file that needs more fails with a clear memory message.
+- Check an Excel workbook's real cell count against `max_cells` before openpyxl loads it, so oversized workbooks fail in seconds.
+- Remove NUL characters from the output with a warning instead of failing the file.
+- Word: keep simple-field results (`w:fldSimple`) and ruby base text, and warn when headers, footers, or comments hold text that is not converted.
+
 ## 0.1.0-beta.3 — Quest Log window
 
 - Redesign the window as a quest log: a header with live counters (files, converted, warnings, saved), a format list with an icon per document type, a compact drop strip, and a queue where each file shows its own progress bar.

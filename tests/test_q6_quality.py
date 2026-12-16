@@ -60,7 +60,6 @@ def test_output_contract_rejects_mismatched_format(tmp_path):
 @pytest.mark.parametrize(
     "markdown, message",
     [
-        ("bad\x00text", "NUL"),
         ("PRESERVEDTABLE" + "A" * 32, "placeholder"),
         ("\ud800", "UTF-8"),
     ],
@@ -69,6 +68,12 @@ def test_output_contract_rejects_unsafe_markdown(tmp_path, markdown, message):
     result = ConversionResult(tmp_path / "source.txt", "txt", markdown)
     with pytest.raises(ValueError, match=message):
         route_broken(tmp_path, result)
+
+
+def test_output_contract_strips_nul_with_warning(tmp_path):
+    result = route_broken(tmp_path, ConversionResult(tmp_path / "source.txt", "txt", "bad\x00text"))
+    assert result.markdown == "badtext"
+    assert any("NUL" in warning for warning in result.warnings)
 
 
 def test_output_contract_normalizes_and_deduplicates_warnings(tmp_path):

@@ -511,6 +511,39 @@ def _remove_hidden_runs(root):
     return removed
 
 
+def _unwrap_mammoth_gaps(root):
+    """Expose text that mammoth would drop: simple-field results and ruby base text."""
+    ruby = False
+    for field_node in list(root.iter(w("fldSimple"))):
+        parent = field_node.getparent()
+        index = parent.index(field_node)
+        parent.remove(field_node)
+        parent[index:index] = list(field_node)
+    for ruby_node in list(root.iter(w("ruby"))):
+        run = ruby_node.getparent()
+        base = ruby_node.find(w("rubyBase"))
+        if run is None or run.tag != w("r") or base is None:
+            continue
+        parent = run.getparent()
+        index = parent.index(run)
+        parent.remove(run)
+        parent[index:index] = list(base)
+        ruby = True
+    return ruby
+
+
+def _skipped_parts(archive, names):
+    """Name Word parts that are not converted but hold visible text."""
+    def has_text(name):
+        return any((node.text or "").strip() for node in _parse(archive.read(name)).iter(w("t")))
+    skipped = []
+    if any(re.fullmatch(r"word/(header|footer)\d*\.xml", name) and has_text(name) for name in names):
+        skipped.append("Word headers and footers were not converted.")
+    if "word/comments.xml" in names and has_text("word/comments.xml"):
+        skipped.append("Word comments were not converted.")
+    return tuple(skipped)
+
+
 def analyze_docx(data, include_hidden=False):
     """Return a rewritten DOCX package when Word structure needs to be exposed."""
     with ZipFile(BytesIO(data)) as archive:
@@ -520,7 +553,7 @@ def analyze_docx(data, include_hidden=False):
         root = _parse(archive.read("word/document.xml"))
         numbering = _Numbering(_parse(archive.read("word/numbering.xml")) if "word/numbering.xml" in names else None)
         styles = _Styles(_parse(archive.read("word/styles.xml")) if "word/styles.xml" in names else None)
-        result = DocxStructure()
+        result = DocxStructure(warnings=_skipped_parts(archive, names))
 
         hidden = False if include_hidden else _remove_hidden_runs(root)
         fell_back = _replace_equations(root, result)
@@ -528,9 +561,13 @@ def analyze_docx(data, include_hidden=False):
         changed = _apply_bold_overrides(root)
         changed = _mark_headings(root, labels, styles) or changed
         changed = _fill_alt_text(root, styles) or changed or hidden
+        # After caption detection, which reads SEQ field instructions.
+        has_fields = root.find(".//" + w("fldSimple")) is not None
+        ruby = _unwrap_mammoth_gaps(root)
+        changed = changed or has_fields or ruby
 
         if not result.lists and not result.math and not changed:
-            return DocxStructure()
+            return DocxStructure(warnings=result.warnings)
         output = BytesIO()
         with ZipFile(output, "w", ZIP_DEFLATED) as target:
             for info in archive.infolist():
@@ -539,7 +576,9 @@ def analyze_docx(data, include_hidden=False):
                 target.writestr(info, payload)
         result.package = output.getvalue()
         if fell_back:
-            result.warnings = ("Some Word equations could not be converted to LaTeX; their plain text was kept.",)
+            result.warnings += ("Some Word equations could not be converted to LaTeX; their plain text was kept.",)
+        if ruby:
+            result.warnings += ("Ruby (furigana) readings were left out; the base text was kept.",)
         if hidden:
             result.warnings += ("Hidden Word text was skipped.",)
         return result

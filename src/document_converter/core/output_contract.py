@@ -39,8 +39,11 @@ def finalize_result(
         raise ValueError("Converter returned a mismatched source_format")
     if not isinstance(result.markdown, str):
         raise TypeError("Converter markdown must be text")
+    source_warnings = tuple(result.warnings)
     if "\x00" in result.markdown:
-        raise ValueError("Markdown contains a NUL character")
+        # NUL breaks Markdown tools; one stray byte must not fail the whole file.
+        result = replace(result, markdown=result.markdown.replace("\x00", ""))
+        source_warnings += ("NUL characters in the source were removed.",)
     if _INTERNAL_PLACEHOLDER.search(result.markdown):
         raise ValueError("Markdown contains an unresolved internal placeholder")
 
@@ -52,7 +55,7 @@ def finalize_result(
         raise ValueError("Markdown exceeds max_output_bytes")
 
     warnings: list[str] = []
-    for warning in result.warnings:
+    for warning in source_warnings:
         if not isinstance(warning, str):
             raise TypeError("Converter warnings must be text")
         normalized = " ".join(warning.split())

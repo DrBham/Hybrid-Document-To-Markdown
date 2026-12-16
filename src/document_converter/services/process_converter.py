@@ -29,13 +29,18 @@ class ConversionProcessError(RuntimeError):
 class ProcessConverter:
     """Run built-in converters without allowing a hung parser to hold the GUI.
 
-    The deadline includes Python startup and imports. It is not a RAM limit.
+    The deadline includes Python startup and imports. On Windows the worker
+    caps its own committed memory, so one hostile file cannot exhaust the machine.
     A separate process per file deliberately trades startup time for isolation.
     """
 
-    def __init__(self, options=None, *, timeout_seconds=120.0, scratch_root=None):
+    def __init__(self, options=None, *, timeout_seconds=120.0, scratch_root=None,
+                 memory_limit_bytes=2 * 1024 ** 3):
         if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ValueError("timeout_seconds must be finite and positive")
+        if memory_limit_bytes <= 0:
+            raise ValueError("memory_limit_bytes must be positive")
+        self.memory_limit_bytes = memory_limit_bytes
         self.options = options or ConversionOptions()
         self.timeout_seconds = timeout_seconds
         self.scratch_root = scratch_root
@@ -54,7 +59,8 @@ class ProcessConverter:
             root = Path(folder)
             request = root / "request.json"
             request.write_text(json.dumps({"source": str(source.resolve()),
-                                          "options": asdict(self.options)}), encoding="utf-8")
+                                          "options": asdict(self.options),
+                                          "memory_limit_bytes": self.memory_limit_bytes}), encoding="utf-8")
             env = os.environ.copy()
             source_root = str(Path(__file__).resolve().parents[2])
             env["PYTHONPATH"] = source_root + os.pathsep + env.get("PYTHONPATH", "")
@@ -75,7 +81,9 @@ class ProcessConverter:
                 if cancelled.is_set():
                     raise ConversionCancelled("Cancelled during conversion")
                 if process.returncode != 0:
-                    raise ConversionProcessError(f"Parser process exited with code {process.returncode}")
+                    raise ConversionProcessError(
+                        f"Parser process exited with code {process.returncode}; the file may need more "
+                        "memory than the worker is allowed, or it triggered a parser fault.")
                 response = root / "response.json"
                 if not response.exists() or response.stat().st_size > 1024 * 1024:
                     raise ConversionProcessError("Parser returned missing or oversized metadata")

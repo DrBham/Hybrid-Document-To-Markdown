@@ -158,9 +158,23 @@ def test_pdf_modes(tmp_path, mode):
 def test_pdf_pixel_budget(tmp_path):
     source = tmp_path / "source.pdf"
     Image.new("RGB", (16, 12)).save(source, format="PDF")
-    extractor = DocumentImageExtractor(options=ConversionOptions(max_page_pixels=10))
-    with pytest.raises(ValueError, match="max_page_pixels"):
-        extractor.extract(source, tmp_path / "images")
+    for mode in ("pages", "images"):
+        extractor = DocumentImageExtractor(options=ConversionOptions(max_page_pixels=10, pdf_mode=mode))
+        assert extractor.extract(source, tmp_path / mode) == ()
+        assert "max_page_pixels" in extractor.warnings[0]
+
+
+def test_pdf_oversized_image_keeps_text(tmp_path):
+    from tools.q5_corpus import make_pdf
+    source = tmp_path / "source.pdf"
+    make_pdf(source, ["BT /F1 12 Tf 72 700 Td (Kept text) Tj ET"])
+    Image.new("RGB", (16, 12)).save(tmp_path / "image.pdf", format="PDF")
+    options = ConversionOptions(pdf_mode="images", max_page_pixels=10)
+    result = ConverterRouter(options=options).convert(source)
+    assert "Kept text" in result.markdown
+    image_only = ConverterRouter(options=options).convert(tmp_path / "image.pdf")
+    assert "data:image/" not in image_only.markdown
+    assert any("left out" in warning for warning in image_only.warnings)
 
 
 def test_cancel_remaining_files_and_restart(tmp_path):
