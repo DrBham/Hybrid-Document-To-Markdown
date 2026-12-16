@@ -30,8 +30,6 @@ Markdown Output/
 !.env.example
 .vscode/
 .idea/
-.claude/
-.code-review-graph/
 
 # Logs and temporary files
 *.log
