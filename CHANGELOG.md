@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- HTML: complex tables kept as HTML no longer carry event handlers (`onerror`, `onclick`, ...), `javascript:` or non-image `data:` URLs, `<svg>`/`<form>` wrappers, or `<embed>`/`<meta>`/`<link>`/`<input>` tags. Image alt text is escaped too.
+- Word, PowerPoint, PDF, and HTML: document text that looks like an HTML tag (for example `<script>` typed into a slide) is written as `\<script>`, so Markdown viewers show it as text instead of running it.
+- Text files: tags outside top-level fenced code are escaped the same way, with a warning. Files without tag-like text are still kept exactly.
+- PDF: monospace code blocks use a fence longer than any backtick run inside them, so code cannot close its own block.
+
 ## 0.1.0-beta.4 — Stress-tested parsing
 
 Tested against 2,443 public and synthetic files (pdf.js and Apache POI test corpora, py-pdf samples, JSONTestSuite, csv-spectrum, Wikipedia pages, and generated edge cases). Files that used to fail as a whole now keep their text and say what was left out.

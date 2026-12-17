@@ -2,6 +2,32 @@
 import html
 import re
 
+# "<" that would open an HTML tag, comment or declaration in Markdown; "\\<" keeps it literal.
+TAG_LIKE = re.compile(r"<(?=[A-Za-z/!?])")
+# Line endings as CommonMark counts them; str.splitlines also splits on \u2028 and friends.
+_LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
+
+
+def escape_tags_outside_fences(text: str) -> str:
+    """Escape tag-like "<" except inside top-level fenced code, where it is already literal.
+
+    Only column-0 fences are skipped: an indented fence may sit in a list item that
+    ends early, and a backslash shown in code is cheaper than live HTML outside it.
+    Inline and indented code are escaped too, for the same reason.
+    """
+    output, fence = [], None
+    for line in _LINE.findall(text):
+        marker = re.match(r"^( {0,3})(`{3,}|~{3,})(.*)$", line.rstrip("\r\n"))
+        if fence is not None:
+            if marker and marker[2][0] == fence[0] and len(marker[2]) >= len(fence) and not marker[3].strip():
+                fence = None
+        elif marker and not marker[1] and not (marker[2][0] == "`" and "`" in marker[3]):
+            fence = marker[2]
+        else:
+            line = TAG_LIKE.sub(r"\\<", line)
+        output.append(line)
+    return "".join(output)
+
 
 def fenced(text: str, language: str = "") -> str:
     fence = "`" * max(3, 1 + max((len(m.group()) for m in re.finditer(r"`+", text)), default=0))

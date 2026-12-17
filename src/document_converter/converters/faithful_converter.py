@@ -9,7 +9,7 @@ from pathlib import Path
 from ..core.encoding import decode_text
 from ..core.models import ConversionResult
 from ..core.options import ConversionOptions
-from ..core.serialization import fenced, metadata_section, table
+from ..core.serialization import escape_tags_outside_fences, fenced, metadata_section, table
 
 
 class FaithfulConverter:
@@ -65,6 +65,10 @@ class FaithfulConverter:
                 paragraphs = re.split(r"\n[ \t]*\n", text.replace("\r\n", "\n").replace("\r", "\n"))
                 markdown = "\n\n".join(" ".join(line.strip() for line in paragraph.splitlines()) for paragraph in paragraphs if paragraph.strip())
                 warnings += ("Explicit prose mode normalizes whitespace; use preserve mode for code, logs and exact formatting.",)
+            escaped = escape_tags_outside_fences(markdown)
+            if escaped != markdown:
+                markdown = escaped
+                warnings += ("HTML-like tags in the text were escaped (\\<) so Markdown viewers show them as text.",)
         if decode_warning:
             warnings += (decode_warning,)
         if suffix == ".json":

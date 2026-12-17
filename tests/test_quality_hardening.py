@@ -357,3 +357,71 @@ def test_pdf_layout_failure_falls_back_to_plain_text(tmp_path):
     result = ConverterRouter(options=ConversionOptions(pdf_mode="text")).convert(source)
     assert "Kept text" in result.markdown
     assert any("layout analysis failed" in warning for warning in result.warnings)
+
+
+def test_html_preserved_table_drops_script_markup(tmp_path):
+    source = tmp_path / "x.html"
+    source.write_text('<table><tr><td colspan=2 onmouseover="alert(1)"><img src=x onerror="alert(2)">'
+                      '<a href=" JavaScript:alert(3)">j</a><img src="data:text/html,x"><svg onload=alert(4)>s</svg>'
+                      '<form action="https://evil.example"><input name=p><button>Go</button></form></td></tr></table>'
+                      '<p>a &lt;script&gt;alert(5)&lt;/script&gt; and 1 &lt; 2</p>', encoding="utf-8")
+    markdown = ConverterRouter().convert(source).markdown
+    assert re.search(r"\bon\w+=|javascript:|data:text|(?<!\\)<(?:svg|form|input|script)", markdown, re.I) is None
+    assert "colspan" in markdown and "Go" in markdown and "1 < 2" in markdown
+    assert r"\<script>" in markdown
+
+
+def test_docx_text_that_looks_like_html_stays_literal(tmp_path):
+    from docx import Document
+    source = tmp_path / "x.docx"
+    document = Document()
+    document.add_paragraph("<img src=x onerror=alert(1)> and 1 < 2")
+    document.save(source)
+    markdown = ConverterRouter().convert(source).markdown
+    assert r"\<img src=x onerror=alert(1)> and 1 < 2" in markdown
+
+
+def test_pptx_text_that_looks_like_html_stays_literal(tmp_path):
+    from pptx import Presentation
+    source = tmp_path / "x.pptx"
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[1])
+    slide.shapes.title.text = "<img src=x onerror=alert(1)>"
+    slide.placeholders[1].text = "<script>alert(2)</script> and 1 < 2"
+    slide.notes_slide.notes_text_frame.text = "<svg onload=alert(3)>"
+    deck.save(source)
+    markdown = ConverterRouter().convert(source).markdown
+    assert r"# \<img src=x onerror=alert(1)>" in markdown
+    assert r"\<script>alert(2)\</script> and 1 < 2" in markdown
+    assert r"\<svg onload=alert(3)>" in markdown
+
+
+def test_pdf_text_that_looks_like_html_stays_literal(tmp_path):
+    from tools.q5_corpus import make_pdf
+    source = tmp_path / "x.pdf"
+    make_pdf(source, [r"BT /F1 12 Tf 50 700 Td (<img src=x onerror=alert\(1\)> and 1 < 2) Tj ET"])
+    markdown = ConverterRouter().convert(source).markdown
+    assert r"\<img src=x onerror=alert(1)> and 1 < 2" in markdown
+
+
+def test_html_image_alt_cannot_carry_markup(tmp_path):
+    source = tmp_path / "x.html"
+    source.write_text('<img alt="<img src=x onerror=alert(1)>" src="https://example.com/a.png">', encoding="utf-8")
+    assert r"![\<img src=x onerror=alert(1)>]" in ConverterRouter().convert(source).markdown
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("hi <script>alert(1)</script> and 1 < 2\n", "hi \\<script>alert(1)\\</script> and 1 < 2\n"),
+    ("```html\n<div>kept</div>\n```\n<b>x</b>", "```html\n<div>kept</div>\n```\n\\<b>x\\</b>"),
+    # A fence inside a list item closes when the item ends, so it is not trusted.
+    ("- a\n\n  ```\n<script>x</script>\n", "- a\n\n  ```\n\\<script>x\\</script>\n"),
+    # Backticks in a backtick info string mean it is not a fence at all.
+    ("```a`b\n<img onerror=x>\n", "```a`b\n\\<img onerror=x>\n"),
+    ("x\u2028```\n<img onerror=x>\r<!-- c -->", "x\u2028```\n\\<img onerror=x>\r\\<!-- c -->"),
+])
+def test_txt_tags_are_escaped_outside_fenced_code(tmp_path, text, expected):
+    source = tmp_path / "source.txt"
+    source.write_bytes(text.encode("utf-8"))
+    result = ConverterRouter().convert(source)
+    assert result.markdown == expected
+    assert any("escaped" in warning for warning in result.warnings)

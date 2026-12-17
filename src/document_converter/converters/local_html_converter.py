@@ -5,12 +5,12 @@ from urllib.parse import unquote, urlsplit
 import re
 from uuid import uuid4
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString
 from markitdown.converters._html_converter import HtmlConverter
 
 from ..core.encoding import decode_text
 from ..core.models import ConversionResult
-from ..core.serialization import fenced
+from ..core.serialization import TAG_LIKE, fenced
 from ..embedded_media.converter import MIME_TYPES, encode_image_data_uri
 
 
@@ -47,6 +47,38 @@ def protect_scripts(soup, preserved):
         node.replace_with(token)
 
 
+ACTIVE_TAGS = ["script", "style", "iframe", "object", "embed", "frame", "frameset",
+               "base", "meta", "link", "template", "input"]
+INERT_WRAPPERS = ["svg", "math", "form", "button", "select", "textarea"]
+URL_ATTRIBUTES = {"href", "src", "xlink:href", "poster", "background", "cite"}
+SAFE_SCHEMES = {"http", "https", "mailto"}
+
+
+def sanitize_html(soup):
+    """Drop markup that would run script when preserved HTML reaches a Markdown viewer."""
+    for node in soup(ACTIVE_TAGS):
+        node.decompose()
+    for node in soup(INERT_WRAPPERS):
+        node.unwrap()
+    for node in soup.find_all(True):
+        for name in list(node.attrs):
+            value = str(node.attrs[name]).strip()
+            scheme = urlsplit(value).scheme.lower() if name.lower() in URL_ATTRIBUTES else ""
+            if (name.lower().startswith("on") or name.lower() in {"action", "formaction", "srcdoc"}
+                    or (scheme and scheme not in SAFE_SCHEMES
+                        and not (scheme == "data" and value.lower().startswith("data:image/")))):
+                del node.attrs[name]
+
+
+def escape_tag_text(soup):
+    """Keep document text such as "<img onerror=...>" literal instead of raw Markdown HTML."""
+    for text in soup.find_all(string=TAG_LIKE):
+        if type(text) is NavigableString and text.find_parent(["pre", "code"]) is None:
+            text.replace_with(TAG_LIKE.sub(r"\\<", text))
+    for node in soup.find_all("img", alt=TAG_LIKE):
+        node["alt"] = TAG_LIKE.sub(r"\\<", node["alt"])  # alt becomes Markdown image text
+
+
 class LocalHtmlConverter:
     def __init__(self, options):
         self.options = options
@@ -66,8 +98,7 @@ class LocalHtmlConverter:
         warnings, preserved = [], {}
         if decode_warning:
             warnings.append(decode_warning)
-        for node in soup(["script", "style", "iframe", "object"]):
-            node.decompose()
+        sanitize_html(soup)
         if not self.options.include_hidden:
             hidden = [node for node in soup.find_all(True)
                       if node.has_attr("hidden") or HIDDEN_STYLE.search(str(node.get("style", "")))]
@@ -117,6 +148,7 @@ class LocalHtmlConverter:
                 preserved[token] = str(node)
                 node.replace_with(token)
                 warnings.append("Complex table preserved as HTML to retain cell spans and nesting.")
+        escape_tag_text(soup)
         markdown = HtmlConverter().convert_string(str(soup), keep_data_uris=True).markdown
         for token, block in reversed(list(preserved.items())):
             inline = token.startswith("PRESERVEDSCRIPT")

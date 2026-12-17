@@ -13,7 +13,7 @@ from ..core.options import ConversionOptions
 from ..core.serialization import metadata_section
 from ..embedded_media.placement import ImageCollector
 from .docx_structure import HEADING_STYLE_MAP, analyze_docx, restore_structure
-from .local_html_converter import protect_scripts
+from .local_html_converter import escape_tag_text, protect_scripts
 from .pptx_source import prepare_pptx
 from .office_structure import presentation_structure
 
@@ -106,6 +106,7 @@ class SemanticOfficeConverter:
             _promote_header_row(table)
         scripts = {}
         protect_scripts(soup, scripts)
+        escape_tag_text(soup)
         markdown = HtmlConverter().convert_string(str(soup)).markdown
         for token, block in scripts.items():
             markdown = markdown.replace(token, block)

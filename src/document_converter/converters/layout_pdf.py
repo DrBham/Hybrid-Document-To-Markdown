@@ -12,7 +12,7 @@ from uuid import uuid4
 import pdfplumber
 
 from ..core.models import ConversionResult, PageMediaSlot
-from ..core.serialization import fenced, metadata_section
+from ..core.serialization import TAG_LIKE, fenced, metadata_section
 
 
 @dataclass
@@ -380,13 +380,14 @@ def _blocks(items, body_size, page_height):
             return
         kind, top, x0, parts, _last, size = current
         if kind == "code":
-            text = "```\n" + "\n".join(parts) + "\n```"
+            text = fenced("\n".join(parts)).rstrip("\n")
         elif kind == "heading":
-            text = _heading_markdown(" ".join(parts), size, body_size)
+            text = _heading_markdown(TAG_LIKE.sub(r"\\<", " ".join(parts)), size, body_size)
         else:
             text = parts[0]
             for part in parts[1:]:
                 text = text + part if text.endswith("-") and part[:1].isalpha() else text + " " + part
+            text = TAG_LIKE.sub(r"\\<", text)
         out.append((top, x0, text))
         current = None
 
@@ -459,7 +460,7 @@ class LayoutPdfConverter:
                 page = document[number - 1]
                 try:
                     text_page = page.get_textpage()
-                    body = text_page.get_text_range().replace("\r\n", "\n").strip()
+                    body = TAG_LIKE.sub(r"\\<", text_page.get_text_range().replace("\r\n", "\n").strip())
                     text_page.close()
                 finally:
                     page.close()
