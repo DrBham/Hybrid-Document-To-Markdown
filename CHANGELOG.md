@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-beta.5 — Safe Markdown output
+
+A security test with hostile HTML, Word, PowerPoint, PDF, and text files showed that text shaped like an HTML tag could reach the Markdown as live HTML, which some viewers run. This release writes it as plain text.
 
 - HTML: complex tables kept as HTML no longer carry event handlers (`onerror`, `onclick`, ...), `javascript:` or non-image `data:` URLs, `<svg>`/`<form>` wrappers, or `<embed>`/`<meta>`/`<link>`/`<input>` tags. Image alt text is escaped too.
 - Word, PowerPoint, PDF, and HTML: document text that looks like an HTML tag (for example `<script>` typed into a slide) is written as `\<script>`, so Markdown viewers show it as text instead of running it.

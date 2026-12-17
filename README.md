@@ -6,7 +6,7 @@
 
 A Windows desktop app that converts local documents into one clean Markdown file, with images kept inside.
 
-[![Tests](https://img.shields.io/badge/tests-282%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
+[![Tests](https://img.shields.io/badge/tests-292%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
 [![Python](https://img.shields.io/badge/python-3.13-3776AB?style=flat-square&logo=python&logoColor=white)](#-run-from-source)
 [![PySide6](https://img.shields.io/badge/PySide6-6.12-41CD52?style=flat-square&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Release](https://img.shields.io/github/v/release/DrBham/Hybrid-Document-To-Markdown?include_prereleases&style=flat-square&color=B59A68)](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases)
@@ -42,9 +42,9 @@ Hybrid Document to Markdown turns Word, PDF, Office, web, and text files into Ma
 
 ## ⬇️ Download
 
-The portable build runs on 64-bit Windows 10 or 11 and needs no Python. Current version: **0.1.0-beta.4** (beta).
+The portable build runs on 64-bit Windows 10 or 11 and needs no Python. Current version: **0.1.0-beta.5** (beta).
 
-1. Open [v0.1.0-beta.4](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases/tag/v0.1.0-beta.4), or the [list of all releases](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases), and download `HybridDocToMarkdown-<version>-windows-x64.zip` (about 87 MB).
+1. Open [v0.1.0-beta.5](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases/tag/v0.1.0-beta.5), or the [list of all releases](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases), and download `HybridDocToMarkdown-<version>-windows-x64.zip` (about 87 MB).
 2. Extract the zip to any folder (about 195 MB).
 3. Run `HybridDocToMarkdown.exe` inside the extracted `HybridDocToMarkdown` folder.
 
@@ -60,6 +60,7 @@ Get-FileHash .\HybridDocToMarkdown-<version>-windows-x64.zip -Algorithm SHA256
 ## 🔒 Privacy and trust
 
 - **No network use.** The app opens no network connections. Conversion runs in a separate process that blocks Python network access, and links or remote images inside documents are never fetched.
+- **No hidden script in the output.** Text in a document that looks like an HTML tag, such as `<script>`, is written as `\<script>`, so a Markdown viewer shows it instead of running it. Event handlers and `javascript:` links are removed from HTML kept for complex tables.
 - **Your files stay where you put them.** The app reads only the files you add, writes Markdown only when you press **Save Markdown**, and deletes the worker's temporary files after each conversion.
 - **Built in public.** From v0.1.0-beta.2 on, each release is built by [GitHub Actions](.github/workflows/release.yml) from the tagged source, tested, smoke-tested as a packaged app, and published with a signed build-provenance attestation.
 
@@ -261,7 +262,7 @@ python -m pytest -q
 Expected last line:
 
 ```text
-282 passed
+292 passed
 ```
 
 The benchmark converts a generated corpus in fresh processes and exits non-zero if any check fails:
@@ -302,6 +303,7 @@ git push origin v<version>
 - Encrypted or damaged files may fail to convert.
 - A file that needs more than 2 GiB of memory to convert stops with a memory message.
 - Scanned PDFs, and PDF text whose font has no Unicode mapping (shown as `(cid:N)` with a warning), need OCR, which the app does not do.
+- In text files, tags outside top-level ``` code blocks are escaped, so `<div>` inside inline code shows as `\<div>` in a viewer.
 - The app ships as a portable zip with no installer: to remove it, delete its folder.
 
 ## 🗺️ Roadmap
@@ -315,6 +317,7 @@ git push origin v<version>
 | Trusted builds | Releases built by GitHub Actions with build provenance and file version info (v0.1.0-beta.2) | ✅ |
 | Quest Log window | Format list, per-file progress, Markdown / Warnings / Details tabs (v0.1.0-beta.3) | ✅ |
 | Stress-tested parsing | 2,443 public test files; damaged images, odd encodings, and malformed CSV or JSON no longer fail a whole file (v0.1.0-beta.4) | ✅ |
+| Safe Markdown output | Document text shaped like HTML tags stays text; HTML tables lose event handlers and script links (v0.1.0-beta.5) | ✅ |
 | Code signing | Signed executable to reduce SmartScreen warnings | 🔜 |
 
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
