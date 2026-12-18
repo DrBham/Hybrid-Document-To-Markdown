@@ -8,12 +8,17 @@ from ..core.serialization import fenced
 
 
 def worksheet_images(source, selected=()):
-    """Resolve drawing anchors to original media bytes without Pillow re-encoding."""
+    """Resolve drawing anchors to original media bytes without Pillow re-encoding.
+
+    Charts come back as (chart part, location, title and series names, None):
+    openpyxl drops charts when it loads a workbook.
+    """
     from openpyxl.utils import get_column_letter
     main = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
     rel = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
     drawing = "{http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing}"
     art = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+    chart = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
     with ZipFile(source) as archive:
         def targets(owner):
             directory, name = posixpath.split(owner)
@@ -50,6 +55,15 @@ def worksheet_images(source, selected=()):
                             media_part = image_targets.get(blip.get(rel + "embed"))
                             if media_part is not None:
                                 entries.append((media_part, location, alt, archive.read(media_part)))
+                    for reference in anchor.iter(chart + "chart"):
+                        chart_part = image_targets.get(reference.get(rel + "id"))
+                        if chart_part is None or chart_part not in archive.namelist():
+                            continue
+                        chart_xml = parse_xml(archive.read(chart_part))
+                        # Chart, axis and series titles all sit in c:tx, as rich text or a cached value.
+                        names = [label.findtext(f".//{chart}v") or "".join(t.text or "" for t in label.iter(art + "t"))
+                                 for label in chart_xml.iter(chart + "tx")]
+                        entries.append((chart_part, location, "; ".join(dict.fromkeys(n for n in names if n)), None))
         return result
 
 

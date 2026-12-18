@@ -74,3 +74,7 @@ class BatchConversionResult:
         """Return failed file outcomes."""
 
         return tuple(outcome for outcome in self.outcomes if not outcome.succeeded)
+
+
+class UnsupportedSource(ValueError):
+    """A source the app cannot read; its message never quotes document content, so it can be shown."""

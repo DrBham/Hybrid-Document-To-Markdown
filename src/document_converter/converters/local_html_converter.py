@@ -10,7 +10,7 @@ from markitdown.converters._html_converter import HtmlConverter
 
 from ..core.encoding import decode_text
 from ..core.models import ConversionResult
-from ..core.serialization import TAG_LIKE, fenced
+from ..core.serialization import TAG_LIKE, escape_inline, fenced
 from ..embedded_media.converter import MIME_TYPES, encode_image_data_uri
 
 
@@ -48,7 +48,7 @@ def protect_scripts(soup, preserved):
 
 
 ACTIVE_TAGS = ["script", "style", "iframe", "object", "embed", "frame", "frameset",
-               "base", "meta", "link", "template", "input"]
+               "base", "meta", "link", "template"]
 INERT_WRAPPERS = ["svg", "math", "form", "button", "select", "textarea"]
 URL_ATTRIBUTES = {"href", "src", "xlink:href", "poster", "background", "cite"}
 SAFE_SCHEMES = {"http", "https", "mailto"}
@@ -58,7 +58,17 @@ def sanitize_html(soup):
     """Drop markup that would run script when preserved HTML reaches a Markdown viewer."""
     for node in soup(ACTIVE_TAGS):
         node.decompose()
+    for node in soup("input"):
+        kind = str(node.get("type", "text")).lower()
+        value = str(node.get("value", "")).strip()
+        if kind in {"checkbox", "radio"}:
+            node.replace_with(" ☑ " if node.has_attr("checked") else " ☐ ")
+        elif value and kind not in {"hidden", "password"}:  # never copy secrets out of a form
+            node.replace_with(f" {value} ")
+        else:
+            node.decompose()
     for node in soup(INERT_WRAPPERS):
+        node.insert_after(" ")  # form controls render as separate boxes, not glued text
         node.unwrap()
     for node in soup.find_all(True):
         for name in list(node.attrs):
@@ -95,6 +105,9 @@ class LocalHtmlConverter:
         if text is None:
             text, decode_warning = decode_text(data, self.options.encoding)
         soup = BeautifulSoup(text, "html.parser")
+        title = " ".join(soup.title.get_text().split()) if soup.title else ""
+        if soup.title:
+            soup.title.decompose()  # outside <head> the writer would print it as body text
         warnings, preserved = [], {}
         if decode_warning:
             warnings.append(decode_warning)
@@ -150,6 +163,9 @@ class LocalHtmlConverter:
                 warnings.append("Complex table preserved as HTML to retain cell spans and nesting.")
         escape_tag_text(soup)
         markdown = HtmlConverter().convert_string(str(soup), keep_data_uris=True).markdown
+        heading = soup.find("h1")
+        if title and (heading is None or " ".join(heading.get_text().split()) not in title):
+            markdown = f"# {escape_inline(title)}\n\n" + markdown.lstrip("\n")
         for token, block in reversed(list(preserved.items())):
             inline = token.startswith("PRESERVEDSCRIPT")
             markdown = markdown.replace(token, block if inline else "\n\n" + block + "\n")

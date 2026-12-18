@@ -29,6 +29,26 @@ def escape_tags_outside_fences(text: str) -> str:
     return "".join(output)
 
 
+def escape_inline(value: str) -> str:
+    """One line of source text for a list item or link label: no live tags or link syntax."""
+    value = " ".join(str(value).split())
+    return TAG_LIKE.sub(r"\\<", value).replace("[", "\\[").replace("]", "\\]")
+
+
+def markdown_link(label: str, uri: str) -> str | None:
+    """A Markdown link for http(s)/mailto targets; None for schemes a viewer could run."""
+    from urllib.parse import quote, urlsplit
+    if urlsplit(uri.strip()).scheme.lower() not in {"http", "https", "mailto"}:
+        return None
+    return f"[{escape_inline(label or uri)}](<{quote(uri.strip(), safe=':/?#[]@!$&*+,;=%~')}>)"
+
+
+def note_lists(groups) -> str:
+    """("Links", items), ("Comments", items)... as titled bullet lists, skipping empty groups."""
+    return "\n\n".join(title + ":\n" + "\n".join("- " + item for item in dict.fromkeys(items))
+                         for title, items in groups if items)
+
+
 def fenced(text: str, language: str = "") -> str:
     fence = "`" * max(3, 1 + max((len(m.group()) for m in re.finditer(r"`+", text)), default=0))
     return f"{fence}{language}\n{text}" + ("" if text.endswith("\n") else "\n") + f"{fence}\n"

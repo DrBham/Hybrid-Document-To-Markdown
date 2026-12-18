@@ -14,6 +14,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from lxml import etree
 
+from ..core.serialization import escape_inline
+
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
@@ -168,6 +170,7 @@ class DocxStructure:
     lists: dict = field(default_factory=dict)
     math: dict = field(default_factory=dict)
     warnings: tuple = ()
+    appendix: str = ""
 
 
 class _Styles:
@@ -532,16 +535,48 @@ def _unwrap_mammoth_gaps(root):
     return ruby
 
 
-def _skipped_parts(archive, names):
-    """Name Word parts that are not converted but hold visible text."""
-    def has_text(name):
-        return any((node.text or "").strip() for node in _parse(archive.read(name)).iter(w("t")))
-    skipped = []
-    if any(re.fullmatch(r"word/(header|footer)\d*\.xml", name) and has_text(name) for name in names):
-        skipped.append("Word headers and footers were not converted.")
-    if "word/comments.xml" in names and has_text("word/comments.xml"):
-        skipped.append("Word comments were not converted.")
-    return tuple(skipped)
+def _paragraph_text(paragraph):
+    return "".join((node.text or "") if node.tag == w("t") else " " for node in paragraph.iter(w("t"), w("tab"), w("br")))
+
+
+def _side_parts(archive, names, root, include_hidden):
+    """Headers, footers and comments live outside document.xml; list them after the body."""
+    sections, warnings = [], []
+    edges = []
+    for name in sorted((n for n in names if re.fullmatch(r"word/(header|footer)\d*\.xml", n)), key=lambda n: ("footer" in n, n)):
+        part = _parse(archive.read(name))
+        if not include_hidden:
+            _remove_hidden_runs(part)
+        edges += [text for text in map(_paragraph_text, part.iter(w("p"))) if text.strip()]
+    if edges:
+        sections.append("## Headers and footers\n\n" + "\n".join("- " + escape_inline(t) for t in dict.fromkeys(edges)))
+        warnings.append("Word headers and footers are listed at the end.")
+    if "word/comments.xml" in names:
+        anchors, active = {}, set()
+        for node in root.iter(w("commentRangeStart"), w("commentRangeEnd"), w("t")):
+            key = node.get(w("id"))
+            if node.tag == w("commentRangeStart"):
+                active.add(key)
+            elif node.tag == w("commentRangeEnd"):
+                active.discard(key)
+            else:
+                for key in active:
+                    anchors[key] = anchors.get(key, "") + (node.text or "")
+        notes = []
+        for comment in _parse(archive.read("word/comments.xml")).iter(w("comment")):
+            text = " ".join(t for t in map(_paragraph_text, comment.iter(w("p"))) if t.strip())
+            if not text.strip():
+                continue
+            anchor = anchors.get(comment.get(w("id")), "").strip()
+            author = comment.get(w("author"))
+            notes.append((f'On "{escape_inline(anchor)}" ' if anchor else "")
+                         + (f"({escape_inline(author)})" if author else "") + ": " + escape_inline(text))
+        if notes:
+            sections.append("## Comments\n\n" + "\n".join("- " + note.lstrip(": ") for note in notes))
+            warnings.append("Word comments are listed at the end with the text they refer to.")
+    if any((node.text or "").strip() for node in root.iter(w("delText"))):
+        warnings.append("Tracked deletions were left out; the text is shown with all changes accepted.")
+    return ("\n\n".join(sections), tuple(warnings))
 
 
 def analyze_docx(data, include_hidden=False):
@@ -553,7 +588,8 @@ def analyze_docx(data, include_hidden=False):
         root = _parse(archive.read("word/document.xml"))
         numbering = _Numbering(_parse(archive.read("word/numbering.xml")) if "word/numbering.xml" in names else None)
         styles = _Styles(_parse(archive.read("word/styles.xml")) if "word/styles.xml" in names else None)
-        result = DocxStructure(warnings=_skipped_parts(archive, names))
+        appendix, side_warnings = _side_parts(archive, names, root, include_hidden)
+        result = DocxStructure(warnings=side_warnings, appendix=appendix)
 
         hidden = False if include_hidden else _remove_hidden_runs(root)
         fell_back = _replace_equations(root, result)
@@ -567,7 +603,7 @@ def analyze_docx(data, include_hidden=False):
         changed = changed or has_fields or ruby
 
         if not result.lists and not result.math and not changed:
-            return DocxStructure(warnings=result.warnings)
+            return DocxStructure(warnings=result.warnings, appendix=result.appendix)
         output = BytesIO()
         with ZipFile(output, "w", ZIP_DEFLATED) as target:
             for info in archive.infolist():

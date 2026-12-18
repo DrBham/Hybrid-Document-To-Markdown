@@ -7,9 +7,9 @@ from datetime import date, datetime, time
 from pathlib import Path
 
 from ..core.encoding import decode_text
-from ..core.models import ConversionResult
+from ..core.models import ConversionResult, UnsupportedSource
 from ..core.options import ConversionOptions
-from ..core.serialization import escape_tags_outside_fences, fenced, metadata_section, table
+from ..core.serialization import TAG_LIKE, escape_inline, escape_tags_outside_fences, fenced, markdown_link, metadata_section, note_lists, table
 
 
 class FaithfulConverter:
@@ -84,7 +84,15 @@ class FaithfulConverter:
 
     def _xlsx(self, source):
         from openpyxl import load_workbook
-        from .office_structure import worksheet_values, worksheet_images
+        from .office_structure import parse_xml, worksheet_values, worksheet_images
+        from zipfile import ZipFile
+        with ZipFile(source) as archive:
+            names = archive.namelist()
+            root = parse_xml(archive.read("xl/workbook.xml")).tag if "xl/workbook.xml" in names else ""
+        if root and root != "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}workbook":
+            # openpyxl would read such a workbook as empty sheets, silently.
+            raise UnsupportedSource("This workbook uses Strict Open XML or a pre-release Excel format; "
+                             "save it in Excel as 'Excel Workbook (.xlsx)' and convert again.")
         raw_values = worksheet_values(source)
         # Real cells are a lower bound of the grid checked below; fail before
         # openpyxl loads the workbook twice, which costs far more memory and time.
@@ -123,11 +131,22 @@ class FaithfulConverter:
                 }
                 if hidden_rows or hidden_columns:
                     warnings.append(f"Hidden rows or columns skipped in worksheet: {sheet.title}")
-                rows, metadata = [], []
+                rows, metadata, links, comments = [], [], [], []
                 sheet_raw = raw_values.get(sheet.title, {})
 
                 def display(cell, cached_value):
                     value = cell.value
+                    if (isinstance(value, datetime) and value.time() == time() and not value.tzinfo
+                            and not re.search(r"[hs]", str(cell.number_format).replace("General", ""), re.I)):
+                        value = value.date()  # a date-only cell; T00:00:00 is not in the source
+                    if cell.hyperlink is not None:
+                        target = cell.hyperlink.target or ""
+                        label = "" if value is None else str(value)
+                        links.append(f"{cell.coordinate}: " + (markdown_link(label, target) if target and markdown_link(label, target)
+                                     else escape_inline(" ".join(filter(None, (label, target, cell.hyperlink.location))))))
+                    if cell.comment is not None and cell.comment.text.strip():
+                        author = f" ({escape_inline(cell.comment.author)})" if cell.comment.author else ""
+                        comments.append(f"{cell.coordinate}{author}: {escape_inline(cell.comment.text)}")
                     shown = "" if value is None else (value.isoformat() if isinstance(value, (date, datetime, time)) else str(value))
                     if value is None:
                         return shown
@@ -140,8 +159,12 @@ class FaithfulConverter:
                         record["hyperlink"] = cell.hyperlink.target
                     if cell.data_type == "f":
                         record["cached_value"] = cached_value
+                        cached_text = None if cached_value is None else (
+                            cached_value.isoformat() if isinstance(cached_value, (date, datetime, time)) else str(cached_value))
                         if self.options.spreadsheet_view == "cached":
-                            shown = "[cache unavailable]" if cached_value is None else str(cached_value)
+                            shown = "[cache unavailable]" if cached_text is None else cached_text
+                        elif cached_text is not None:
+                            shown = f"{shown} → {cached_text}"  # keep the result Excel last showed
                         warnings.append("Formula caches may be absent or stale; formulas were not recalculated.")
                     metadata.append(record)
                     return shown
@@ -177,8 +200,14 @@ class FaithfulConverter:
                             continue
                         rows.append([cell.coordinate, display(cell, sheet_raw.get(cell.coordinate, {}).get("xml_value"))])
                     warnings.append(f"Worksheet {sheet.title} is sparse over a large range; its cells are listed instead of a grid.")
-                sections.append("## " + sheet.title.replace("\n", " ") + "\n\n" + table(rows))
+                sections.append("## " + TAG_LIKE.sub(r"\\<", sheet.title.replace("\n", " ")) + "\n\n" + table(rows))
+                notes = note_lists((("Links", links), ("Comments", comments)))
+                if notes:
+                    sections.append(notes + "\n")
                 for part, location, alt, data in source_images.get(sheet.title, []):
+                    if data is None:
+                        sections.append(f"Chart anchored at {location}" + (f": {escape_inline(alt)}" if alt else "") + "\n")
+                        continue
                     mime = MIME_TYPES.get(Path(part).suffix.lower(), "application/octet-stream")
                     sections.append(f"Image anchored at {location}:\n\n" + images.add(data, mime, f"{sheet.title} — {location}" + (f": {alt}" if alt else "")))
                 if self.options.metadata_mode == "embedded":

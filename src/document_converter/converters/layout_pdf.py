@@ -7,12 +7,13 @@ import html
 import json
 import re
 import statistics
+import unicodedata
 from uuid import uuid4
 
 import pdfplumber
 
 from ..core.models import ConversionResult, PageMediaSlot
-from ..core.serialization import TAG_LIKE, fenced, metadata_section
+from ..core.serialization import TAG_LIKE, escape_inline, fenced, markdown_link, metadata_section, note_lists
 
 
 @dataclass
@@ -306,17 +307,22 @@ def _rotated_lines(page):
     chars = [c for c in page.chars if c.get("text", "")]
     if not chars or sum(1 for c in chars if c.get("upright", True)) >= len(chars) / 2:
         return None
-    a, b = chars[0]["matrix"][0], chars[0]["matrix"][1]
+    return _sideways_lines(chars, page.width, page.height)
+
+
+def _sideways_lines(chars, width, height):
+    """Read rotated characters along their own direction; each char's matrix decides."""
     mapped = []
     for c in chars:
+        a, b = c["matrix"][0], c["matrix"][1]
         if b < 0:  # reads top to bottom
-            along, across = (c["top"], c["bottom"]), (page.width - c["x1"], page.width - c["x0"])
+            along, across = (c["top"], c["bottom"]), (width - c["x1"], width - c["x0"])
         elif b > 0:  # reads bottom to top
-            along, across = (page.height - c["bottom"], page.height - c["top"]), (c["x0"], c["x1"])
+            along, across = (height - c["bottom"], height - c["top"]), (c["x0"], c["x1"])
         elif a < 0:  # upside down
-            along, across = (page.width - c["x1"], page.width - c["x0"]), (page.height - c["bottom"], page.height - c["top"])
+            along, across = (width - c["x1"], width - c["x0"]), (height - c["bottom"], height - c["top"])
         else:
-            return None
+            continue
         mapped.append({**c, "x0": along[0], "x1": along[1], "top": across[0], "bottom": across[1],
                        "doctop": across[0], "upright": True, "width": along[1] - along[0]})
     rows: dict[int, list] = {}
@@ -331,7 +337,77 @@ def _rotated_lines(page):
                 text += " "
             text += current["text"]
         lines.append(" ".join(text.split()))
-    return [line for line in lines if line]
+    return [TAG_LIKE.sub(r"\\<", line) for line in lines if line]
+
+
+def _annotation_markdown(annots, page):
+    """List links, filled form fields and comments; they live outside the page text."""
+    from pdfminer.pdftypes import resolve1
+    from pdfminer.psparser import PSLiteral
+    from pdfminer.utils import decode_text
+
+    def text(value):
+        value = resolve1(value)
+        if isinstance(value, PSLiteral):
+            value = value.name
+        elif isinstance(value, bytes):
+            value = decode_text(value)
+        elif not isinstance(value, (str, int, float)):
+            value = ""
+        return " ".join(str(value).split())
+
+    escape = escape_inline
+    words = None
+    links, fields, notes = [], [], []
+    for annot in annots:
+        data = resolve1(annot.get("data")) or {}
+        if not isinstance(data, dict):
+            continue
+        kind = text(data.get("Subtype"))
+        uri = annot.get("uri")
+        if kind == "Link" and uri and markdown_link("", str(uri)):
+            if words is None:
+                words = page.extract_words(**WORD_GAP)
+            anchor = " ".join(w["text"] for w in words
+                              if annot["x0"] <= (w["x0"] + w["x1"]) / 2 <= annot["x1"]
+                              and annot["top"] <= (w["top"] + w["bottom"]) / 2 <= annot["bottom"])
+            links.append(markdown_link(anchor, str(uri)))
+        elif kind == "Widget":
+            parent = resolve1(data.get("Parent")) or {}
+            parent = parent if isinstance(parent, dict) else {}
+            value = text(data.get("V", parent.get("V")))
+            name = text(data.get("TU") or parent.get("TU") or data.get("T") or parent.get("T")) or "Field"
+            if value and value != "Off":
+                fields.append(f"{escape(name)}: {escape(value)}")
+        elif kind not in {"Popup", "Link"} and text(data.get("Contents")):
+            author = text(data.get("T"))
+            notes.append((escape(author) + ": " if author else "") + escape(text(data.get("Contents"))))
+    return note_lists((("Links", links), ("Form fields", fields), ("Comments", notes)))
+
+
+_WORD = re.compile(r"[^\W_]{3,}")
+_RTL = re.compile("[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]")
+_PRESENTATION = re.compile("[\ufb00-\ufdff\ufe70-\ufefe]+")
+_LTR_RUN = re.compile(r"[0-9A-Za-z](?:[0-9A-Za-z.,:%/-]*[0-9A-Za-z])?")
+
+
+def _logical_text(text):
+    """pdfminer returns right-to-left lines in visual order, often as presentation forms."""
+    letters = [c for c in text if c.isalpha()]
+    if letters and 2 * sum(1 for c in letters if _RTL.match(c)) >= len(letters):
+        # Reverse into reading order, then turn Latin and digit runs back around.
+        text = _LTR_RUN.sub(lambda match: match.group()[::-1], text[::-1])
+    # After reversing: a lam-alef ligature expands to two letters already in order.
+    return _PRESENTATION.sub(lambda match: unicodedata.normalize("NFKC", match.group()), text)
+
+
+def _table_keeps_text(table, rows, page):
+    """Reject a detected table whose cells hold under half the text lying beneath it."""
+    x0, top, x1, bottom = table.bbox
+    beneath = sum(1 for c in page.chars if not c["text"].isspace()
+                  and x0 <= (c["x0"] + c["x1"]) / 2 <= x1 and top <= (c["top"] + c["bottom"]) / 2 <= bottom)
+    held = sum(len("".join((value or "").split())) for row in rows for value in row)
+    return held * 2 >= beneath
 
 
 def _line_style(line, body_size):
@@ -396,7 +472,7 @@ def _blocks(items, body_size, page_height):
             flush()
             out.append((top, x0, item))
             continue
-        text = item["text"].strip()
+        text = _logical_text(item["text"].strip())
         if not text:
             continue
         if text.isdigit() and item["top"] > page_height * 0.88:
@@ -476,6 +552,33 @@ class LayoutPdfConverter:
             warnings.append("No PDF text layer was extracted. Images are not OCR text.")
         return ConversionResult(source, "pdf", "\n\n".join(sections), tuple(warnings))
 
+    @staticmethod
+    def _pdfium_text(document, index, items):
+        """PDFium's text for a page whose layout output holds under half of PDFium's words."""
+        if document is None:
+            return None
+        import pypdfium2 as pdfium
+        try:
+            pdfium_page = document[index]
+            try:
+                text_page = pdfium_page.get_textpage()
+                text = text_page.get_text_range().replace("\r\n", "\n").replace("\r", "\n")
+                text_page.close()
+            finally:
+                pdfium_page.close()
+        except pdfium.PdfiumError:
+            return None
+        expected = {word.lower() for word in _WORD.findall(text)}
+        produced = set()
+        for _top, _left, item in items:
+            content = item if isinstance(item, str) else " ".join(cell.text for row in item.rows for cell in row)
+            produced.update(word.lower() for word in _WORD.findall(content))
+        # Both readers can mis-decode a font; switch only when the layout output is
+        # short of words, not merely different from PDFium's.
+        if len(expected) < 10 or 2 * len(expected & produced) >= len(expected) or 2 * len(produced) >= len(expected):
+            return None
+        return "\n\n".join(TAG_LIKE.sub(r"\\<", line.strip()) for line in text.split("\n") if line.strip())
+
     def _layout(self, source):
         warnings: list[str] = []
         media_slots: list[PageMediaSlot] = []
@@ -483,6 +586,14 @@ class LayoutPdfConverter:
         has_text = False
         two_column_pages = 0
         rotated_pages = 0
+        annotated_pages = 0
+        fallback_pages = 0
+        dropped_tables = 0
+        import pypdfium2 as pdfium
+        try:
+            pdfium_document = pdfium.PdfDocument(str(source))
+        except pdfium.PdfiumError:
+            pdfium_document = None
         with pdfplumber.open(source) as document:
             for number, page in enumerate(document.pages, 1):
                 if number > self.options.max_pdf_pages:
@@ -490,10 +601,14 @@ class LayoutPdfConverter:
                 detected_tables = page.find_tables()
                 if sum(len(table.cells) for table in detected_tables) > self.options.max_cells:
                     raise ValueError("PDF tables exceed max_cells on a page")
+                # A grid that captures text it cannot place in cells would remove that text.
+                extracted = [(table, table.extract(**WORD_GAP)) for table in detected_tables]
+                kept = [(table, rows) for table, rows in extracted if _table_keeps_text(table, rows, page)]
+                dropped_tables += len(extracted) - len(kept)
+                detected_tables = [table for table, _rows in kept]
 
                 table_blocks: list[_TableBlock] = []
-                for detected in detected_tables:
-                    raw_rows = detected.extract(**WORD_GAP)
+                for detected, raw_rows in kept:
                     repaired_rows: list[list[str]] = []
                     repair_count = 0
                     for row in raw_rows:
@@ -580,6 +695,11 @@ class LayoutPdfConverter:
                     )
 
                 text_page = page.filter(outside_tables)
+                rotated = _rotated_lines(text_page)
+                sideways = [c for c in text_page.chars if not c.get("upright", True) and c.get("text", "")]
+                if rotated is None and sideways:
+                    # A few sideways chars (margin labels) would be read as one reversed line.
+                    text_page = text_page.filter(lambda obj: obj.get("object_type") != "char" or obj.get("upright", True))
                 page_left, page_top, page_right, page_bottom = page.bbox
                 if self.options.pdf_columns == 1:
                     regions = [(page_top, page_bottom, None)]
@@ -625,13 +745,31 @@ class LayoutPdfConverter:
                         )
                         items.sort(key=lambda item: (item[0], item[1]))
                         ordered_page.extend(_blocks(items, body_size, page.height))
-                rotated = _rotated_lines(text_page)
-                if rotated is not None:
+                if rotated is None and sideways:
+                    rotated_pages += 1
+                    ordered_page.append((page.height, 0.0, "\n\n".join(_sideways_lines(sideways, page.width, page.height))))
+                elif rotated is not None:
                     rotated_pages += 1
                     ordered_page = [(0.0, 0.0, "\n".join(rotated))] + [
                         item for item in ordered_page if not isinstance(item[2], str)
                         or item[2].startswith("HYBRIDPAGE")
                     ]
+                try:
+                    annots = page.annots
+                except (KeyError, TypeError, ValueError):  # an annotation without /Rect
+                    annots = []
+                    warnings.append("Some PDF annotations are malformed and were skipped.")
+                extras = _annotation_markdown(annots, page) if annots else ""
+                fallback = self._pdfium_text(pdfium_document, number - 1, ordered_page)
+                if fallback is not None:
+                    fallback_pages += 1
+                    ordered_page = [(0.0, 0.0, fallback)] + [
+                        item for item in ordered_page if not isinstance(item[2], str)
+                        or item[2].startswith("HYBRIDPAGE")
+                    ]
+                if extras:
+                    annotated_pages += 1
+                    ordered_page.append((page.height, 0.0, extras))
                 page_columns = [ordered_page]
 
                 has_text = has_text or bool(text_page.chars) or any(
@@ -687,6 +825,22 @@ class LayoutPdfConverter:
                           else f"<!-- Page {page.number} -->")
                 sections.append(f"{marker}\n\n{body}")
 
+        if pdfium_document is not None:
+            pdfium_document.close()
+        if fallback_pages:
+            warnings.append(
+                f"The layout reader missed most text on {fallback_pages} PDF page(s); PDFium's plain "
+                "text was used there, without headings or tables."
+            )
+        if dropped_tables:
+            warnings.append(
+                f"{dropped_tables} PDF table grid(s) could not hold their text and were read as plain text."
+            )
+        if annotated_pages:
+            warnings.append(
+                f"Links, filled form fields, and comments from {annotated_pages} PDF page(s) "
+                "are listed after each page's text."
+            )
         if rotated_pages:
             warnings.append(
                 f"Rotated text on {rotated_pages} PDF page(s) was re-ordered line by line; check it."

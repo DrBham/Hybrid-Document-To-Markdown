@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+Checked against 2,231 public files (pdf.js, Apache POI, py-pdf, python-docx, python-pptx, MarkItDown, JSONTestSuite, csv-spectrum, Wikipedia, IRS forms, arXiv papers) plus a synthetic set where every feature carries a unique marker word. Each output is compared word by word with an independent text extraction.
+
+- PDF: links (with their visible text), filled form fields, and comments or sticky notes are listed after each page. Links with a scheme other than http, https, or mailto are left out.
+- PDF: sideways text on an upright page, such as an arXiv margin label, reads forward instead of reversed.
+- PDF: right-to-left lines (Arabic, Hebrew) come out in reading order with base letters instead of reversed presentation forms.
+- PDF: when the layout reader returns under half of the words PDFium finds on a page, that page uses PDFium's plain text, with a warning. A detected table grid that cannot hold the text beneath it is read as plain text instead of dropping that text.
+- PDF: a malformed annotation (no `/Rect`) is skipped with a warning instead of failing the file.
+- Excel: formula cells show their last cached result (`=A1*3 → 6`); cell hyperlinks, comments with their author, and chart, axis, and series titles are listed under each sheet. Date-only cells no longer show `T00:00:00`.
+- Excel: Strict Open XML and pre-release workbooks fail with a message that says how to resave them, instead of converting to empty sheets.
+- Word: headers, footers, and comments (with the text they refer to and the author) are listed at the end instead of being skipped. Tracked deletions now get a warning.
+- PowerPoint: text hyperlinks keep their address.
+- HTML: the page `<title>` is kept as a heading unless the first `<h1>` already says it; text, checkbox, and button values in forms are kept, while password and hidden fields never are.
+
 ## 0.1.0-beta.5 — Safe Markdown output
 
 A security test with hostile HTML, Word, PowerPoint, PDF, and text files showed that text shaped like an HTML tag could reach the Markdown as live HTML, which some viewers run. This release writes it as plain text.

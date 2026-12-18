@@ -116,6 +116,8 @@ class SemanticOfficeConverter:
         for token, html in reversed(list(protected.items())):
             markdown = markdown.replace(token, html if token.startswith("OFFICEREFERENCE") else "\n\n" + html + "\n\n")
         markdown = restore_structure(markdown, structure)
+        if structure.appendix:
+            markdown = markdown.rstrip("\n") + "\n\n---\n\n" + structure.appendix + "\n"
         # Synthetic heading styles are internal. Unmapped Word style names only
         # mean "rendered as a normal paragraph/run"; they are not content loss.
         warnings = tuple(dict.fromkeys(

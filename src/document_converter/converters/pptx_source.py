@@ -5,7 +5,7 @@ from io import BytesIO
 from lxml import etree
 from pptx import Presentation
 
-from ..core.serialization import TAG_LIKE
+from ..core.serialization import TAG_LIKE, markdown_link
 
 HIDDEN_WARNING = "Hidden slides were skipped: {}"
 
@@ -29,6 +29,20 @@ def _mark_baseline(frame):
             if offset and run.text.strip():
                 tag = "sup" if offset > 0 else "sub"
                 run.text = f"<{tag}>{html.escape(run.text.replace("\\<", "<"), quote=False)}</{tag}>"
+
+
+def _mark_links(frame):
+    """Write run hyperlinks as Markdown links; the slide writer keeps only their text."""
+    for paragraph in frame.paragraphs:
+        for run in paragraph.runs:
+            try:
+                address = run.hyperlink.address
+            except KeyError:  # the link names a relationship the slide does not have
+                continue
+            # Labels were tag-escaped already; markdown_link escapes them once more.
+            link = markdown_link(run.text.replace("\\<", "<"), address) if address and run.text.strip() else None
+            if link:
+                run.text = link
 
 
 def _escape_tag_text(deck):
@@ -56,6 +70,7 @@ def prepare_pptx(data: bytes, include_hidden: bool):
                 slide.notes_slide.notes_text_frame.text = ""
             continue
         for frame in _text_frames(slide.shapes):
+            _mark_links(frame)
             _mark_baseline(frame)
     output = BytesIO()
     deck.save(output)

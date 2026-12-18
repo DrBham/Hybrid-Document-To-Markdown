@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 
 from .offline import install_network_guard
+from ..core.models import UnsupportedSource
 
 
 def cap_memory(limit_bytes):
@@ -63,8 +64,8 @@ def main(request_path):
             message = "Required parser dependency is unavailable; reinstall the project requirements."
         elif isinstance(exc, MemoryError):
             message = "Conversion needed more memory than the worker is allowed; the file is too large or too complex."
-        elif isinstance(exc, MemoryError):
-            message = "Conversion needed more memory than the worker is allowed; the file is too large or too complex."
+        elif isinstance(exc, UnsupportedSource):  # its message never quotes the document
+            message = str(exc)
         else:
             message = "Conversion failed; check file integrity, encoding, and configured resource limits."
         metadata = {"error": f"{type(exc).__name__}: {message}"}
