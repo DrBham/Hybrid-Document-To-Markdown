@@ -6,7 +6,7 @@
 
 A Windows desktop app that converts local documents into one clean Markdown file, with images kept inside.
 
-[![Tests](https://img.shields.io/badge/tests-292%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
+[![Tests](https://img.shields.io/badge/tests-303%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
 [![Python](https://img.shields.io/badge/python-3.13-3776AB?style=flat-square&logo=python&logoColor=white)](#-run-from-source)
 [![PySide6](https://img.shields.io/badge/PySide6-6.12-41CD52?style=flat-square&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Release](https://img.shields.io/github/v/release/DrBham/Hybrid-Document-To-Markdown?include_prereleases&style=flat-square&color=B59A68)](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases)
@@ -36,15 +36,16 @@ Hybrid Document to Markdown turns Word, PDF, Office, web, and text files into Ma
 - Headings, numbered lists, tables, footnotes, and Word equations (as LaTeX) carry over when the source defines them.
 - Batches of same-type files convert together, and one failed file does not stop the rest.
 - Hidden sheets, slides, and text are left out, with a warning that names what was skipped.
+- Content outside the main text is kept: PDF links, form values, and comments; Excel formula results, links, comments, and chart titles; Word headers, footers, and comments; PowerPoint links.
 - Each file in the queue shows its own progress and status, and counters at the top track files, conversions, warnings, and saves.
 - A preview shows the Markdown, any warnings, and file details before you copy or save it.
 - Each conversion runs in a separate process, so the window stays responsive a stuck file times out after 120 seconds, and a file that needs more than 2 GiB of memory stops with a clear message.
 
 ## ⬇️ Download
 
-The portable build runs on 64-bit Windows 10 or 11 and needs no Python. Current version: **0.1.0-beta.5** (beta).
+The portable build runs on 64-bit Windows 10 or 11 and needs no Python. Current version: **0.1.0-beta.6** (beta).
 
-1. Open [v0.1.0-beta.5](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases/tag/v0.1.0-beta.5), or the [list of all releases](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases), and download `HybridDocToMarkdown-<version>-windows-x64.zip` (about 87 MB).
+1. Open [v0.1.0-beta.6](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases/tag/v0.1.0-beta.6), or the [list of all releases](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases), and download `HybridDocToMarkdown-<version>-windows-x64.zip` (about 87 MB).
 2. Extract the zip to any folder (about 195 MB).
 3. Run `HybridDocToMarkdown.exe` inside the extracted `HybridDocToMarkdown` folder.
 
@@ -262,7 +263,7 @@ python -m pytest -q
 Expected last line:
 
 ```text
-292 passed
+303 passed
 ```
 
 The benchmark converts a generated corpus in fresh processes and exits non-zero if any check fails:
@@ -318,6 +319,7 @@ git push origin v<version>
 | Quest Log window | Format list, per-file progress, Markdown / Warnings / Details tabs (v0.1.0-beta.3) | ✅ |
 | Stress-tested parsing | 2,443 public test files; damaged images, odd encodings, and malformed CSV or JSON no longer fail a whole file (v0.1.0-beta.4) | ✅ |
 | Safe Markdown output | Document text shaped like HTML tags stays text; HTML tables lose event handlers and script links (v0.1.0-beta.5) | ✅ |
+| Nothing silently dropped | 2,231 public files checked word by word; links, notes, form values, formula results, and headers or footers now reach the Markdown (v0.1.0-beta.6) | ✅ |
 | Code signing | Signed executable to reduce SmartScreen warnings | 🔜 |
 
 See [CHANGELOG.md](CHANGELOG.md) for the full history.

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-beta.6 — Nothing silently dropped
 
 Checked against 2,231 public files (pdf.js, Apache POI, py-pdf, python-docx, python-pptx, MarkItDown, JSONTestSuite, csv-spectrum, Wikipedia, IRS forms, arXiv papers) plus a synthetic set where every feature carries a unique marker word. Each output is compared word by word with an independent text extraction.
 
