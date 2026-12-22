@@ -3,13 +3,51 @@ import csv
 import io
 import json
 import re
+from collections import Counter
 from datetime import date, datetime, time
 from pathlib import Path
 
-from ..core.encoding import decode_text
+from ..core.encoding import declared_encoding, decode_text
 from ..core.models import ConversionResult, UnsupportedSource
 from ..core.options import ConversionOptions
 from ..core.serialization import TAG_LIKE, escape_inline, escape_tags_outside_fences, fenced, markdown_link, metadata_section, note_lists, table
+
+XML_ENCODING = re.compile(rb"^(?:\xef\xbb\xbf)?<\?xml[^>]*?encoding\s*=\s*[\"']([A-Za-z0-9_.:-]+)")
+
+
+def guess_delimiter(text: str) -> tuple[str, bool]:
+    """Return ``(delimiter, certain)``: the one that splits most rows into the same number of cells."""
+    sample = text[:65536]
+    if len(sample) < len(text):
+        sample = sample.rpartition("\n")[0] or sample
+
+    def split(delimiter, sample):
+        rows = [len(row) for row in csv.reader(io.StringIO(sample, newline=""), delimiter=delimiter) if any(row)]
+        width, count = next(iter(Counter(width for width in rows if width > 1).most_common(1)), (1, 0))
+        return count / max(1, len(rows)), width, delimiter
+
+    found = [split(delimiter, sample) for delimiter in ";\t|"]
+    if any(share >= 0.9 for share, _, _ in found):
+        sample = re.sub(r"(?<=\d),(?=\d)", ".", sample)  # decimal commas are not separators here
+    found.append(split(",", sample))
+    best = max(share for share, _, _ in found)
+    if best < 0.5:
+        return ",", best == 0  # no separator at all: a single column
+    close = [candidate for candidate in found if candidate[0] >= best * 0.9]
+    width = max(candidate[1] for candidate in close)
+    widest = [candidate[2] for candidate in close if candidate[1] == width]
+    return widest[0], len(widest) == 1
+
+
+def trim_grid(rows):
+    """Drop empty rows and columns around the data; formatting alone often stretches a sheet."""
+    filled = [index for index, row in enumerate(rows) if any(row)]
+    if not filled:
+        return []
+    rows = rows[filled[0]:filled[-1] + 1]
+    columns = {index for row in rows for index, value in enumerate(row) if value}
+    first, last = min(columns), max(columns) + 1
+    return [row[first:last] for row in rows]
 
 
 class FaithfulConverter:
@@ -20,42 +58,14 @@ class FaithfulConverter:
         suffix = source.suffix.lower()
         if suffix == ".xlsx":
             return self._xlsx(source)
-        text, decode_warning = decode_text(source.read_bytes(), self.options.encoding)
+        data = source.read_bytes()
+        text, decode_warning = decode_text(data, self.options.encoding,
+                                           declared_encoding(data, XML_ENCODING) if suffix == ".xml" else None)
         warnings = ()
         if suffix in {".json", ".xml"}:
             markdown = fenced(text, suffix[1:])
-        elif suffix == ".csv":
-            delimiter = self.options.csv_delimiter
-            if delimiter is None:
-                try:
-                    delimiter = csv.Sniffer().sniff(text[:65536], delimiters=",;\t|").delimiter
-                except csv.Error:
-                    candidates = []
-                    for candidate in ",;\t|":
-                        try:
-                            sample = list(csv.reader(io.StringIO(text[:65536], newline=""), delimiter=candidate, strict=True))
-                        except csv.Error:
-                            continue
-                        if len(sample) > 1 and len(sample[0]) > 1 and all(len(row) == len(sample[0]) for row in sample):
-                            candidates.append(candidate)
-                    delimiter = candidates[0] if len(candidates) == 1 else ","
-                    if len(candidates) != 1:
-                        warnings += ("CSV delimiter could not be inferred; comma was used. Set csv_delimiter explicitly if needed.",)
-            rows = []
-            count = 0
-            try:
-                for row in csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True):
-                    count += max(1, len(row))
-                    if count > self.options.max_cells:
-                        raise ValueError("CSV exceeds max_cells")
-                    rows.append(row)
-            except csv.Error:
-                markdown = fenced(text, "csv")
-                warnings += ("The CSV is malformed (for example an unclosed quote); its text was kept unchanged.",)
-            else:
-                markdown = table(rows)
-                # Raw source makes quoting, whitespace, and multiline fields recoverable.
-                markdown += "\n## Original CSV\n\n" + fenced(text, "csv")
+        elif suffix in {".csv", ".tsv"}:
+            markdown, warnings = self._csv(text, "\t" if suffix == ".tsv" else None)
         else:
             markdown = text
             # Text is kept exactly; an unclosed fence would render the rest as code.
@@ -75,23 +85,72 @@ class FaithfulConverter:
             try:
                 json.loads(text)
             except ValueError:
-                warnings += ("The JSON is not valid; its text was kept unchanged.",)
+                try:
+                    lines = [json.loads(line) for line in text.splitlines() if line.strip()]
+                except ValueError:
+                    lines = []
+                if len(lines) < 2:  # otherwise JSON Lines: one valid value per line
+                    warnings += ("The JSON is not valid; its text was kept unchanged.",)
             except RecursionError:
                 warnings += ("The JSON nests too deeply to validate; its text was kept unchanged.",)
         if not text.strip():
             warnings += ("The source file has no text.",)
         return ConversionResult(source, suffix[1:], markdown, warnings)
 
+    def _csv(self, text, delimiter=None):
+        warnings, body = (), text
+        delimiter = self.options.csv_delimiter or delimiter
+        directive = re.match(r"sep=([^\r\n])\r?\n", text, re.I)
+        if directive:  # an instruction to Excel, not data
+            delimiter, body = delimiter or directive[1], text[directive.end():]
+            warnings += ("The Excel separator line (sep=) was used to read the CSV and left out.",)
+        # The default limit of 131072 characters per cell would reject long texts.
+        csv.field_size_limit(max(csv.field_size_limit(), len(text)))
+        if delimiter is None:
+            delimiter, certain = guess_delimiter(body)
+            if not certain:
+                warnings += (f"CSV delimiter is ambiguous; {'comma' if delimiter == ',' else repr(delimiter)} was used. "
+                             "Check the columns.",)
+        # '"a", "b"' needs the space skipped, or the quotes become part of the cell.
+        spaced = re.search(r'(?<!")"' + re.escape(delimiter) + r' +"(?!")', body) is not None
+        rows, count = [], 0
+        try:
+            for row in csv.reader(io.StringIO(body, newline=""), delimiter=delimiter, strict=True, skipinitialspace=spaced):
+                count += max(1, len(row))
+                if count > self.options.max_cells:
+                    return fenced(text, "csv"), warnings + (
+                        f"The CSV has more than {self.options.max_cells:,} cells; its text was kept without a Markdown table.",)
+                rows.append(row)
+        except csv.Error:
+            return fenced(text, "csv"), warnings + (
+                "The CSV is malformed (for example an unclosed quote); its text was kept unchanged.",)
+        # Rows and trailing columns without any value carry nothing; exports add them by the hundred.
+        rows = [row for row in rows if any(cell.strip() for cell in row)]
+        width = max((index for row in rows for index, cell in enumerate(row, 1) if cell.strip()), default=0)
+        rows = [row[:width] for row in rows]
+        # Report titles above the real header would otherwise become the header.
+        filled = [sum(bool(cell.strip()) for cell in row) for row in rows]
+        start = next((index for index, cells in enumerate(filled) if cells > 1), 0)
+        if any(len(row) > 1 and width < 3 for row in rows[:start]):
+            start = 0  # "name," above "Ani,12" is a header with a blank cell
+        titles = [escape_inline("".join(row)) for row in rows[:start]]
+        markdown = "".join(title + "\n\n" for title in titles) + table(rows[start:])
+        if self.options.metadata_mode == "embedded":
+            # Raw source makes quoting, whitespace, and multiline fields recoverable.
+            markdown += "\n## Original CSV\n\n" + fenced(text, "csv")
+        return markdown, warnings
+
     def _xlsx(self, source):
         from openpyxl import load_workbook
-        from .office_structure import parse_xml, worksheet_values, worksheet_images
+        from openpyxl.utils import get_column_letter
+        from .office_structure import number_text, parse_xml, worksheet_values, worksheet_images
         from zipfile import ZipFile
         with ZipFile(source) as archive:
             names = archive.namelist()
             root = parse_xml(archive.read("xl/workbook.xml")).tag if "xl/workbook.xml" in names else ""
         if root and root != "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}workbook":
             # openpyxl would read such a workbook as empty sheets, silently.
-            raise UnsupportedSource("This workbook uses Strict Open XML or a pre-release Excel format; "
+            raise UnsupportedSource("This workbook uses a pre-release Excel format; "
                              "save it in Excel as 'Excel Workbook (.xlsx)' and convert again.")
         raw_values = worksheet_values(source)
         # Real cells are a lower bound of the grid checked below; fail before
@@ -99,7 +158,7 @@ class FaithfulConverter:
         # shortcut: hidden sheets count here too; check sheet state if that rejects real files.
         wanted = [values for name, values in raw_values.items() if not self.options.sheets or name in self.options.sheets]
         if sum(map(len, wanted)) > self.options.max_cells:
-            raise ValueError("Workbook exceeds max_cells; narrow the source data range")
+            raise UnsupportedSource(f"This workbook has more than {self.options.max_cells:,} cells. Split it, or delete unused rows and columns.")
         source_images = worksheet_images(source, self.options.sheets)
         from ..embedded_media.placement import ImageCollector
         from ..embedded_media.converter import MIME_TYPES
@@ -131,7 +190,7 @@ class FaithfulConverter:
                 }
                 if hidden_rows or hidden_columns:
                     warnings.append(f"Hidden rows or columns skipped in worksheet: {sheet.title}")
-                rows, metadata, links, comments = [], [], [], []
+                rows, metadata, links, comments, used, rows_note = [], [], [], [], [], ""
                 sheet_raw = raw_values.get(sheet.title, {})
 
                 def display(cell, cached_value):
@@ -150,17 +209,19 @@ class FaithfulConverter:
                     shown = "" if value is None else (value.isoformat() if isinstance(value, (date, datetime, time)) else str(value))
                     if value is None:
                         return shown
+                    used.append((cell.row, cell.column))
                     record = {"cell": cell.coordinate, "type": cell.data_type, "value": value,
                               "number_format": cell.number_format}
                     record.update(sheet_raw.get(cell.coordinate, {}))
                     if cell.data_type == "n" and record.get("xml_value") is not None:
-                        shown = record["xml_value"]
+                        shown = number_text(record["xml_value"], cell.number_format)
                     if cell.hyperlink:
                         record["hyperlink"] = cell.hyperlink.target
                     if cell.data_type == "f":
                         record["cached_value"] = cached_value
                         cached_text = None if cached_value is None else (
-                            cached_value.isoformat() if isinstance(cached_value, (date, datetime, time)) else str(cached_value))
+                            cached_value.isoformat() if isinstance(cached_value, (date, datetime, time)) else
+                            number_text(cached_value, cell.number_format) if type(cached_value) in (int, float) else str(cached_value))
                         if self.options.spreadsheet_view == "cached":
                             shown = "[cache unavailable]" if cached_text is None else cached_text
                         elif cached_text is not None:
@@ -193,18 +254,26 @@ class FaithfulConverter:
                     cells = sorted(sheet._cells.values(), key=lambda cell: (cell.row, cell.column))
                     count += len(cells)
                     if count > self.options.max_cells:
-                        raise ValueError("Workbook exceeds max_cells; narrow the source data range")
+                        raise UnsupportedSource(f"This workbook has more than {self.options.max_cells:,} cells. Split it, or delete unused rows and columns.")
                     rows.append(["Cell", "Value"])
                     for cell in cells:
                         if cell.value is None or cell.row in hidden_rows or cell.column in hidden_columns:
                             continue
                         rows.append([cell.coordinate, display(cell, sheet_raw.get(cell.coordinate, {}).get("xml_value"))])
                     warnings.append(f"Worksheet {sheet.title} is sparse over a large range; its cells are listed instead of a grid.")
-                sections.append("## " + TAG_LIKE.sub(r"\\<", sheet.title.replace("\n", " ")) + "\n\n" + table(rows))
-                notes = note_lists((("Links", links), ("Comments", comments)))
+                if used and rows[0] != ["Cell", "Value"]:
+                    start = f"{get_column_letter(min(column for _, column in used))}{min(row for row, _ in used)}"
+                    rows = trim_grid(rows)
+                    if start != "A1":  # formulas and notes below name cells
+                        rows_note = f"Table starts at cell {start}.\n\n"
+                sections.append("## " + TAG_LIKE.sub(r"\\<", sheet.title.replace("\n", " ")) + "\n\n" + rows_note + table(rows))
+                boxes = [f"{location}: {escape_inline(text)}" for part, location, text, _ in source_images.get(sheet.title, []) if part is None]
+                notes = note_lists((("Links", links), ("Comments", comments), ("Text boxes", boxes)))
                 if notes:
                     sections.append(notes + "\n")
                 for part, location, alt, data in source_images.get(sheet.title, []):
+                    if part is None:
+                        continue
                     if data is None:
                         sections.append(f"Chart anchored at {location}" + (f": {escape_inline(alt)}" if alt else "") + "\n")
                         continue

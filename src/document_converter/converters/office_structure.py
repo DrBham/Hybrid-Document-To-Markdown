@@ -1,6 +1,7 @@
 """Preserve source structure that cannot be represented by flat Markdown."""
 import json
 import posixpath
+import re
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
@@ -11,7 +12,8 @@ def worksheet_images(source, selected=()):
     """Resolve drawing anchors to original media bytes without Pillow re-encoding.
 
     Charts come back as (chart part, location, title and series names, None):
-    openpyxl drops charts when it loads a workbook.
+    openpyxl drops charts when it loads a workbook. Text boxes and shapes come back
+    as (None, location, text, None) for the same reason.
     """
     from openpyxl.utils import get_column_letter
     main = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
@@ -55,6 +57,11 @@ def worksheet_images(source, selected=()):
                             media_part = image_targets.get(blip.get(rel + "embed"))
                             if media_part is not None:
                                 entries.append((media_part, location, alt, archive.read(media_part)))
+                    for shape in anchor.iter(drawing + "txBody"):
+                        text = "\n".join("".join(run.text or "" for run in paragraph.iter(art + "t"))
+                                         for paragraph in shape.iter(art + "p")).strip()
+                        if text:
+                            entries.append((None, location, text, None))
                     for reference in anchor.iter(chart + "chart"):
                         chart_part = image_targets.get(reference.get(rel + "id"))
                         if chart_part is None or chart_part not in archive.namelist():
@@ -65,6 +72,46 @@ def worksheet_images(source, selected=()):
                                  for label in chart_xml.iter(chart + "tx")]
                         entries.append((chart_part, location, "; ".join(dict.fromkeys(n for n in names if n)), None))
         return result
+
+
+_FORMAT_TOKEN = re.compile(r'"([^"]*)"|\\(.)|\[\$([^\]-]*)[^\]]*\]|\[[^\]]*\]|[_*].|([$€£¥ ])|([0#?][0#?,./]*)|.')
+
+
+def number_text(raw, number_format):
+    """A stored number as Excel presents its meaning: 15 digits, percent, currency or unit, zero padding.
+
+    Decimals are never rounded to the display format, so no stored precision is lost.
+    """
+    raw = str(raw)
+    try:
+        value = float(raw)
+    except ValueError:
+        return raw
+    # Excel shows 15 significant digits. Digits 16 and 17 of a fraction are binary noise such as
+    # 0.23019999999999999; any other length was written on purpose and stays as it is.
+    fraction = re.fullmatch(r"-?0*\.?0*(\d+\.?\d*)", raw)
+    noisy = fraction is None or "." in raw and len(fraction[1].replace(".", "")) in (16, 17)
+    text = format(value, ".15g") if noisy or raw.endswith(".0") else raw
+    section = str(number_format or "General").split(";")[0]
+    if section == "General":
+        return text
+    if re.fullmatch("0+", section) and text.isdigit():
+        return text.zfill(len(section))  # codes such as 00123
+    prefix, suffix, digits = "", "", ""
+    for token in _FORMAT_TOKEN.finditer(section):
+        literal = token[1] or token[2] or token[3] or token[4] or ("%" if token[0] == "%" else "")
+        if token[5]:
+            digits += token[5]
+        elif digits:
+            suffix += literal
+        else:
+            prefix += literal
+    if not digits or digits.endswith(","):  # text-only, or scaled to thousands or millions
+        return text
+    if "%" in prefix + suffix:
+        text = format(value * 100, ".15g")
+    sign, text = ("-", text[1:]) if text.startswith("-") else ("", text)
+    return sign + prefix.lstrip() + text + suffix.rstrip()
 
 
 def parse_xml(data):

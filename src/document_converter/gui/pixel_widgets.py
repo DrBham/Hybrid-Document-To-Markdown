@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..converters.office_package import VARIANTS
 from .theme import COLORS
 
 
@@ -77,11 +78,18 @@ FILE_TYPES = {
              + [(x, y + 1, 1, 1, 1) for y in (2, 5, 8) for x in (4, 9)]),
     ".html": ("#B5862A", "#FBF0D8", _HTML),
     ".htm": ("#8F6A22", "#FBF0D8", _HTML),
+    ".odt": ("#3E7FA8", "#E4F1F8", _PAGE),
+    ".epub": ("#7A3E5E", "#F6E6EE", [(1, 2, 4, 8, 1), (7, 2, 4, 8, 1), (5, 3, 2, 8, 1), (2, 4, 2, 1, 0), (2, 6, 2, 1, 0),
+                                     (8, 4, 2, 1, 0), (8, 6, 2, 1, 0)]),
     ".json": ("#6A4A9E", "#EEE6F8", [(3, 1, 2, 1, 1), (2, 2, 1, 3, 1), (1, 5, 1, 2, 1), (2, 7, 1, 3, 1), (3, 10, 2, 1, 1),
                                      (7, 1, 2, 1, 1), (9, 2, 1, 3, 1), (10, 5, 1, 2, 1), (9, 7, 1, 3, 1), (7, 10, 2, 1, 1),
                                      (5, 4, 2, 1, 1), (5, 7, 2, 1, 1)]),
     ".xml": ("#4A5A6B", "#E4EAF0", _ANGLES + [(4, 4, 1, 1, 1), (6, 4, 1, 1, 1), (5, 5, 1, 2, 1), (4, 7, 1, 1, 1), (6, 7, 1, 1, 1)]),
 }
+FILE_TYPES[".xhtml"], FILE_TYPES[".tsv"] = FILE_TYPES[".html"], FILE_TYPES[".csv"]
+FILE_TYPES[".ods"] = ("#5E8F3A", "#ECF5E2", FILE_TYPES[".xlsx"][2])
+FILE_TYPES[".odp"] = ("#A8703E", "#F8EBDD", FILE_TYPES[".pptx"][2])
+FILE_TYPES.update({variant: FILE_TYPES[base] for variant, base in VARIANTS.items()})
 
 
 def file_type_icon(extension: str) -> QIcon:

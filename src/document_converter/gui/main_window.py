@@ -74,10 +74,7 @@ from .pixel_widgets import (
 from .theme import APP_LOGO_PATH, APP_STYLESHEET, COLORS, load_theme_fonts
 
 
-FILE_FILTER = (
-    "Supported documents "
-    "(*.txt *.docx *.pdf *.pptx *.xlsx *.csv *.html *.htm *.json *.xml)"
-)
+FILE_FILTER = "Supported documents (" + " ".join(f"*{extension}" for extension in sorted(SUPPORTED_FORMATS)) + ")"
 
 # Base64 payloads are kept intact on Copy/Save but shortened on screen: one
 # image is a single line tens of thousands of characters wide.
@@ -94,15 +91,18 @@ def compact_embedded_media(markdown: str) -> str:
 
 FORMAT_OPTIONS = (
     ("Text document (.txt)", (".txt",)),
-    ("Word document (.docx)", (".docx",)),
+    ("Word document (.docx)", (".docx", ".docm", ".dotx", ".dotm")),
     ("PDF document (.pdf)", (".pdf",)),
-    ("PowerPoint (.pptx)", (".pptx",)),
-    ("Excel workbook (.xlsx)", (".xlsx",)),
-    ("CSV data (.csv)", (".csv",)),
-    ("HTML document (.html)", (".html",)),
-    ("HTM document (.htm)", (".htm",)),
+    ("PowerPoint (.pptx)", (".pptx", ".pptm", ".ppsx", ".ppsm", ".potx", ".potm")),
+    ("Excel workbook (.xlsx)", (".xlsx", ".xlsm", ".xltx", ".xltm")),
+    ("CSV data (.csv)", (".csv", ".tsv")),
+    ("HTML document (.html)", (".html", ".htm", ".xhtml")),
     ("JSON data (.json)", (".json",)),
     ("XML document (.xml)", (".xml",)),
+    ("OpenDocument text (.odt)", (".odt",)),
+    ("OpenDocument sheet (.ods)", (".ods",)),
+    ("OpenDocument slides (.odp)", (".odp",)),
+    ("EPUB book (.epub)", (".epub",)),
 )
 
 class DropZone(PixelCard):
@@ -186,11 +186,10 @@ class DropZone(PixelCard):
 
     @Slot()
     def _update_drop_hint(self) -> None:
-        extensions = " / ".join(
-            extension.upper()
-            for extension in self.selected_extensions()
-        )
-        self.drop_hint.setText(f"Drop {extensions} files here, or")
+        names = [extension.upper() for extension in self.selected_extensions()]
+        extensions = " / ".join(names)
+        # Rare variants (templates, macro files) would crowd the strip.
+        self.drop_hint.setText(f"Drop {' / '.join(names[:3])} files here, or")
         self.setAccessibleDescription(
             f"Browse filter is {extensions}. Drag supported local documents here, "
             "or press Enter to open the file picker."
@@ -475,7 +474,7 @@ class MainWindow(QMainWindow):
             button.setCheckable(True)
             button.setIcon(file_type_icon(extensions[0]))
             button.setIconSize(QSize(28, 28))
-            button.setToolTip(f"Browse for {label}")
+            button.setToolTip(f"Browse for {label.rsplit(' (', 1)[0]} ({', '.join(extensions)})")
             button.setAccessibleName(label)
             self.format_buttons.addButton(button, index)
             layout.addWidget(button)
@@ -760,8 +759,8 @@ class MainWindow(QMainWindow):
         ]
         if not supported:
             self._show_error(
-                "No supported local files were dropped. Use TXT, DOCX, PDF, "
-                "PPTX, XLSX, CSV, HTML, HTM, JSON, or XML."
+                "No supported local files were dropped. Use TXT, DOCX, PDF, PPTX, "
+                "XLSX, CSV, HTML, JSON, XML, ODT, ODS, ODP, or EPUB."
             )
             return
 
@@ -816,8 +815,8 @@ class MainWindow(QMainWindow):
                 )
             else:
                 self._show_error(
-                    "No supported files were added. Choose an existing TXT, DOCX, "
-                    "PDF, PPTX, XLSX, CSV, HTML, JSON, or XML file."
+                    "No supported files were added. Choose an existing TXT, DOCX, PDF, "
+                    "PPTX, XLSX, CSV, HTML, JSON, XML, ODT, ODS, ODP, or EPUB file."
                 )
             return
 

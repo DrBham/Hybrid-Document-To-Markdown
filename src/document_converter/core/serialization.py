@@ -8,6 +8,12 @@ TAG_LIKE = re.compile(r"<(?=[A-Za-z/!?])")
 _LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
 
 
+def escape_tags(text: str) -> str:
+    """Escape tag-like "<". An odd run of backslashes already does; "\\\\<" would undo the escape."""
+    return re.sub(r"(\\*)" + TAG_LIKE.pattern,
+                  lambda match: match[0] if len(match[1]) % 2 else match[1] + r"\<", text)
+
+
 def escape_tags_outside_fences(text: str) -> str:
     """Escape tag-like "<" except inside top-level fenced code, where it is already literal.
 
@@ -24,7 +30,7 @@ def escape_tags_outside_fences(text: str) -> str:
         elif marker and not marker[1] and not (marker[2][0] == "`" and "`" in marker[3]):
             fence = marker[2]
         else:
-            line = TAG_LIKE.sub(r"\\<", line)
+            line = escape_tags(line)
         output.append(line)
     return "".join(output)
 
@@ -32,7 +38,7 @@ def escape_tags_outside_fences(text: str) -> str:
 def escape_inline(value: str) -> str:
     """One line of source text for a list item or link label: no live tags or link syntax."""
     value = " ".join(str(value).split())
-    return TAG_LIKE.sub(r"\\<", value).replace("[", "\\[").replace("]", "\\]")
+    return escape_tags(value).replace("[", "\\[").replace("]", "\\]")
 
 
 def markdown_link(label: str, uri: str) -> str | None:
@@ -61,9 +67,12 @@ def table(rows: list[list[str]]) -> str:
     if not width:
         return ""
     def cell(value):
-        return (html.escape(value, quote=False).replace("\\", "\\\\")
-                .replace("|", "\\|").replace("`", "&#96;")
-                .replace("*", "&#42;").replace("_", "&#95;")
+        # "&", "\" and "_" are ordinary characters unless they would start an entity,
+        # an escape or emphasis: R&D, C:\temp and first_name stay readable.
+        value = re.sub(r"&(?=#?\w+;)", "&amp;", value).replace("<", "&lt;")
+        value = re.sub(r"\\(?=[!-/:-@\[-`{-~\r\n]|$)", r"\\\\", value)
+        value = re.sub(r"(?<![^\W_])_|_(?![^\W_])", "&#95;", value)
+        return (value.replace("|", "\\|").replace("`", "&#96;").replace("*", "&#42;")
                 .replace("[", "&#91;").replace("]", "&#93;")
                 .replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>"))
     lines = ["| " + " | ".join(cell(v) for v in row + [""] * (width - len(row))) + " |" for row in rows]

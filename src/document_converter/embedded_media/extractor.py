@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile, ZipFile
 from ..converters.office_structure import parse_xml
 from ..core.options import ConversionOptions
@@ -96,7 +97,10 @@ class DocumentImageExtractor:
                             lookup[relation.get("Id")] = target
                     if not lookup:
                         continue
-                    owner_xml = parse_xml(archive.read(owner))
+                    try:
+                        owner_xml = parse_xml(archive.read(owner))
+                    except ParseError:
+                        continue  # a damaged part only costs its pictures their place in the order
                     for element in owner_xml.iter():
                         for key, value in element.attrib.items():
                             if key.startswith("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}") and value in lookup:
@@ -138,7 +142,11 @@ class DocumentImageExtractor:
                 raise ValueError("PDF exceeds max_pdf_pages")
             total_bytes = 0
             for page_index in range(len(document)):
-                page = document[page_index]
+                try:
+                    page = document[page_index]
+                except pdfium.PdfiumError:
+                    self.warnings.append(f"PDF page {page_index + 1} could not be loaded; its images were left out.")
+                    continue
                 target = output_directory / f"page-{page_index + 1:04d}.png"
                 bitmap = None
                 try:

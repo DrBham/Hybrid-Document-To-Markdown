@@ -1,78 +1,310 @@
-"""Adjust a presentation in memory before Markdown conversion."""
+"""Read a presentation as semantic HTML: headings, nested lists, tables, charts and diagrams."""
 import html
+import re
 from io import BytesIO
 
 from lxml import etree
 from pptx import Presentation
 
-from ..core.serialization import TAG_LIKE, markdown_link
+from ..core.serialization import escape_inline
+from .docx_structure import CODE_FONTS, _letters, _parse, _roman, chart_rows, diagram_items
 
 HIDDEN_WARNING = "Hidden slides were skipped: {}"
+A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+D = "{http://schemas.openxmlformats.org/drawingml/2006/diagram}"
+P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
+M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+SHAPES = {P + "sp", P + "pic", P + "grpSp", P + "cxnSp"}
+ROW_TOLERANCE = 100_000  # EMU, about 3 mm: shapes meant to sit side by side
 
 
-def _text_frames(shapes):
-    for shape in shapes:
-        if shape.shape_type == 6:  # group
-            yield from _text_frames(shape.shapes)
-        elif shape.has_text_frame:
-            yield shape.text_frame
-        elif getattr(shape, "has_table", False) and shape.has_table:
-            for cell in shape.table.iter_cells():
-                yield cell.text_frame
-
-
-def _mark_baseline(frame):
-    for paragraph in frame.paragraphs:
-        for run in paragraph.runs:
-            properties = run._r.rPr
-            offset = int(properties.get("baseline", "0").rstrip("%") or 0) if properties is not None else 0
-            if offset and run.text.strip():
-                tag = "sup" if offset > 0 else "sub"
-                run.text = f"<{tag}>{html.escape(run.text.replace("\\<", "<"), quote=False)}</{tag}>"
-
-
-def _mark_links(frame):
-    """Write run hyperlinks as Markdown links; the slide writer keeps only their text."""
-    for paragraph in frame.paragraphs:
-        for run in paragraph.runs:
-            try:
-                address = run.hyperlink.address
-            except KeyError:  # the link names a relationship the slide does not have
-                continue
-            # Labels were tag-escaped already; markdown_link escapes them once more.
-            link = markdown_link(run.text.replace("\\<", "<"), address) if address and run.text.strip() else None
-            if link:
-                run.text = link
-
-
-def _escape_tag_text(deck):
-    """Slide text like "<img onerror=...>" must stay literal; the writer emits it as raw Markdown."""
-    for part in deck.part.package.iter_parts():
-        if str(part.partname).startswith(("/ppt/slides/", "/ppt/notesSlides/", "/ppt/charts/")):
-            root = getattr(part, "_element", None)  # chart style parts load as raw blobs
-            for element in root.iter() if root is not None else ():
-                text = etree._Element.text.__get__(element)  # oxml classes shadow .text
-                if isinstance(element.tag, str) and text and TAG_LIKE.search(text):
-                    etree._Element.text.__set__(element, TAG_LIKE.sub(r"\\<", text))
+def _on(value):
+    return value in {"1", "true", "on"}
 
 
 def prepare_pptx(data: bytes, include_hidden: bool):
-    """Empty hidden slides (keeping slide numbers), escape tag-like text and mark sup/subscripts."""
+    """Unwrap compatibility copies and empty hidden slides (slide numbers stay)."""
     deck = Presentation(BytesIO(data))
-    _escape_tag_text(deck)
-    hidden = []
+    hidden, hidden_shapes = [], False
     for number, slide in enumerate(deck.slides, 1):
-        if not include_hidden and slide._element.get("show") in {"0", "false"}:
-            hidden.append(number)
-            for shape in list(slide.shapes):
-                shape._element.getparent().remove(shape._element)
-            if slide.has_notes_slide and slide.notes_slide.notes_text_frame is not None:
-                slide.notes_slide.notes_text_frame.text = ""
+        for node in list(slide._element.iter(MC + "AlternateContent")):
+            if not node.getparent().tag.startswith(P):
+                continue
+            # python-pptx skips wrapped shapes: equations, ink, newer pictures.
+            choice, fallback = node.find(MC + "Choice"), node.find(MC + "Fallback")
+            readable = choice is not None and any(child.tag in SHAPES for child in choice)
+            kept = choice if readable or fallback is None else fallback
+            for child in [] if kept is None else list(kept):
+                node.addprevious(child)
+            node.getparent().remove(node)
+        if include_hidden:
             continue
-        for frame in _text_frames(slide.shapes):
-            _mark_links(frame)
-            _mark_baseline(frame)
-    output = BytesIO()
-    deck.save(output)
+        if slide._element.get("show") in {"0", "false"}:
+            hidden.append(number)
+            for shape in list(slide.shapes) + (list(slide.notes_slide.shapes) if slide.has_notes_slide else []):
+                shape._element.getparent().remove(shape._element)
+            continue
+        for properties in list(slide._element.iter(P + "cNvPr")):
+            if _on(properties.get("hidden")):
+                shape = properties.getparent().getparent()
+                shape.getparent().remove(shape)
+                hidden_shapes = True
     warnings = (HIDDEN_WARNING.format(", ".join(map(str, hidden))),) if hidden else ()
-    return output.getvalue(), warnings
+    if hidden_shapes:
+        warnings += ("Hidden slide objects were skipped.",)
+    return deck, warnings
+
+
+def _bullet(paragraph, shape, master):
+    """None, "bullet" or ("ordered", type, start) after layout and master inheritance."""
+    level = int(paragraph.find(A + "pPr").get("lvl", "0")) if paragraph.find(A + "pPr") is not None else 0
+    wanted = f"{A}lvl{level + 1}pPr"
+    sources = [paragraph.find(A + "pPr")]
+    holder = shape
+    while holder is not None:
+        styles = holder._element.find(f"{P}txBody/{A}lstStyle")
+        sources.append(None if styles is None else styles.find(wanted))
+        holder = getattr(holder, "_base_placeholder", None)
+    if getattr(shape, "is_placeholder", False) and master is not None:
+        kind = str(shape._element.ph.get("type", "obj"))
+        style = {"title": "titleStyle", "ctrTitle": "titleStyle", "body": "bodyStyle", "subTitle": "bodyStyle",
+                 "obj": "bodyStyle"}.get(kind, "otherStyle")
+        sources.append(master.find(f"{P}txStyles/{P}{style}/{wanted}"))
+    for source in sources:
+        for node in source if source is not None else ():
+            if node.tag == A + "buNone":
+                return level, None
+            if node.tag in {A + "buChar", A + "buBlip"}:
+                return level, "bullet"
+            if node.tag == A + "buAutoNum":
+                return level, ("ordered", node.get("type", "arabicPeriod"), int(node.get("startAt", "1")))
+    return level, None
+
+
+class SlideWriter:
+    """Write one deck; `picture` turns a picture shape into its placeholder token."""
+
+    def __init__(self, deck, picture, latex):
+        self.deck, self.picture, self.latex = deck, picture, latex
+        self.edges, self.comments, self.warnings = [], [], []
+
+    def warn(self, message):
+        if message not in self.warnings:
+            self.warnings.append(message)
+
+    def runs(self, paragraph, part, plain=False):
+        """Inline HTML of one paragraph; `plain` drops emphasis, for titles."""
+        pieces = []
+        for node in paragraph.iter(A + "r", A + "br", A + "fld", M + "oMathPara", M + "oMath"):
+            if node.tag == A + "br":
+                pieces.append(((), None, "<br>"))
+                continue
+            if node.tag in {M + "oMathPara", M + "oMath"}:
+                if node.tag == M + "oMath" and node.getparent().tag == M + "oMathPara":
+                    continue
+                pieces.append(((), None, html.escape(self.latex(node), quote=False)))
+                continue
+            text = node.findtext(A + "t") or ""
+            properties = node.find(A + "rPr")
+            tags, url = [], None
+            if properties is not None:
+                offset = int(re.match(r"-?\d+|", properties.get("baseline", "")).group() or 0)
+                if offset and text.strip():
+                    tags.append("sup" if offset > 0 else "sub")
+                if not plain:
+                    tags += [tag for tag, on in (("strong", _on(properties.get("b"))), ("em", _on(properties.get("i"))),
+                                                 ("s", properties.get("strike", "noStrike") != "noStrike")) if on]
+                link = properties.find(A + "hlinkClick")
+                relation = None if link is None else part.rels.get(link.get(R + "id") or "")
+                if relation is not None and relation.is_external:
+                    url = relation.target_ref
+            pieces.append((tuple(tags), url, html.escape(text, quote=False).replace("\v", "<br>")))
+        merged = []
+        for tags, url, text in pieces:
+            if merged and merged[-1][:2] == (tags, url):
+                merged[-1] = (tags, url, merged[-1][2] + text)
+            else:
+                merged.append((tags, url, text))
+        output = ""
+        for tags, url, text in merged:
+            for tag in tags:
+                text = f"<{tag}>{text}</{tag}>"
+            output += f'<a href="{html.escape(url)}">{text}</a>' if url and text.strip() else text
+        return output
+
+    def text(self, body, shape, part):
+        """Paragraphs and nested lists of one text body."""
+        master = getattr(getattr(part, "slide_layout", None), "slide_master", None)
+        output, stack, counters = [], [], {}  # stack: (level, list tag)
+
+        def close(level=-1):
+            while stack and stack[-1][0] > level:
+                output.append(f"</li></{stack.pop()[1]}>")
+
+        for paragraph in body.findall(A + "p"):
+            content = self.runs(paragraph, part)
+            if not re.sub(r"<br>|\s", "", content):
+                continue
+            level, bullet = _bullet(paragraph, shape, None if master is None else master._element)
+            fonts = [run.find(f"{A}rPr/{A}latin") for run in paragraph.findall(A + "r") if (run.findtext(A + "t") or "").strip()]
+            if bullet is None and fonts and all(
+                    font is not None and font.get("typeface", "").lower() in CODE_FONTS for font in fonts):
+                close()
+                line = self.runs(paragraph, part, plain=True)
+                if output and output[-1].startswith("<pre>"):
+                    output[-1] = output[-1].removesuffix("</pre>") + "\n" + line + "</pre>"
+                else:
+                    output.append(f"<pre>{line}</pre>")
+                continue
+            if bullet is None:
+                close()
+                output.append(f"<p>{content}</p>")
+                continue
+            number, kind = "", "ul"
+            if bullet != "bullet":
+                kind = "ol" if bullet[1].startswith("arabic") else "ul"
+            close(level)
+            if stack and stack[-1][0] == level:
+                output.append("</li>")
+                if stack[-1][1] != kind:
+                    output.append(f"</{stack.pop()[1]}>")
+            if not stack or stack[-1][0] < level:
+                output.append(f'<ol start="{bullet[2]}">' if kind == "ol" else "<ul>")
+                stack.append((level, kind))
+                counters[level] = 0
+            if kind == "ul" and bullet != "bullet":
+                number = (_roman if bullet[1].startswith("roman") else _letters)(counters[level] + bullet[2])
+                counters[level] += 1
+                number = (number.upper() if "Uc" in bullet[1] else number) + (". " if "Period" in bullet[1] else ") ")
+            output.append(f"<li>{number}{content}")
+        close()
+        return "".join(output)
+
+    def table(self, node, part):
+        rows = []
+        for row in node.findall(A + "tr"):
+            cells = ""
+            for cell in row.findall(A + "tc"):
+                if _on(cell.get("hMerge")) or _on(cell.get("vMerge")):
+                    continue
+                spans = "".join(f' {name}="{cell.get(source)}"' for name, source in (("colspan", "gridSpan"), ("rowspan", "rowSpan"))
+                                if int(cell.get(source, "1")) > 1)
+                body = cell.find(A + "txBody")
+                paragraphs = [] if body is None else [self.runs(p, part) for p in body.findall(A + "p")]
+                cells += f"<td{spans}>" + "".join(f"<p>{text}</p>" for text in paragraphs if text.strip()) + "</td>"
+            rows.append(f"<tr>{cells}</tr>")
+        return f"<table>{''.join(rows)}</table>"
+
+    def graphic(self, shape, part):
+        element = shape._element
+        table = element.find(f".//{A}tbl")
+        if table is not None:
+            return self.table(table, part)
+        for tag, attribute in ((C + "chart", "id"), (D + "relIds", "dm")):
+            node = element.find(f".//{tag}")
+            if node is None:
+                continue
+            relation = part.rels.get(node.get(R + attribute) or "")
+            source = None if relation is None or relation.is_external else _parse(relation.target_part.blob)
+            if tag == D + "relIds":
+                items = [] if source is None else diagram_items(source)
+                if not items:
+                    self.warn("A SmartArt diagram without readable text was left out.")
+                output, depth = "", -1
+                for level, text in items:
+                    level = min(level, depth + 1)
+                    output += "</li></ul>" * max(depth - level, 0) + ("</li>" if level <= depth else "<ul>")
+                    output += "<li>" + html.escape(text, quote=False)
+                    depth = level
+                return output + "</li></ul>" * (depth + 1)
+            title, rows = ("", []) if source is None else chart_rows(source)
+            if not rows:
+                self.warn("A chart without stored values was left out.")
+            return "<h3>Chart" + (": " + html.escape(title, quote=False) if title else "") + "</h3>" + (
+                "<table>" + "".join("<tr>" + "".join(f"<td>{html.escape(value, quote=False)}</td>" for value in row) + "</tr>"
+                                    for row in rows) + "</table>" if rows else "<p>[Chart data unavailable]</p>")
+        embedded = element.find(f".//{P}oleObj")
+        if embedded is not None:
+            self.warn("Embedded objects such as Excel sheets were not converted.")
+            return f"<p>[Embedded object: {html.escape(embedded.get('progId') or embedded.get('name') or 'unknown')}]</p>"
+        self.warn("Some slide graphics have no readable text and were left out.")
+        return ""
+
+    def shape(self, shape, part):
+        tag = shape._element.tag
+        if tag == P + "grpSp":
+            return "".join(self.shape(child, part) for child in in_reading_order(shape.shapes))
+        if tag == P + "pic":
+            if shape._element.find(f".//{P}nvPr/{A}videoFile") is not None or shape._element.find(f".//{P}nvPr/{A}audioFile") is not None:
+                self.warn("Embedded audio and video were left out.")
+            return f"<p>{self.picture(shape)}</p>"
+        if tag == P + "graphicFrame":
+            return self.graphic(shape, part)
+        body = shape._element.find(P + "txBody")
+        if body is None:
+            return ""
+        kind = shape._element.ph.get("type") if getattr(shape, "is_placeholder", False) else None
+        if kind == "sldNum" and re.fullmatch(r"\W*\d*\W*", "".join(t.text or "" for t in body.iter(A + "t"))):
+            return ""  # the slide marker already carries the number
+        if kind in {"ftr", "dt", "hdr"}:
+            text = " ".join(t.text or "" for t in body.iter(A + "t")).strip()
+            self.edges += [text] if text else []
+            return ""
+        return self.text(body, shape, part)
+
+    def slide(self, slide):
+        shapes = in_reading_order(slide.shapes)
+        titles = [shape for shape in shapes if getattr(shape, "is_placeholder", False)
+                  and shape._element.ph.get("type") in {"title", "ctrTitle"} and shape.has_text_frame]
+        if slide.slide_layout._element.get("type") == "twoTxTwoObj":
+            # Comparison: read each column's heading with its content, not both headings first.
+            boxes = iter(slide.placeholders)
+            shapes = [next(boxes) if getattr(shape, "is_placeholder", False) else shape for shape in shapes]
+        output = ""
+        for title in titles:
+            heading = " ".join(self.runs(paragraph, slide.part, plain=True).replace("<br>", " ")
+                               for paragraph in title._element.iter(A + "p")).strip()
+            output += f"<h1>{heading}</h1>" if heading else ""
+        output += "".join(self.shape(shape, slide.part) for shape in shapes if shape not in titles)
+        if not slide.has_notes_slide:
+            return output
+        for shape in slide.notes_slide.placeholders:
+            if shape._element.ph.get("type") in {"hdr", "ftr", "dt"}:
+                self.shape(shape, slide.notes_slide.part)
+        notes = slide.notes_slide.notes_text_frame
+        if notes is not None and notes.text.strip():
+            output += "<h3>Notes:</h3>" + self.text(notes._txBody, slide.notes_slide.notes_placeholder, slide.notes_slide.part)
+        return output
+
+    def slide_comments(self, slide, number):
+        authors = {}
+        for relation in self.deck.part.rels.values():
+            if not relation.is_external and relation.reltype.lower().endswith(("/commentauthors", "/authors")):
+                authors = {node.get("id"): node.get("name") for node in _parse(relation.target_part.blob) if node.get("name")}
+        for relation in slide.part.rels.values():
+            if relation.is_external or not relation.reltype.lower().endswith("/comments"):
+                continue
+            for node in _parse(relation.target_part.blob).iter():
+                name = etree.QName(node).localname if isinstance(node.tag, str) else ""
+                if name not in {"cm", "reply"}:
+                    continue
+                text = " ".join(t.text or "" for child in node if etree.QName(child).localname in {"text", "txBody"}
+                                for t in child.iter() if etree.QName(t).localname in {"text", "t"})
+                author = authors.get(node.get("authorId"))
+                if text.strip():
+                    self.comments.append(f"Slide {number}" + (f" ({escape_inline(author)})" if author else "")
+                                         + ": " + escape_inline(text))
+
+
+def in_reading_order(shapes):
+    """Top to bottom, then left to right among shapes that start at about the same height."""
+    shapes = sorted(shapes, key=lambda shape: (shape.top is not None, shape.top or 0))
+    keys, row, start = {}, 0, None
+    for shape in shapes:
+        if start is None or (shape.top or 0) - start > ROW_TOLERANCE:
+            row, start = row + 1, shape.top or 0
+        keys[id(shape)] = (row, shape.left or 0)
+    return sorted(shapes, key=lambda shape: keys[id(shape)])

@@ -3,7 +3,7 @@ import re
 
 from docx import Document
 from docx.oxml import parse_xml
-from docx.oxml.ns import nsdecls
+from docx.oxml.ns import nsdecls, qn
 
 from document_converter.core.router import ConverterRouter
 
@@ -260,6 +260,286 @@ def test_simple_fields_ruby_and_skipped_parts_are_not_silent(tmp_path):
         '<w:rubyBase><w:r><w:t>東京</w:t></w:r></w:rubyBase></w:ruby></w:r>'))
     result = convert(document, tmp_path / "fields.docx")
     assert "File: report.docx" in result.markdown
-    assert "東京" in result.markdown and "とうきょう" not in result.markdown
+    assert "東京(とうきょう)" in result.markdown
     assert any("headers and footers" in warning for warning in result.warnings)
-    assert any("Ruby" in warning for warning in result.warnings)
+
+
+# --- Structure of ordinary documents ---
+
+
+def w_xml(body):
+    """Parse one WordprocessingML element with the namespaces the tests need."""
+    names = nsdecls("w", "r") + ' xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"' \
+        ' xmlns:v="urn:schemas-microsoft-com:vml" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"' \
+        ' xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"' \
+        ' xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"' \
+        ' xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"'
+    return parse_xml(re.sub(r"^<([\w:]+)", lambda match: f"<{match.group(1)} {names}", body))
+
+
+def field(paragraph, code, shown):
+    for part in ('<w:fldChar w:fldCharType="begin"/>', f'<w:instrText xml:space="preserve"> {code} </w:instrText>',
+                 '<w:fldChar w:fldCharType="separate"/>', f"<w:t>{shown}</w:t>", '<w:fldChar w:fldCharType="end"/>'):
+        paragraph._p.append(w_xml(f"<w:r>{part}</w:r>"))
+
+
+def link(document, paragraph, url, shown):
+    relation = document.part.relate_to(
+        url, "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink", is_external=True)
+    shown = shown.replace("<", "&lt;")
+    paragraph._p.append(w_xml(f'<w:hyperlink r:id="{relation}"><w:r><w:t>{shown}</w:t></w:r></w:hyperlink>'))
+
+
+def test_link_fields_drop_word_switches(tmp_path):
+    document = Document()
+    field(document.add_paragraph(), 'HYPERLINK "https://example.com/a" \\o "Tip text" \\t "_blank"', "Site")
+    field(document.add_paragraph(), 'HYPERLINK "https://example.com/b" \\l "part"', "Part")
+    field(document.add_paragraph(), 'HYPERLINK "mailto:a@example.com"', "Write to us")
+    markdown = convert(document, tmp_path / "links.docx").markdown
+    assert markdown.splitlines()[::2] == [
+        "[Site](https://example.com/a)", "[Part](https://example.com/b#part)", "[Write to us](mailto:a@example.com)"]
+
+
+def test_links_cannot_inject_html_or_unsafe_schemes(tmp_path):
+    document = Document()
+    hostile = "http://x/><script>alert(1)</script>"
+    link(document, document.add_paragraph(), hostile, hostile)
+    link(document, document.add_paragraph(), "https://example.com/plain", "https://example.com/plain")
+    table = document.add_table(rows=1, cols=2)
+    link(document, table.cell(0, 0).merge(table.cell(0, 1)).paragraphs[0], "javascript:alert(2)", "click")
+    result = convert(document, tmp_path / "unsafe.docx")
+    assert not re.search(r"(?<!\\)<script", result.markdown)
+    assert "<https://example.com/plain>" in result.markdown
+    assert "javascript:" not in result.markdown and "click" in result.markdown
+    assert "Unsupported link scheme removed." in result.warnings
+
+
+def test_emphasis_renders_next_to_letters_and_spaces(tmp_path):
+    document = Document()
+    for parts in ((("Name: ", True), ("Rina", False)), (("Name:", True), ("Rina", False)), (("bold", True), ("ly", False))):
+        paragraph = document.add_paragraph()
+        for value, bold in parts:
+            paragraph.add_run(value).bold = bold
+    script = document.add_paragraph("x")
+    script.add_run("m").bold = True
+    power = script.add_run("2")
+    power.bold = power.font.superscript = True
+    script.add_run("y")
+    markdown = convert(document, tmp_path / "bold.docx").markdown
+    assert markdown.splitlines()[::2] == [
+        "**Name:** Rina", "<strong>Name:</strong>Rina", "**bold**ly", "x<strong>m<sup>2</sup></strong>y"]
+
+
+def test_table_cells_keep_pipes_paragraphs_and_equations(tmp_path):
+    document = Document()
+    table = document.add_table(rows=2, cols=2)
+    table.cell(0, 0).text, table.cell(0, 1).text = "Head", "Value"
+    table.cell(1, 0).text = "a | b\nsecond"
+    table.cell(1, 0).add_paragraph("third")
+    add_math(table.cell(1, 1).paragraphs[0], text("|x|&lt;y"))
+    markdown = convert(document, tmp_path / "cells.docx").markdown
+    assert r"| a \| b<br>second<br>third | $\vert x\vert \lt y$ |" in markdown
+
+
+def test_merged_table_is_compact_html_and_frame_is_unwrapped(tmp_path):
+    document = Document()
+    table = document.add_table(rows=2, cols=2)
+    table.cell(0, 0).merge(table.cell(0, 1)).text = "Top"
+    table.cell(1, 0).text, table.cell(1, 1).text = "L", "R"
+    document.add_paragraph("Between")
+    frame = document.add_table(rows=1, cols=1).cell(0, 0)
+    frame.text = "Framed one"
+    frame.add_paragraph("Framed two")
+    markdown = convert(document, tmp_path / "merged.docx").markdown
+    assert '<table><tr><td colspan="2">Top</td></tr>\n<tr><td>L</td><td>R</td></tr>\n</table>' in markdown
+    assert "Framed one\n\nFramed two" in markdown
+
+
+def test_contents_list_links_to_headings_without_page_numbers(tmp_path):
+    document = Document()
+    for level, bookmark, title in ((1, "_Toc1", "Scope &amp; aims"), (2, "_Toc2", "Method")):
+        document.styles.add_style(f"toc {level}", 1)
+        entry = document.add_paragraph(style=f"toc {level}")
+        entry._p.append(w_xml(f'<w:hyperlink w:anchor="{bookmark}"><w:r><w:t>{title}</w:t></w:r>'
+                              f"<w:r><w:tab/></w:r><w:r><w:t>{level}2</w:t></w:r></w:hyperlink>"))
+    for level, bookmark, title in ((1, "_Toc1", "Scope & aims"), (2, "_Toc2", "Method")):
+        heading = document.add_heading(title, level)
+        heading.runs[0]._r.addprevious(w_xml(f'<w:bookmarkStart w:id="{level}" w:name="{bookmark}"/>'))
+        heading._p.append(w_xml(f'<w:bookmarkEnd w:id="{level}"/>'))
+    result = convert(document, tmp_path / "toc.docx")
+    assert "- [Scope & aims](#scope--aims)\n  - [Method](#method)" in result.markdown
+    assert any("Page numbers" in warning for warning in result.warnings)
+
+
+def test_code_by_style_and_font(tmp_path):
+    document = Document()
+    document.styles.add_style("Source Code", 1)
+    document.add_paragraph("a < b", style="Source Code")
+    document.add_paragraph("    c*d*", style="Source Code")
+    prose = document.add_paragraph("Run ")
+    prose.add_run("pip *x*").font.name = "Consolas"
+    document.add_paragraph().add_run("Just prose typed in Courier.").font.name = "Courier New"
+    document.add_paragraph("Between.")
+    document.add_paragraph().add_run("if (x) {").font.name = "Courier New"
+    for _ in range(4):
+        document.add_paragraph("Body.")
+    markdown = convert(document, tmp_path / "code.docx").markdown
+    assert "```\na < b\n    c*d*\n```" in markdown
+    assert "Run `pip *x*`" in markdown
+    assert "\nJust prose typed in Courier.\n" in markdown and "```\nif (x) {\n```" in markdown
+
+
+def test_quotes_and_nested_list_styles(tmp_path):
+    document = Document()
+    document.add_paragraph("Quoted.", style="Quote")
+    for value, style in (("One", "List Bullet"), ("Two", "List Bullet 2"), ("Three", "List Bullet")):
+        document.add_paragraph(value, style=style)
+    markdown = convert(document, tmp_path / "quote.docx").markdown
+    assert "> Quoted." in markdown
+    assert "- One\n  - Two\n- Three" in markdown
+
+
+def test_deleted_list_item_leaves_no_empty_bullet(tmp_path):
+    document = Document()
+    add_numbering(document, 96, [("bullet", "•", 1)], 961)
+    numbered(document, "Kept", 961)
+    gone = numbered(document, "", 961)
+    gone._p.pPr.append(w_xml('<w:rPr><w:del w:id="1" w:author="A"/></w:rPr>'))
+    gone._p.append(w_xml('<w:del w:id="2" w:author="A"><w:r><w:delText>Removed</w:delText></w:r></w:del>'))
+    numbered(document, "Next", 961)
+    numbered(document, "", 961)
+    result = convert(document, tmp_path / "deleted.docx")
+    assert result.markdown.strip() == "- Kept\n- Next"
+    assert any("Tracked deletions" in warning for warning in result.warnings)
+
+
+def test_form_values_and_special_characters(tmp_path):
+    document = Document()
+    for state, value in (("1", " Send invoice"), ("0", " Book room")):
+        task = document.add_paragraph()
+        task._p.append(w_xml(f'<w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val="{state}"/></w14:checkbox></w:sdtPr>'
+                             "<w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt>"))
+        task.add_run(value)
+    choice = document.add_paragraph("Status: ")
+    choice._p.append(w_xml('<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:ddList><w:result w:val="1"/>'
+                           '<w:listEntry w:val="Open"/><w:listEntry w:val="Closed"/></w:ddList></w:ffData></w:fldChar></w:r>'))
+    choice._p.append(w_xml("<w:r><w:instrText> FORMDROPDOWN </w:instrText></w:r>"))
+    choice._p.append(w_xml('<w:r><w:fldChar w:fldCharType="end"/></w:r>'))
+    document.add_paragraph()._p.append(w_xml("<w:r><w:t>one</w:t><w:cr/><w:t>co</w:t><w:softHyphen/><w:t>op</w:t></w:r>"))
+    markdown = convert(document, tmp_path / "form.docx").markdown
+    assert "- [x] Send invoice" in markdown and "- [ ] Book room" in markdown
+    assert "Status: Closed" in markdown
+    assert re.search(r"one *\ncoop", markdown)
+
+
+def test_text_box_is_read_once_with_or_without_fallback(tmp_path):
+    box = "<w:txbxContent><w:p><w:r><w:t>{}</w:t></w:r></w:p></w:txbxContent>"
+    modern = ('<mc:Choice Requires="wps"><w:drawing><wp:inline><a:graphic><a:graphicData><wps:wsp><wps:txbx>{}'
+              "</wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></mc:Choice>")
+    legacy = "<mc:Fallback><w:pict><v:oval><v:textbox>{}</v:textbox></v:oval></w:pict></mc:Fallback>"
+    document = Document()
+    for value, fallback in (("Both", True), ("Modern", False)):
+        content = box.format(value)
+        document.add_paragraph()._p.append(w_xml(
+            f"<w:r><mc:AlternateContent>{modern.format(content)}{legacy.format(content) if fallback else ''}</mc:AlternateContent></w:r>"))
+    markdown = convert(document, tmp_path / "box.docx").markdown
+    assert markdown.count("Both") == 1 and markdown.count("Modern") == 1
+
+
+def rewrite(path, change):
+    """Apply change(name, bytes) -> bytes to every part; extra parts come from change(None, None)."""
+    from zipfile import ZipFile
+    with ZipFile(path) as archive:
+        parts = {name: change(name, archive.read(name)) for name in archive.namelist()}
+    parts.update(change(None, None) or {})
+    with ZipFile(path, "w") as archive:
+        for name, data in parts.items():
+            archive.writestr(name, data)
+
+
+def test_word_chart_and_smartart_become_text(tmp_path):
+    document = Document()
+    document.add_paragraph("Before")
+    for tag, uri in (("c:chart r:id", "chart"), ("dgm:relIds r:dm", "diagram")):
+        document.add_paragraph()._p.append(w_xml(
+            f'<w:r><w:drawing><wp:inline><a:graphic><a:graphicData><{tag}="rId9{uri}" '
+            f'xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/{uri}" '
+            f'xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/{uri}"/>'
+            "</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"))
+    document.add_paragraph("After")
+    path = tmp_path / "graphics.docx"
+    document.save(path)
+    base = "http://schemas.openxmlformats.org/drawingml/2006/"
+
+    def change(name, data):
+        if name is None:
+            points = "".join(f'<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>' for i, v in enumerate(("Jan", "Feb")))
+            values = "".join(f'<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>' for i, v in enumerate(("1.5", "0.30000000000000004")))
+            nodes = '<dgm:pt modelId="0" type="doc"/>' + "".join(
+                f'<dgm:pt modelId="{i}"><dgm:t><a:p><a:r><a:t>{t}</a:t></a:r></a:p></dgm:t></dgm:pt>' for i, t in ((1, "Plan"), (2, "Do")))
+            return {"word/charts/c.xml": f'<c:chartSpace xmlns:c="{base}chart"><c:chart><c:plotArea><c:barChart><c:ser>'
+                                         f"<c:tx><c:v>Sales</c:v></c:tx><c:cat><c:strRef><c:strCache>{points}</c:strCache></c:strRef></c:cat>"
+                                         f"<c:val><c:numRef><c:numCache>{values}</c:numCache></c:numRef></c:val>"
+                                         "</c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>",
+                    "word/diagrams/d.xml": f'<dgm:dataModel xmlns:dgm="{base}diagram" xmlns:a="{base}main"><dgm:ptLst>{nodes}</dgm:ptLst>'
+                                           '<dgm:cxnLst><dgm:cxn srcId="0" destId="1" srcOrd="0"/><dgm:cxn srcId="1" destId="2" srcOrd="0"/>'
+                                           "</dgm:cxnLst></dgm:dataModel>"}
+        if name == "word/_rels/document.xml.rels":
+            kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+            return data.replace(b"</Relationships>", (
+                f'<Relationship Id="rId9chart" Type="{kind}chart" Target="charts/c.xml"/>'
+                f'<Relationship Id="rId9diagram" Type="{kind}diagramData" Target="diagrams/d.xml"/></Relationships>').encode())
+        return data
+
+    rewrite(path, change)
+    markdown = ConverterRouter().convert(path).markdown
+    assert "| Category | Sales |\n| --- | --- |\n| Jan | 1.5 |\n| Feb | 0.3 |" in markdown
+    assert "- Plan\n  - Do" in markdown
+    assert markdown.index("Before") < markdown.index("Sales") < markdown.index("Plan") < markdown.index("After")
+
+
+def test_incomplete_styles_and_damaged_theme_still_convert(tmp_path):
+    from zipfile import ZipFile
+    document = Document()
+    document.add_paragraph("Body text")
+    path = tmp_path / "styles.docx"
+    document.save(path)
+    rewrite(path, lambda name, data: data if name != "word/styles.xml" else data.replace(
+        b"</w:styles>", b'<w:style w:styleId="Untyped"><w:name w:val="Untyped"/></w:style><w:style w:type="paragraph"/></w:styles>'))
+    with ZipFile(path) as archive:
+        theme = archive.read("word/theme/theme1.xml")
+    package = path.read_bytes()
+    assert package.count(theme) == 1
+    path.write_bytes(package.replace(theme, theme[:-1] + b"?"))  # wrong checksum
+    assert "Body text" in ConverterRouter().convert(path).markdown
+
+
+def test_embedded_object_is_reported(tmp_path):
+    document = Document()
+    document.add_paragraph("See sheet")._p.append(w_xml('<w:r><w:object><v:shape/></w:object></w:r>'))
+    assert any("Embedded objects" in warning for warning in convert(document, tmp_path / "ole.docx").warnings)
+
+
+def test_list_items_that_look_like_markdown_stay_text(tmp_path):
+    source = tmp_path / "list.docx"
+    document = Document()
+    for text in ("[r]: javascript:alert(1)", "# 5 pieces", "> quoted"):
+        document.add_paragraph(text, style="List Bullet")
+    document.save(source)
+    markdown = ConverterRouter().convert(source).markdown
+    assert r"- \[r]: javascript" in markdown and r"- \# 5 pieces" in markdown and r"- \> quoted" in markdown
+
+
+def test_inline_code_stays_on_one_line_so_its_tags_stay_text(tmp_path):
+    source = tmp_path / "code.docx"
+    document = Document()
+    document.add_paragraph("Ordinary text of the document.")
+    paragraph = document.add_paragraph("text here ")
+    paragraph.add_run("a\n<script>alert(1)</script>").font.name = "Consolas"
+    paragraph = document.add_paragraph("text there ")
+    paragraph.add_run("b@<script>alert(2)</script>").font.name = "Consolas"
+    paragraph.runs[1]._r.find(qn("w:t")).text = "b\n<script>alert(2)</script>"  # a raw line feed
+    document.save(source)
+    markdown = ConverterRouter().convert(source).markdown
+    assert "`a <script>alert(1)</script>`" in markdown and "`b <script>alert(2)</script>`" in markdown
+    assert not re.search(r"^\s*<script", markdown, re.M)

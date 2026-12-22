@@ -1,6 +1,8 @@
 
 from pathlib import Path
 
+from .models import UnsupportedSource
+
 
 SUPPORTED_FORMATS = frozenset({
     ".txt",
@@ -13,6 +15,13 @@ SUPPORTED_FORMATS = frozenset({
     ".htm",
     ".json",
     ".xml",
+    ".docm", ".dotx", ".dotm",
+    ".xlsm", ".xltx", ".xltm",
+    ".pptm", ".ppsx", ".ppsm", ".potx", ".potm",
+    ".odt", ".ods", ".odp",
+    ".epub",
+    ".tsv",
+    ".xhtml",
 })
 
 MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024
@@ -47,7 +56,7 @@ def validate_file(
 
     if file_size > max_size_bytes:
         limit_mib = max_size_bytes / (1024 * 1024)
-        raise ValueError(
+        raise UnsupportedSource(
             f"File exceeds the {limit_mib:g} MiB size limit: {file_path}"
         )
 

@@ -108,7 +108,7 @@ def test_archive_budget_prevents_parser_invocation(tmp_path):
     source = tmp_path / "source.docx"
     with ZipFile(source, "w") as archive:
         archive.writestr("word/document.xml", "x" * 200)
-    with pytest.raises(ValueError, match="max_uncompressed_bytes"):
+    with pytest.raises(ValueError, match="more data than the app allows"):
         ConverterRouter(options=ConversionOptions(max_uncompressed_bytes=100)).convert(source)
 
 
@@ -243,7 +243,7 @@ def test_pdf_page_budget_before_text_parser(tmp_path):
     source = tmp_path / "source.pdf"
     first = Image.new("RGB", (8, 8))
     first.save(source, format="PDF", save_all=True, append_images=[Image.new("RGB", (8, 8))])
-    with pytest.raises(ValueError, match="max_pdf_pages"):
+    with pytest.raises(ValueError, match="more than 1 pages"):
         ConverterRouter(options=ConversionOptions(max_pdf_pages=1)).convert(source)
 
 

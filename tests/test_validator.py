@@ -20,10 +20,14 @@ EXPECTED_FORMATS = {
     ".htm",
     ".json",
     ".xml",
+    ".docm", ".dotx", ".dotm",
+    ".xlsm", ".xltx", ".xltm",
+    ".pptm", ".ppsx", ".ppsm", ".potx", ".potm",
+    ".odt", ".ods", ".odp", ".epub", ".tsv", ".xhtml",
 }
 
 
-def test_supported_formats_match_mvp_scope():
+def test_supported_formats_match_scope():
     assert SUPPORTED_FORMATS == EXPECTED_FORMATS
 
 

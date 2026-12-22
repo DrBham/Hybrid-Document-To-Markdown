@@ -1,5 +1,5 @@
 """PDF reading order: automatic column detection and paragraph rebuilding."""
-from document_converter.converters.layout_pdf import _heading_markdown
+from document_converter.converters.layout_pdf import _Heading, _heading_levels, _heading_markdown
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
 from tools.q5_corpus import make_pdf
@@ -77,7 +77,212 @@ def test_page_markers_stay_out_of_the_readable_heading_outline(tmp_path):
     assert "## Page 1" not in readable and "<!-- Page 1 -->" in readable
 
 
-def test_numbered_heading_depth():
-    assert _heading_markdown("2. METODE", 10, 10) == "## 2. METODE"
-    assert _heading_markdown("2.1 Alat dan bahan", 10, 10) == "### 2.1 Alat dan bahan"
-    assert _heading_markdown("Judul utama", 14, 10) == "# Judul utama"
+def test_heading_levels_follow_numbering_then_size():
+    headings = [_Heading("Judul utama", 18), _Heading("Abstract", 12), _Heading("2. METODE", 12),
+                _Heading("2.1 Alat dan bahan", 10), _Heading("Catatan", 10)]
+    levels = _heading_levels(headings, 10)
+    assert [_heading_markdown(heading, levels) for heading in headings] == [
+        "# Judul utama", "## Abstract", "## 2. METODE", "### 2.1 Alat dan bahan", "### Catatan"]
+
+
+def markdown_of(tmp_path, *pages, patches=(), **options):
+    """Convert pages given as lists of commands; ``patches`` edit the finished PDF bytes."""
+    source = tmp_path / "page.pdf"
+    make_pdf(source, ["\n".join(commands) for commands in pages])
+    for old, new in patches:
+        content = source.read_bytes()
+        assert old in content
+        source.write_bytes(content.replace(old, new))
+    return convert(source, metadata_mode="omit", **options)
+
+
+def lines(x, y, *values, size=12, step=14):
+    return [text(x, y - row * step, value, size) for row, value in enumerate(values)]
+
+
+def test_line_end_hyphens_join_words_but_keep_compounds(tmp_path):
+    markdown = markdown_of(tmp_path, lines(
+        40, 700,
+        "Every network needs a careful configuration before the site opens, and the confi-",
+        "guration must be written down. A well-known rule says that a system is only well-",
+        "known when somebody other than its author can repeat the steps from the notes.",
+    )).markdown
+    assert "and the configuration must" in markdown
+    assert "only well-known when" in markdown
+
+
+def test_raised_and_lowered_characters_become_sup_and_sub(tmp_path):
+    markdown = markdown_of(tmp_path, [
+        text(40, 700, "The mass is 10"), text(118.1, 705, "20", 7), text(130, 700, "kg and water is H"),
+        text(222.8, 698, "2", 7), text(227, 700, "O in every sample."),
+    ]).markdown
+    assert "10<sup>20</sup> kg" in markdown
+    assert "H<sub>2</sub>O" in markdown
+
+
+def test_label_lines_keep_their_line_breaks_and_prose_is_joined(tmp_path):
+    markdown = markdown_of(tmp_path, [
+        *lines(40, 740, "PT Cahaya Abadi", "Jl. Sudirman Kav. 12", "Jakarta 10220"),
+        *lines(40, 660, "This paragraph is long enough to reach the right edge of the text block and then",
+               "it goes on with [12] on the next line without any break in the sentence at all, so",
+               "[13] must not start a list here."),
+    ]).markdown
+    assert "PT Cahaya Abadi  \nJl. Sudirman Kav. 12  \nJakarta 10220" in markdown
+    assert "and then it goes on with [12] on the next line" in markdown
+    assert "at all, so [13] must not" in markdown
+
+
+def test_ragged_prose_is_joined(tmp_path):
+    markdown = markdown_of(tmp_path, lines(
+        40, 700, "This letter was typed with its own line ends, which are",
+        "ragged, but its sentences go on",
+        "over them in lower case all the way to the end of the text.")).markdown
+    assert "ends, which are ragged, but its sentences go on over them" in markdown
+
+
+def test_grid_whose_side_cuts_words_is_read_as_text(tmp_path):
+    grid = [f"100 {y} m 500 {y} l S" for y in (720, 690, 660)] + [f"{x} 660 m {x} 720 l S" for x in (100, 300, 500)]
+    result = markdown_of(tmp_path, grid + [
+        text(60, 700, "Identification"), text(320, 700, "Last name"),
+        text(60, 670, "Municipality"), text(320, 670, "State"),
+    ])
+    assert all(word in result.markdown for word in ("Identification", "Last name", "Municipality", "State"))
+    assert any("read as plain text" in warning for warning in result.warnings)
+
+
+def test_bullets_and_nested_lists(tmp_path):
+    bullet = "\\225"  # WinAnsi bullet
+    markdown = markdown_of(tmp_path, [
+        *lines(40, 740, "Steps to follow in the lab before the test starts:"),
+        *lines(40, 710, f"{bullet} Prepare the router", f"{bullet} Test the link"),
+        *lines(60, 682, f"{bullet} ping"),
+        *lines(40, 668, f"{bullet} Write the report"),
+    ], patches=[(b"/BaseFont /Helvetica", b"/BaseFont /Helvetica /Encoding /WinAnsiEncoding")]).markdown
+    assert "- Prepare the router\n- Test the link\n    - ping\n- Write the report" in markdown
+
+
+def test_large_running_text_is_not_a_heading(tmp_path):
+    body = "This line of ordinary body text fills the page so that its size is the usual one."
+    quote = ["This opening paragraph is set in larger type", "but it is still a paragraph, because it runs over",
+             "many lines and it ends with a full stop, which", "is something that a heading would never do here."]
+    markdown = markdown_of(tmp_path, [
+        text(40, 760, "Annual Report", 20), *lines(40, 720, *quote, size=15, step=18), *lines(40, 600, *[body] * 12),
+    ]).markdown
+    assert "# Annual Report" in markdown
+    assert "\nThis opening paragraph" in markdown
+
+
+def test_table_without_rules_becomes_a_markdown_table(tmp_path):
+    rows = [("Model", "Error", "Time"), ("Small", "12.4", "3.1"), ("Medium", "10.9", "4.7"), ("Large", "9.8", "9.2")]
+    commands = [text(40, 740, "The table lists the error of each model on the test set, lower is better.")]
+    for row, values in enumerate(rows):
+        commands += [text(x, 700 - 14 * row, value) for x, value in zip((60, 200, 300), values)]
+    markdown = markdown_of(tmp_path, commands).markdown
+    assert "| Model | Error | Time |\n| --- | --- | --- |\n| Small | 12.4 | 3.1 |" in markdown
+    assert "| Large | 9.8 | 9.2 |" in markdown
+
+
+def test_rows_between_horizontal_rules_form_a_table_with_wrapped_cells(tmp_path):
+    commands = [f"40 {y} m 560 {y} l S" for y in (720, 700, 664, 644)]
+    for y, values in ((706, ("Item", "Qty", "Amount")), (678, ("", "2", "6.900.000")), (650, ("Cable", "3", "3.750.000"))):
+        commands += [text(x, y, value) for x, value in zip((45, 400, 480), values) if value]
+    commands += lines(45, 686, "Network switch with 24 ports, a rack kit and", "two power supplies")
+    markdown = markdown_of(tmp_path, commands).markdown
+    assert "<tr><td>Item</td><td>Qty</td><td>Amount</td></tr>" in markdown
+    assert ("<td>Network switch with 24 ports, a rack kit and<br>two power supplies</td>"
+            "<td>2</td><td>6.900.000</td>") in markdown
+
+
+def test_box_around_text_and_white_boxes_are_not_tables(tmp_path):
+    box = "40 600 500 100 re S"
+    white = "1 1 1 rg 40 400 250 60 re f 290 400 250 60 re f 40 340 250 60 re f 290 340 250 60 re f 0 0 0 rg"
+    markdown = markdown_of(tmp_path, [
+        box, *lines(50, 660, "A boxed note is still only text.", "It is read as a paragraph."),
+        white, text(50, 430, "A sentence that runs across the hidden boxes behind this text without a stop."),
+    ]).markdown
+    assert "<table" not in markdown and "| --- |" not in markdown
+    assert "A boxed note is still only text." in markdown
+    assert "A sentence that runs across the hidden boxes behind this text without a stop." in markdown
+
+
+def test_stacked_numbers_in_a_cell_are_not_glued(tmp_path):
+    grid = [f"40 {y} m 440 {y} l S" for y in (700, 670, 640)] + [f"{x} 640 m {x} 700 l S" for x in (40, 240, 440)]
+    markdown = markdown_of(tmp_path, grid + [
+        text(50, 680, "Name"), text(250, 680, "Score"), text(50, 650, "A"), *lines(250, 659, "73.2", "76.4", step=13),
+    ]).markdown
+    assert "<td>73.2<br>76.4</td>" in markdown
+
+
+def test_repeated_headers_and_page_numbers_are_dropped_with_a_warning(tmp_path):
+    result = markdown_of(tmp_path, *[
+        [text(40, 780, "Annual Operations Report", 9), text(40, 600, f"Body text number {word} stays here."),
+         text(280, 20, f"Page {page} of 4", 9)]
+        for page, word in enumerate(("one", "two", "three", "four"), 1)
+    ])
+    assert result.markdown.count("Annual Operations Report") == 1
+    assert "of 4" not in result.markdown
+    assert all(f"number {word} stays" in result.markdown for word in ("one", "two", "three", "four"))
+    assert any("Left out 7 page number(s)" in warning for warning in result.warnings)
+
+
+def test_code_keeps_its_indentation(tmp_path):
+    markdown = markdown_of(tmp_path, [
+        *lines(40, 700, "def area\\(r\\):"), *lines(68.8, 686, "return r * r"), *lines(40, 672, "print\\(area\\(2\\)\\)"),
+    ], patches=[(b"/BaseFont /Helvetica", b"/BaseFont /Courier  ")]).markdown
+    assert "```\ndef area(r):\n    return r * r\nprint(area(2))\n```" in markdown
+
+
+def test_annotation_that_points_back_to_itself_keeps_the_layout(tmp_path):
+    annotation = (b"/Annots [<< /Type /Annot /Subtype /Link /Rect [40 690 200 710] /A << /S /URI "
+                  b"/URI (https://example.com/a) >> /Loop 3 0 R >>] /Resources")
+    source = [text(40, 740, "Report title", 20), text(40, 700, "Read the guide first.")]
+    # Tagged PDFs hold such loops in the structure tree; here object 3 refers to itself.
+    result = markdown_of(tmp_path, source, patches=[
+        (b"/Resources", annotation), (b"/BaseFont /Helvetica", b"/BaseFont /Helvetica /Loop 3 0 R")])
+    assert "# Report title" in result.markdown
+    assert "https://example.com/a" in result.markdown
+    assert not any("layout analysis failed" in warning for warning in result.warnings)
+
+
+def test_slanted_labels_stay_whole(tmp_path):
+    def slanted(x, y, value):
+        return f"BT /F1 10 Tf 0.707 0.707 -0.707 0.707 {x} {y} Tm ({value}) Tj ET"
+    markdown = markdown_of(tmp_path, [
+        *lines(40, 740, "The chart shows the downloads of each month."),
+        *[slanted(60 + 25 * n, 500, value) for n, value in enumerate(("Jan 2024", "Feb 2024", "Mar 2024"))],
+    ]).markdown
+    assert all(value in markdown for value in ("Jan 2024", "Feb 2024", "Mar 2024"))
+
+
+def test_page_that_pdfium_cannot_load_does_not_fail_the_file(tmp_path, monkeypatch):
+    import pypdfium2 as pdfium
+    load = pdfium.PdfDocument.get_page
+
+    def broken(self, index):
+        if index == 1:
+            raise pdfium.PdfiumError("Failed to load page.")
+        return load(self, index)
+
+    monkeypatch.setattr(pdfium.PdfDocument, "get_page", broken)
+    monkeypatch.setattr(pdfium.PdfDocument, "__getitem__", broken)
+    source = tmp_path / "pages.pdf"
+    make_pdf(source, [text(40, 700, "First page text."), text(40, 700, "Second page text."), text(40, 700, "Third.")])
+    for mode in ("images", "pages"):
+        result = ConverterRouter(options=ConversionOptions(pdf_mode=mode)).convert(source)
+        assert "First page text." in result.markdown and "Third." in result.markdown
+        assert any("PDF page 2 could not be loaded" in warning for warning in result.warnings)
+
+
+def test_page_text_cannot_become_a_link_or_a_hidden_definition():
+    from document_converter.converters.layout_pdf import _literal
+    assert _literal("[x](javascript:alert(1)) <b> see [3], a[i]") == r"[x\](javascript:alert(1)) \<b> see [3], a[i]"
+    assert _literal("[1]: Smith, 2019") == r"[1\]: Smith, 2019"
+
+
+def test_a_grid_of_sideways_text_is_not_a_table():
+    from types import SimpleNamespace
+    from document_converter.converters.layout_pdf import _table_keeps_text
+    chars = [dict(text="a", x0=i, x1=i + 1, top=1, bottom=2, upright=i < 4) for i in range(10)]
+    table = SimpleNamespace(bbox=(0, 0, 10, 10))
+    assert not _table_keeps_text(table, [["a" * 10]], SimpleNamespace(chars=chars))
+    assert _table_keeps_text(table, [["a" * 10]], SimpleNamespace(chars=[{**c, "upright": True} for c in chars]))

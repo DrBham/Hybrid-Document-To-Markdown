@@ -11,6 +11,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
 from PySide6.QtWidgets import QPlainTextEdit
 
+from document_converter.core.validator import SUPPORTED_FORMATS
 from document_converter.core.models import (
     BatchConversionResult,
     ConversionResult,
@@ -122,7 +123,7 @@ def test_file_type_selector_filters_added_files(window, tmp_path):
 
 @pytest.mark.parametrize(
     "extension",
-    ["txt", "docx", "pdf", "pptx", "xlsx", "csv", "html", "htm", "json", "xml"],
+    [extension.lstrip(".") for extension in sorted(SUPPORTED_FORMATS)],
 )
 def test_drop_auto_detects_every_supported_extension(window, tmp_path, extension):
     source = create_files(tmp_path, f"Laporan café 01.{extension.upper()}")[0]
@@ -133,7 +134,7 @@ def test_drop_auto_detects_every_supported_extension(window, tmp_path, extension
     assert event.isAccepted()
     assert window.file_tree.topLevelItemCount() == 1
     assert window.file_tree.topLevelItem(0).text(0) == source.name
-    assert window.drop_zone.selected_extensions() == (f".{extension}",)
+    assert f".{extension}" in window.drop_zone.selected_extensions()
 
 
 @pytest.mark.filterwarnings("ignore:Function.*QDrag.*deprecated:DeprecationWarning")

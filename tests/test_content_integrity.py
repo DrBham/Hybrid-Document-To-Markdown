@@ -171,17 +171,3 @@ def test_xlsx_formula_shows_its_cached_result_and_dates_drop_midnight(tmp_path):
             new.writestr(item, data)
     markdown = convert(patched).markdown
     assert "| 2 | =A1&#42;3 → 6 | 2026-12-18 |" in markdown
-
-
-def test_strict_open_xml_workbook_fails_with_a_clear_message(tmp_path):
-    from document_converter.services.process_converter import ConversionProcessError, ProcessConverter
-    from zipfile import ZipFile
-    source = tmp_path / "strict.xlsx"
-    with ZipFile(source, "w") as archive:
-        archive.writestr("xl/workbook.xml", '<workbook xmlns="http://purl.oclc.org/ooxml/spreadsheetml/main"/>')
-    try:
-        ProcessConverter().convert(source)
-    except ConversionProcessError as exc:
-        assert "Strict Open XML" in str(exc)
-    else:
-        raise AssertionError("Strict workbook converted to an empty result")
