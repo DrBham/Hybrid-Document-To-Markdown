@@ -5,7 +5,29 @@ import re
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
+from openpyxl.packaging.relationship import RelationshipList
+
 from ..core.serialization import fenced
+
+
+_MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+_REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+_DRAWING = "{http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing}"
+_ART = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+_CHART = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+
+
+def part_targets(archive, owner, external=False):
+    """{relationship id: part inside the package} of one part; with ``external`` the links that leave it instead."""
+    directory, name = posixpath.split(owner)
+    rel_path = posixpath.join(directory, "_rels", name + ".rels")
+    if rel_path not in archive.namelist():
+        return {}
+    entries = {entry.get("Id"): entry.get("Target", "") for entry in parse_xml(archive.read(rel_path))
+               if (entry.get("TargetMode") == "External") == external}
+    return entries if external else {
+        name: target.lstrip("/") if target.startswith("/") else posixpath.normpath(posixpath.join(directory, target))
+        for name, target in entries.items()}
 
 
 def worksheet_images(source, selected=()):
@@ -15,64 +37,72 @@ def worksheet_images(source, selected=()):
     openpyxl drops charts when it loads a workbook. Text boxes and shapes come back
     as (None, location, text, None) for the same reason.
     """
-    from openpyxl.utils import get_column_letter
-    main = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
-    rel = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
-    drawing = "{http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing}"
-    art = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
-    chart = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
     with ZipFile(source) as archive:
-        def targets(owner):
-            directory, name = posixpath.split(owner)
-            rel_path = posixpath.join(directory, "_rels", name + ".rels")
-            if rel_path not in archive.namelist():
-                return {}
-            return {entry.get("Id"): (entry.get("Target").lstrip("/") if entry.get("Target").startswith("/") else posixpath.normpath(posixpath.join(directory, entry.get("Target"))))
-                    for entry in parse_xml(archive.read(rel_path)) if entry.get("TargetMode") != "External"}
         workbook = parse_xml(archive.read("xl/workbook.xml"))
-        sheet_targets = targets("xl/workbook.xml")
+        sheet_targets = part_targets(archive, "xl/workbook.xml")
         result = {}
-        for sheet in workbook.findall(f"{main}sheets/{main}sheet"):
+        for sheet in workbook.findall(f"{_MAIN}sheets/{_MAIN}sheet"):
             title = sheet.get("name")
             if selected and title not in selected:
                 continue
             entries = result.setdefault(title, [])
-            part = sheet_targets[sheet.get(rel + "id")]
+            part = sheet_targets[sheet.get(_REL + "id")]
             sheet_xml = parse_xml(archive.read(part))
-            drawing_targets = targets(part)
-            for reference in sheet_xml.findall(main + "drawing"):
-                drawing_part = drawing_targets.get(reference.get(rel + "id"))
-                if drawing_part is None:
-                    continue
-                image_targets = targets(drawing_part)
-                for anchor in parse_xml(archive.read(drawing_part)):
-                    start = anchor.find(drawing + "from")
-                    location = "absolute drawing anchor"
-                    if start is not None:
-                        location = get_column_letter(int(start.findtext(drawing + "col")) + 1) + str(int(start.findtext(drawing + "row")) + 1)
-                    for picture in anchor.iter(drawing + "pic"):
-                        description = picture.find(".//" + drawing + "cNvPr")
-                        alt = description.get("descr") if description is not None else None
-                        for blip in picture.iter(art + "blip"):
-                            media_part = image_targets.get(blip.get(rel + "embed"))
-                            if media_part is not None:
-                                entries.append((media_part, location, alt, archive.read(media_part)))
-                    for shape in anchor.iter(drawing + "txBody"):
-                        text = "\n".join("".join(run.text or "" for run in paragraph.iter(art + "t"))
-                                         for paragraph in shape.iter(art + "p")).strip()
-                        if text:
-                            entries.append((None, location, text, None))
-                    for reference in anchor.iter(chart + "chart"):
-                        chart_part = image_targets.get(reference.get(rel + "id"))
-                        if chart_part is None or chart_part not in archive.namelist():
-                            continue
-                        chart_xml = parse_xml(archive.read(chart_part))
-                        # Chart, axis and series titles all sit in c:tx, as rich text or a cached value.
-                        names = [label.findtext(f".//{chart}v") or "".join(t.text or "" for t in label.iter(art + "t"))
-                                 for label in chart_xml.iter(chart + "tx")]
-                        entries.append((chart_part, location, "; ".join(dict.fromkeys(n for n in names if n)), None))
+            drawing_targets = part_targets(archive, part)
+            for reference in sheet_xml.findall(_MAIN + "drawing"):
+                drawing_part = drawing_targets.get(reference.get(_REL + "id"))
+                if drawing_part is not None:
+                    entries += drawing_objects(archive, drawing_part)
         return result
 
+
+def drawing_objects(archive, drawing_part):
+    """The pictures, text boxes and charts of one drawing from top to bottom, as worksheet_images returns them."""
+    from openpyxl.utils import get_column_letter
+    entries, media, image_targets = [], {}, part_targets(archive, drawing_part)
+
+    def place(anchor):
+        return [int(anchor.findtext(f"{_DRAWING}from/{_DRAWING}{part}", "0")) for part in ("row", "col")]
+
+    for anchor in sorted(parse_xml(archive.read(drawing_part)), key=place):  # the file has them in the order they overlap
+        start = anchor.find(_DRAWING + "from")
+        location = "absolute drawing anchor"
+        if start is not None:
+            location = get_column_letter(int(start.findtext(_DRAWING + "col")) + 1) + str(int(start.findtext(_DRAWING + "row")) + 1)
+        for picture in anchor.iter(_DRAWING + "pic"):
+            description = picture.find(".//" + _DRAWING + "cNvPr")
+            alt = description.get("descr") if description is not None else None
+            for blip in picture.iter(_ART + "blip"):
+                media_part = image_targets.get(blip.get(_REL + "embed"))
+                if media_part is not None:
+                    if media_part not in media:  # one picture may stand in thousands of places
+                        media[media_part] = archive.read(media_part)
+                    entries.append((media_part, location, alt, media[media_part]))
+        for shape in anchor.iter(_DRAWING + "txBody"):
+            text = "\n".join("".join(run.text or "" for run in paragraph.iter(_ART + "t"))
+                             for paragraph in shape.iter(_ART + "p")).strip()
+            if text:
+                entries.append((None, location, text, None))
+        for reference in anchor.iter(_CHART + "chart"):
+            chart_part = image_targets.get(reference.get(_REL + "id"))
+            if chart_part is None or chart_part not in archive.namelist():
+                continue
+            chart_xml = parse_xml(archive.read(chart_part))
+            # Chart, axis and series titles all sit in c:tx, as rich text or a cached value.
+            names = [label.findtext(f".//{_CHART}v") or "".join(t.text or "" for t in label.iter(_ART + "t"))
+                     for label in chart_xml.iter(_CHART + "tx")]
+            entries.append((chart_part, location, "; ".join(dict.fromkeys(n for n in names if n)), None))
+    return entries
+
+
+def _relationship(self, key):
+    """openpyxl searches all relationships again for every link: minutes for a long list of addresses."""
+    if getattr(self, "_known", None) != len(self):
+        self._known, self._by_id = len(self), {entry.Id: entry for entry in reversed(self)}
+    return self._by_id[key]
+
+
+RelationshipList.get = _relationship
 
 _FORMAT_TOKEN = re.compile(r'"([^"]*)"|\\(.)|\[\$([^\]-]*)[^\]]*\]|\[[^\]]*\]|[_*].|([$€£¥ ])|([0#?][0#?,./]*)|.')
 
@@ -97,8 +127,9 @@ def number_text(raw, number_format):
         return text
     if re.fullmatch("0+", section) and text.isdigit():
         return text.zfill(len(section))  # codes such as 00123
-    prefix, suffix, digits = "", "", ""
+    prefix, suffix, digits, percent = "", "", "", False
     for token in _FORMAT_TOKEN.finditer(section):
+        percent = percent or token[0] == "%"  # a quoted one is only text
         literal = token[1] or token[2] or token[3] or token[4] or ("%" if token[0] == "%" else "")
         if token[5]:
             digits += token[5]
@@ -108,7 +139,7 @@ def number_text(raw, number_format):
             prefix += literal
     if not digits or digits.endswith(","):  # text-only, or scaled to thousands or millions
         return text
-    if "%" in prefix + suffix:
+    if percent:
         text = format(value * 100, ".15g")
     sign, text = ("-", text[1:]) if text.startswith("-") else ("", text)
     return sign + prefix.lstrip() + text + suffix.rstrip()

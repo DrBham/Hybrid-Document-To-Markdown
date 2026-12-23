@@ -1,7 +1,7 @@
 """Tell what an Office file really holds, check it, and bring its variants to one plain package shape."""
 from pathlib import Path
 import re
-from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from ..core.models import UnsupportedSource
 
@@ -61,7 +61,7 @@ def _package_format(source):
             names = archive.namelist()
             if "mimetype" in names and archive.getinfo("mimetype").file_size < 100:
                 return _MIMETYPES.get(archive.read("mimetype").strip().removesuffix(b"-template"))
-    except (BadZipFile, NotImplementedError, RuntimeError) as exc:
+    except Exception as exc:  # zipfile and zlib fail in many ways on damaged packages
         raise UnsupportedSource(DAMAGED) from exc
     return next((kind for prefix, kind in _PARTS if any(name.startswith(prefix) for name in names)), None)
 
@@ -74,7 +74,7 @@ def _text_format(head, extension):
         return None
     else:
         text = head.removeprefix(b"\xef\xbb\xbf").decode("latin-1")
-    if "urn:schemas-microsoft-com:office:spreadsheet" in text and "<Workbook" in text:
+    if "urn:schemas-microsoft-com:office:spreadsheet" in text and re.search(r"<(?:\w+:)?Workbook\b", text):
         return ".xls"  # XML Spreadsheet 2003
     if extension == ".xml":
         return None
@@ -82,6 +82,8 @@ def _text_format(head, extension):
         return ".mht"
     if _PAGE_START.match(text):
         return ".html"
+    if extension in {".xls", ".xlt"} and re.match(r"\s*<\w", text) and re.search(r"<t(?:able|r|d)\b", text, re.I):
+        return ".html"  # an export that starts in the middle of a page
     if text.strip() and extension in {".xls", ".xlt"}:
         return ".tsv" if "\t" in text else ".csv"
     return ".txt" if text.strip() and extension in {".doc", ".dot"} else None
@@ -117,7 +119,7 @@ def check_archive(source: Path, options):
     try:
         with ZipFile(source) as archive:
             entries = archive.infolist()
-    except (BadZipFile, NotImplementedError) as exc:
+    except Exception as exc:
         raise UnsupportedSource(DAMAGED) from exc
     if len(entries) > options.max_archive_entries or sum(entry.file_size for entry in entries) > options.max_uncompressed_bytes:
         raise UnsupportedSource("This file unpacks to more data than the app allows. Split it into smaller files.")
@@ -130,7 +132,10 @@ def plain_package(source: Path, folder: Path) -> Path:
     suffix = source.suffix.lower()
     target = VARIANTS.get(suffix, suffix)
     with ZipFile(source) as archive:
-        strict = "_rels/.rels" in archive.namelist() and _STRICT.search(archive.read("_rels/.rels"))
+        try:
+            strict = "_rels/.rels" in archive.namelist() and _STRICT.search(archive.read("_rels/.rels"))
+        except Exception as exc:
+            raise UnsupportedSource(DAMAGED) from exc
         if target == suffix and not strict:
             return source
         copy = folder / ("document" + target)

@@ -172,18 +172,22 @@ class FaithfulConverter:
         cached = None
         warnings = []
         sections = []
-        count = 0
+        count = grids = 0
         try:
             cached = load_workbook(source, data_only=True, read_only=True)
             missing = set(self.options.sheets) - set(formulas.sheetnames)
             if missing:
                 raise ValueError("Requested worksheet is missing: " + ", ".join(sorted(missing)))
-            for sheet in formulas:
+            for sheet in formulas._sheets:  # shortcut: private; a lookup by name is slow with thousands of sheets
                 if self.options.sheets and sheet.title not in self.options.sheets:
                     continue
                 keep_hidden = self.options.include_hidden or sheet.title in self.options.sheets
                 if sheet.sheet_state != "visible" and not keep_hidden:
                     warnings.append(f"Hidden worksheet skipped: {sheet.title}")
+                    continue
+                if not hasattr(sheet, "iter_rows"):  # a chart on a sheet of its own
+                    names = "; ".join(alt for _, _, alt, _ in source_images.get(sheet.title, []) if alt)
+                    sections.append("## " + TAG_LIKE.sub(r"\\<", sheet.title.replace("\n", " ")) + "\n\nChart sheet" + (f": {escape_inline(names)}" if names else "") + "\n")
                     continue
                 hidden_rows = set() if self.options.include_hidden else {
                     index for index, dimension in sheet.row_dimensions.items() if dimension.hidden
@@ -200,16 +204,21 @@ class FaithfulConverter:
 
                 def display(cell, cached_value):
                     value = cell.value
-                    if (isinstance(value, datetime) and value.time() == time() and not value.tzinfo
-                            and not re.search(r"[hs]", str(cell.number_format).replace("General", ""), re.I)):
-                        value = value.date()  # a date-only cell; T00:00:00 is not in the source
+                    if cell.data_type == "f" and not isinstance(value, str):  # an array formula or data table is an object
+                        value = "{" + value.text + "}" if getattr(value, "text", None) else "{=TABLE()}"
+                    if cell.data_type == "f":
+                        value = re.sub(r"\b_xl(?:fn|ws|udf|pm)\.", "", value)  # marks functions newer than the file format; Excel hides it
+                    if not re.search(r"[hs]", str(cell.number_format).replace("General", ""), re.I):
+                        # A date-only cell; T00:00:00 is not in the source.
+                        value, cached_value = (moment.date() if isinstance(moment, datetime) and moment.time() == time() and not moment.tzinfo
+                                               else moment for moment in (value, cached_value))
                     if cell.hyperlink is not None:
                         target = cell.hyperlink.target or ""
                         label = "" if value is None else str(value)
                         links.append(f"{cell.coordinate}: " + (markdown_link(label, target) if target and markdown_link(label, target)
                                      else escape_inline(" ".join(filter(None, (label, target, cell.hyperlink.location))))))
-                    if cell.comment is not None and cell.comment.text.strip():
-                        author = f" ({escape_inline(cell.comment.author)})" if cell.comment.author else ""
+                    if cell.comment is not None and cell.comment.text.strip():  # openpyxl calls a missing author "None"
+                        author = f" ({escape_inline(cell.comment.author)})" if cell.comment.author not in {None, "", "None"} else ""
                         comments.append(f"{cell.coordinate}{author}: {escape_inline(cell.comment.text)}")
                     shown = "" if value is None else (value.isoformat() if isinstance(value, (date, datetime, time)) else str(value))
                     if value is None:
@@ -236,8 +245,12 @@ class FaithfulConverter:
                     return shown
 
                 grid = sheet.max_row * sheet.max_column
-                if count + grid <= self.options.max_cells:
-                    count += grid
+                count += len(sheet._cells)  # shortcut: private, as below
+                if count > self.options.max_cells:
+                    raise UnsupportedSource(f"This workbook has more than {self.options.max_cells:,} cells. Split it, or delete unused rows and columns.")
+                # Empty cells inside the tables cost little: they may take four times the room of the others.
+                if grid <= self.options.max_cells and grids + grid <= 4 * self.options.max_cells:
+                    grids += grid
                     # Read the cached worksheet once. Random access on a read-only
                     # sheet reparses XML for every formula and becomes quadratic.
                     cached_rows = cached[sheet.title].iter_rows(
@@ -252,14 +265,12 @@ class FaithfulConverter:
                             display(cell, cached_row[index] if index < len(cached_row) else None)
                             for index, cell in enumerate(row) if index + 1 not in hidden_columns
                         ])
+                    cached_rows.close()  # it holds the file open
                 else:
                     # A few cells far apart (e.g. A1 and XFD1048576) make an empty grid
                     # too large for a table; list the cells that hold data instead.
                     # shortcut: reads openpyxl's private _cells; switch if openpyxl drops it.
                     cells = sorted(sheet._cells.values(), key=lambda cell: (cell.row, cell.column))
-                    count += len(cells)
-                    if count > self.options.max_cells:
-                        raise UnsupportedSource(f"This workbook has more than {self.options.max_cells:,} cells. Split it, or delete unused rows and columns.")
                     rows.append(["Cell", "Value"])
                     for cell in cells:
                         if cell.value is None or cell.row in hidden_rows or cell.column in hidden_columns:
