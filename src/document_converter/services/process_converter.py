@@ -29,8 +29,10 @@ class ConversionProcessError(RuntimeError):
 class ProcessConverter:
     """Run built-in converters without allowing a hung parser to hold the GUI.
 
-    The deadline includes Python startup and imports. On Windows the worker
-    caps its own committed memory, so one hostile file cannot exhaust the machine.
+    The deadline includes Python startup and imports, and starts again whenever the
+    parser finishes another page: a long scan may take its time, a hung parser may not.
+    On Windows the worker caps its own committed memory, so one hostile file cannot
+    exhaust the machine.
     A separate process per file deliberately trades startup time for isolation.
     """
 
@@ -51,7 +53,17 @@ class ProcessConverter:
             return [sys.executable, "--conversion-worker", str(request)]
         return [sys.executable, "-m", "document_converter.services.conversion_worker", str(request)]
 
-    def convert(self, source: Path, *, cancelled: Event | None = None):
+    @staticmethod
+    def _progress(root):
+        """The worker's latest (done, total), or None before its first complete report."""
+        try:
+            done, total, end = (root / "progress.txt").read_text(encoding="ascii").split(" ")
+        except (OSError, ValueError):  # not there yet, or half written
+            return None
+        return (int(done), int(total)) if end == "." else None
+
+    def convert(self, source: Path, *, cancelled: Event | None = None, on_progress=None):
+        """Convert one file; ``on_progress(done, total)`` follows its pages, slides or sheets."""
         cancelled = cancelled if cancelled is not None else Event()
         if cancelled.is_set():
             raise ConversionCancelled("Cancelled before conversion")
@@ -66,7 +78,7 @@ class ProcessConverter:
             env["PYTHONPATH"] = source_root + os.pathsep + env.get("PYTHONPATH", "")
             # Any parser-owned temporary files remain inside the parent's cleanup scope.
             env.update(TMP=str(root), TEMP=str(root), TMPDIR=str(root))
-            start = monotonic()
+            start, progress = monotonic(), ""
             process = subprocess.Popen(
                 self._command(request), env=env, stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -76,8 +88,14 @@ class ProcessConverter:
                 while process.poll() is None:
                     if cancelled.wait(0.05):
                         raise ConversionCancelled("Cancelled during conversion")
+                    latest = self._progress(root)
+                    if latest and latest != progress:
+                        start, progress = monotonic(), latest
+                        if on_progress is not None:
+                            on_progress(*latest)
                     if monotonic() - start >= self.timeout_seconds:
-                        raise ConversionTimedOut(f"Conversion exceeded {self.timeout_seconds:g} seconds")
+                        raise ConversionTimedOut(
+                            f"Conversion made no progress for {self.timeout_seconds:g} seconds")
                 if cancelled.is_set():
                     raise ConversionCancelled("Cancelled during conversion")
                 if process.returncode != 0:

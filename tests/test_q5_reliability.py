@@ -92,6 +92,24 @@ def test_timeout_terminates_child_and_removes_partial_scratch(tmp_path, monkeypa
     assert list(scratch.iterdir()) == []
 
 
+def test_deadline_starts_again_with_every_finished_page(tmp_path, monkeypatch):
+    # Five pages of 0.8 s: longer than the 2 s deadline in total, never without news for that long.
+    script = worker_script(tmp_path, """
+import os, pathlib, sys, time
+folder = pathlib.Path(sys.argv[1]).parent
+for page in range(1, 6):
+    (folder / 'progress.txt').write_text(f'{page} 5 .')
+    time.sleep(.8)
+os._exit(9)
+""")
+    service = ProcessConverter(timeout_seconds=2)
+    monkeypatch.setattr(service, "_command", lambda request: [sys.executable, str(script), str(request)])
+    pages = []
+    with pytest.raises(ConversionProcessError):  # the worker's own exit, not ConversionTimedOut
+        service.convert(tmp_path / "scan.pdf", on_progress=lambda *page: pages.append(page))
+    assert pages == [(page, 5) for page in range(1, 6)]
+
+
 @pytest.mark.parametrize("body", ["import os; os._exit(9)", "pass"])
 def test_crash_or_missing_result_is_file_failure(tmp_path, monkeypatch, body):
     script = worker_script(tmp_path, body)

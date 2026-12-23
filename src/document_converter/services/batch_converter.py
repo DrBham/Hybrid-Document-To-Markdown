@@ -37,10 +37,12 @@ class BatchConverter:
         self,
         file_paths: Iterable[Path],
         on_outcome: Callable[[FileConversionOutcome], None] | None = None,
+        on_progress: Callable[[Path, int, int], None] | None = None,
     ) -> BatchConversionResult:
         """Convert a non-empty batch whose extensions all match.
 
-        ``on_outcome`` is called after each file so a caller can show progress.
+        ``on_outcome`` is called after each file so a caller can show progress;
+        ``on_progress(path, done, total)`` follows the pages, slides or sheets inside one.
         """
 
         paths = tuple(Path(path) for path in file_paths)
@@ -62,7 +64,7 @@ class BatchConverter:
             if self._cancelled.is_set():
                 outcome = FileConversionOutcome(source_path=path, error="Cancelled before conversion")
             else:
-                outcome = self._convert_one(path)
+                outcome = self._convert_one(path, on_progress)
             outcomes.append(outcome)
             if on_outcome is not None:
                 on_outcome(outcome)
@@ -72,9 +74,10 @@ class BatchConverter:
             outcomes=tuple(outcomes),
         )
 
-    def _convert_one(self, path: Path) -> FileConversionOutcome:
+    def _convert_one(self, path: Path, on_progress=None) -> FileConversionOutcome:
+        inside = None if on_progress is None else lambda done, total: on_progress(path, done, total)
         try:
-            result = (self._process.convert(path, cancelled=self._cancelled)
+            result = (self._process.convert(path, cancelled=self._cancelled, on_progress=inside)
                       if self._process is not None else self._router.convert(path))
         except Exception as exc:
             return FileConversionOutcome(source_path=path, error=f"{type(exc).__name__}: {exc}")

@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 
 from .offline import install_network_guard
+from ..core import progress
 from ..core.models import UnsupportedSource
 
 
@@ -52,6 +53,7 @@ def main(request_path):
     request = json.loads(request_path.read_text(encoding="utf-8"))
     if request.get("memory_limit_bytes"):
         cap_memory(request["memory_limit_bytes"])
+    progress.listen(lambda done, total: (root / "progress.txt").write_text(f"{done} {total} .", encoding="ascii"))
     try:
         from ..core.options import ConversionOptions
         from ..core.router import ConverterRouter
@@ -69,6 +71,8 @@ def main(request_path):
         else:
             message = "Conversion failed; check file integrity, encoding, and configured resource limits."
         metadata = {"error": f"{type(exc).__name__}: {message}"}
+    finally:
+        progress.listen(None)
     (root / "response.json").write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
 
 
