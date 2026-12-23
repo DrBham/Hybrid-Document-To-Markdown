@@ -67,13 +67,13 @@ def test_sheet_in_word_stands_in_its_place(tmp_path):
 
 def test_attachments_and_objects_in_cells_are_listed_at_the_end(tmp_path):
     document = Document()
-    insert(document, document.add_paragraph(), dropped(b"notes_1.txt", b"<script>x</script>"), "Package", "Icon")
+    insert(document, document.add_paragraph(), dropped(b"notes_1.txt", b"<script>x</script> ![a](file:///C:/x) [b](https://b.example)"), "Package", "Icon")
     insert(document, document.add_table(1, 2).cell(0, 1).paragraphs[0], workbook("Data"), number=2)
     insert(document, document.add_paragraph(), dropped(b"tool.exe", b"MZ"), "Package", "Icon", number=3)
     result = convert(document, tmp_path / "a.docx")
     body, files = result.markdown.split("## Embedded files")
     assert "[Embedded file: notes\\_1.txt]" in body and "[Embedded file: Excel sheet 2] |" in body and "tool.exe" in body
-    assert "### notes_1.txt" in files and "\\<script>x" in files and "### Excel sheet 2\n\n#### Data" in files
+    assert "### notes_1.txt" in files and "\\<script>x" in files and "![a]\\(file" in files and "[b](https" in files and "### Excel sheet 2\n\n#### Data" in files
     assert result.warnings[-1] == "tool.exe: files of this type are not converted."
 
 

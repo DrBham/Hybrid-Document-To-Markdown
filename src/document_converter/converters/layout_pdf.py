@@ -325,16 +325,17 @@ class LayoutPdfConverter:
         self.options = options
 
     def convert(self, source):
+        from pdfminer.psexceptions import PSException
         from pdfplumber.utils.exceptions import MalformedPDFException, PdfminerException
         try:
             return self._layout(source)
-        except (PdfminerException, MalformedPDFException, TypeError) as exc:
+        except (PdfminerException, MalformedPDFException, PSException, TypeError):
             # pdfminer rejects some files PDFium reads (missing MediaBox, Brotli, odd dicts).
             import pypdfium2 as pdfium
             try:
                 return self._plain_text(source)
             except pdfium.PdfiumError:
-                raise UnsupportedSource(DAMAGED) from exc
+                raise UnsupportedSource(DAMAGED) from None
 
     def _plain_text(self, source):
         import pypdfium2 as pdfium
@@ -561,6 +562,7 @@ class LayoutPdfConverter:
             round(size, 1) for size in sizes)
 
     def _layout(self, source):
+        from pdfminer.psexceptions import PSException
         from pdfplumber.utils.exceptions import MalformedPDFException, PdfminerException
         warnings: list[str] = []
         media_slots: list[PageMediaSlot] = []
@@ -580,7 +582,7 @@ class LayoutPdfConverter:
                 try:
                     record, page_sizes = self._read_page(page, number, pdfium_document, counts, media_slots)
                     sizes.update(page_sizes)
-                except (PdfminerException, MalformedPDFException, TypeError):
+                except (PdfminerException, MalformedPDFException, PSException, TypeError):
                     text = _pdfium_page_text(pdfium_document, number - 1) if pdfium_document is not None else None
                     if text is None or len(document.pages) == 1:
                         raise

@@ -291,6 +291,7 @@ class _OpenBook(Book):
             except Unreadable:
                 self.unread = True
         if value not in (None, "") or formula:
+            count = max(1, min(count, MAX_COLUMNS + 1 - column))  # one cell outside is enough to call the sheet damaged
             if repeat * count > self.options.max_cells:
                 repeat = max(1, min(repeat, self.options.max_cells // count + 1))  # add() refuses the workbook soon enough
             for row in range(first, first + repeat):

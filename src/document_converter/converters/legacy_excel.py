@@ -165,6 +165,7 @@ def _write(book, path):
 
 def _write_sheet(page, sheet, style, chart, book):
     """Fill one worksheet; returns how many pictures could not be written."""
+    from PIL import Image
     from xlsxwriter.url import Url, UrlTypes
     page.xls_strmax = 1 << 31  # XML spreadsheets may hold longer texts than Excel
     page._prepare_formula = lambda formula, *_: formula.removeprefix("=")  # it is ready; XlsxWriter would look for new functions, slowly
@@ -231,6 +232,7 @@ def _write_sheet(page, sheet, style, chart, book):
             try:
                 if not content or book.pictures_size > book.options.max_uncompressed_bytes:  # one picture can stand in thousands of cells
                     raise ValueError
+                Image.open(BytesIO(content)).close()  # a reader of the workbook refuses all of it for one picture that is too large
                 page.insert_image(row, column, "picture", {"image_data": BytesIO(content), "description": alt})
             except Exception:  # XlsxWriter reads the size and fails in many ways on damaged pictures
                 skipped += 1

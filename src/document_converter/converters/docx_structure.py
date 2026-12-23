@@ -359,7 +359,7 @@ class DocxStructure:
             return "• " if kind == "bullet" else ""
         # No Markdown block, link, code or HTML from a label.
         label = re.sub(r"^(?=[#>*+]|-.)", r"\\", escape_text(label, after))
-        return label + ("" if not after or tight and re.match(r"[.,:;)\]\u2013\u2014\u3000-\u9fff]", after) else " ")
+        return label + ("" if not after.strip() or tight and re.match(r"[.,:;)\]\u2013\u2014\u3000-\u9fff]", after) else " ")
 
 
 class _Styles:
@@ -406,6 +406,10 @@ class _Styles:
             if node is not None:
                 return _int(_val(node), 9)
         return None
+
+    def centered(self, style_id):
+        nodes = (style.find(f"{w('pPr')}/{w('jc')}") for style in self.chain("paragraph", style_id))
+        return next((_val(node) == "center" for node in nodes if node is not None), False)
 
     def flag(self, kind, style_id, tag):
         """Whether a style switches bold, hidden... on or off, or None."""
@@ -504,6 +508,12 @@ def _heading_level(paragraph, label, styles):
     if re.fullmatch(r"heading [1-6]", name):
         return None  # Mammoth already maps built-in headings.
     text = _paragraph_text(paragraph)
+    if SECTION_NAME.fullmatch(f"{label} {text}".strip()):  # "Pasal 1" alone on its line, typed or numbered
+        align = None if properties is None else properties.find(w("jc"))
+        mark = None if properties is None else properties.find(f"{w('rPr')}/{w('b')}")
+        if _val(align) == "center" or styles.centered(style) and align is None or \
+                not text and (styles.flag("paragraph", style, "b") if mark is None else _on(mark)):
+            return 2
     if not text:
         return None
     outline = None if properties is None else properties.find(w("outlineLvl"))
@@ -1585,8 +1595,8 @@ def restore_structure(markdown, structure):
                 break
             block = [match.group(2).lstrip()]
             index += 1
-            while index < len(lines) and lines[index].strip() and not start.match(lines[index]):
-                block.append(lines[index])
+            while index < len(lines) and lines[index] and not start.match(lines[index]):
+                block.append(lines[index] if lines[index].strip() else "")  # spaces alone are two line breaks in a row
                 index += 1
             group.append((match.group(1), block))
             lookahead = index
@@ -1617,9 +1627,9 @@ def restore_structure(markdown, structure):
                     # Another kind of marker, or a number out of turn, starts a separate Markdown list.
                     apart = apart or marker != expected
                     expected = f"{int(label[:-1]) + 1}{label[-1]}" if native else "-"
-            body = [body.rstrip()] + [" " * width + line.lstrip() for line in block[1:]]
+            body = [body.rstrip() + "  " * (len(block) > 1 and body.endswith("  "))] + [" " * width + line.lstrip() for line in block[1:]]
             rendered.append(("" if not rendered else "\n\n" if plain or apart else "\n")
-                            + "\n".join(" " * column + line for line in body))
+                            + "\n".join(" " * column + line if line.strip() else "" for line in body).rstrip())
             apart = plain
             if kind != "inside":
                 stack.append((depth, column + width))

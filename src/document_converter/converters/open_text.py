@@ -364,6 +364,7 @@ class OpenText(_Document):
         self.styles = Styles(common, group(content, "office:automatic-styles"))
         self.page_styles = Styles(common, group(page, "office:automatic-styles"))
         self.position = self.depth = self.sequence = 0
+        self.times = 1  # how often the cell that is read stands in the document, by its own repetition and those around it
         self.names, self.saved, self.equations, self.masters = [], {}, {}, {}
         self.states, self.outline, self.index_styles, self.spaced = {}, _Count("outline"), None, True
         self.note_texts, self.note_counts, self.remarks, self.ranges, self.quotes = {}, Counter(), [], set(), {}
@@ -812,21 +813,25 @@ class OpenText(_Document):
 
     def table(self, node):
         table, spans = _Table(), {}  # spans: {column: [rows left, columns]} of the cells that reach into the next rows
+        outer = self.times
         for row, header in self.rows(node):
             if row.get(q("table:visibility"), "visible") != "visible" and not self.options.include_hidden:
                 self.warn("Hidden table rows were skipped.")
                 continue
             cells, edges, column, reach = [], [], 0, 0
+            lines = min(whole(row, "table:number-rows-repeated"), MAX_REPEAT)
             for cell in row:
                 name = kind(cell)
                 if name not in {"table:table-cell", "table:covered-table-cell"}:
                     continue
                 covered, repeat = name == "table:covered-table-cell", min(whole(cell, "table:number-columns-repeated"), MAX_REPEAT)
+                self.count(repeat * lines * outer)
+                self.times = outer * max(1, repeat * lines)
                 blocks = [] if covered else self.apart(cell, "cell")
+                self.times = outer
                 stored = cell.get(q("office:value")) or cell.get(q("office:string-value"))
                 if stored and not len(cell):  # some programs give the value alone
                     blocks = [_Paragraph(place="cell", spans=[_PLAIN._replace(text=stored, html=escape(stored, quote=False))])]
-                self.count(repeat)
                 for _ in range(repeat):
                     if covered:
                         if column in spans:
@@ -843,9 +848,7 @@ class OpenText(_Document):
                     edges.append((column, reach, 3 if down > 1 else 0))
                     column += 1
             spans = {key: [left - 1, across] for key, (left, across) in spans.items() if left > 1}
-            repeat = min(whole(row, "table:number-rows-repeated"), MAX_REPEAT)
-            self.count(len(cells) * (repeat - 1))
-            table.rows += [({"header": header, "edges": edges}, cells)] * repeat
+            table.rows += [({"header": header, "edges": edges}, cells)] * lines
         return table
 
     def row_cells(self, props, cells):

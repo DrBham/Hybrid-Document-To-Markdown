@@ -2,6 +2,7 @@
 import re
 from io import BytesIO
 from zipfile import ZIP_DEFLATED, ZipFile
+from zlib import crc32
 
 import pytest
 from PIL import Image
@@ -122,11 +123,26 @@ def test_repeated_rows_and_cells_do_not_explode(tmp_path):
     rows = f'<table:table-row table:number-rows-repeated="{HUGE}">{empty}</table:table-row>'
     markdown = convert(tmp_path / "x.ods", sheet(cell("Only") + empty).replace("</table:table>", rows + "</table:table>")).markdown
     assert "Only" in markdown and len(markdown) < 200
-    filled = f'<table:table><table:table-row table:number-rows-repeated="{HUGE}">{cell("x", table_number_columns_repeated=HUGE)}</table:table-row></table:table>'
-    try:
-        assert len(convert(tmp_path / "x.odt", filled).markdown) < 10_000_000
-    except UnsupportedSource as error:
-        assert str(error)
+
+
+def test_filled_repetition_is_refused_and_not_unrolled(tmp_path):
+    wide = f'<table:table-row table:number-rows-repeated="{HUGE}">{cell("1", "float", office_value="1", table_number_columns_repeated=HUGE)}</table:table-row>'
+    nested = ('<table:table><table:table-row table:number-rows-repeated="100"><table:table-cell table:number-columns-repeated="100">' * 5
+              + "<text:p>x</text:p>" + "</table:table-cell></table:table-row></table:table>" * 5)
+    for path, body in ((tmp_path / "x.ods", f'<table:table table:name="A">{wide}</table:table>'), (tmp_path / "x.odt", nested)):
+        with pytest.raises(UnsupportedSource, match="more than"):
+            convert(path, body)
+
+
+def test_a_picture_too_large_to_open_costs_only_itself(tmp_path):
+    picture = BytesIO()
+    Image.new("1", (8, 8)).save(picture, "PNG")
+    data = bytearray(picture.getvalue())
+    data[16:24] = (60000).to_bytes(4, "big") * 2
+    data[29:33] = crc32(data[12:29]).to_bytes(4, "big")
+    frame = '<table:table-cell><draw:frame><draw:image xlink:href="Pictures/a.png"/></draw:frame></table:table-cell>'
+    result = convert(tmp_path / "x.ods", sheet(cell("Kept") + frame), parts={"Pictures/a.png": bytes(data)})
+    assert "Kept" in result.markdown and any("picture" in warning for warning in result.warnings)
 
 
 @pytest.mark.parametrize("suffix", [".odt", ".ods", ".odp"])

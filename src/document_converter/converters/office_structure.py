@@ -74,10 +74,12 @@ def worksheet_objects(source, selected=()):
 
         for sheet in parse_xml(archive.read("xl/workbook.xml")).findall(f"{_MAIN}sheets/{_MAIN}sheet"):
             title, part = sheet.get("name"), sheet_targets.get(sheet.get(_REL + "id"))
-            targets = part_targets(archive, part) if part and (not selected or title in selected) else {}
-            links = part_targets(archive, part, external=True) if part else {}
-            if (selected and title not in selected) or not links and not any("/embeddings/" in target for target in targets.values()):
+            if part not in names or selected and title not in selected:
+                continue
+            directory, name = posixpath.split(part)
+            if not re.search(rb"/(?:oleObject|package)[\"']", read(f"{directory}/_rels/{name}.rels")):
                 continue  # reading a large sheet again takes seconds
+            targets, links = part_targets(archive, part), part_targets(archive, part, external=True)
             outlines = {}
             for drawing in targets.values():
                 if drawing.endswith(".vml") and drawing in names:

@@ -223,6 +223,13 @@ class MarkdownWriter(OfficeWriter):
         self.options["autolinks"] = url_scheme(el.get("href", "")) != ""
         return super().convert_a(el, text, parent_tags)
 
+    def convert_li(self, el, text, parent_tags):
+        """Number the items while they come; markdownify counts all items before each one again."""
+        counted = el.parent.__dict__
+        place = counted["items"] = counted.get("items", -1) + 1
+        el.find_previous_siblings = lambda *_: range(place)
+        return super().convert_li(el, text, parent_tags)
+
     def convert_br(self, el, text, parent_tags):
         return "<br>" if parent_tags & {"td", "th"} else super().convert_br(el, text, parent_tags)
 

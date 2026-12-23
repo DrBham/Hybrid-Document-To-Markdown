@@ -3,6 +3,7 @@ import re
 
 import pytest
 from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import parse_xml
 from docx.oxml.ns import nsdecls, qn
 
@@ -679,3 +680,23 @@ def test_very_deep_tables_keep_their_text(tmp_path):
     document.element.body.insert(0, w_xml("<w:tbl><w:tr><w:tc>" * 60 + "<w:p><w:r><w:t>Deep</w:t></w:r></w:p>"
                                           + "</w:tc></w:tr></w:tbl><w:p/>" * 59 + "</w:tc></w:tr></w:tbl>"))
     assert "Deep" in convert(document, tmp_path / "deep.docx").markdown
+
+
+def test_section_name_alone_on_its_line_is_a_heading(tmp_path):
+    document = Document()
+    add_numbering(document, 90, [("decimal", "Pasal %1", 1)], 901)
+    for value, num_id in (("", 901), ("BAB II", None), ("Pasal 5 ayat 1", None)):
+        paragraph = numbered(document, value, num_id) if num_id else document.add_paragraph(value)
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    document.add_paragraph("Pasal 7")
+    markdown = convert(document, tmp_path / "sections.docx").markdown
+    assert markdown.strip() == "## Pasal 1\n\n## BAB II\n\nPasal 5 ayat 1\n\nPasal 7"
+
+
+def test_line_breaks_stay_inside_a_list_item(tmp_path):
+    document = Document()
+    add_numbering(document, 90, [("decimal", "%1.", 1)], 901)
+    numbered(document, "Send to:\nJalan Mawar 5\n\nJakarta", 901)
+    numbered(document, "Pay", 901)
+    markdown = convert(document, tmp_path / "breaks.docx").markdown
+    assert re.sub(" +$", "~", markdown.strip(), flags=re.M) == "1. Send to:~\n   Jalan Mawar 5~\n\n   Jakarta\n2. Pay"
