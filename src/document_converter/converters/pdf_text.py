@@ -1,0 +1,230 @@
+"""PDF characters and text: baselines, scripts, private marks, annotations, PDFium's own text."""
+import re
+import statistics
+import unicodedata
+
+from ..core.serialization import TAG_LIKE, escape_inline, markdown_link, note_lists
+
+# Word gap relative to font size; pdfplumber's fixed 3 pt glues LaTeX words together.
+WORD_GAP = {"x_tolerance_ratio": 0.15}
+# Private marks carried through text extraction and resolved in _finish(). Unicode
+# noncharacters: a document has no legitimate use for them.
+_HYPHEN, _SUP, _SUP_END, _SUB, _SUB_END = "\ufdd0", "\ufdd1", "\ufdd2", "\ufdd3", "\ufdd4"
+_MARKS = re.compile("[\ufdd0-\ufdd4]")
+_BULLETS = "•∙▪◦●○■□‣⁃➢➤►✓✔\uf0b7\uf0a7\uf0d8\uf0fc\uf076\uf0a8"
+# [n], (1) / 1. / 1) and a. / a); not initials ("A.") or abbreviations ("no.", "vol.").
+_LIST_MARKER = re.compile(r"^(?:\[\d+\]|[·\-–*]|\(?\d{1,2}[.)]|\(?[a-z][.)])\s")
+_CJK = re.compile("[\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef]")
+_BOLD = re.compile(r"bold|black|heavy|demi|medi(?!um)|cmbx|sfbx|cmssbx", re.I)
+# Old TeX text fonts name no Unicode for their ligatures; the slots are the same in all of them.
+_TEX_TEXT = re.compile(r"(?:^|\+)cm(?:r|bx|ti|sl|ss)[a-z]*\d", re.I)
+_TEX_LIGATURES = {"(cid:11)": "ff", "(cid:12)": "fi", "(cid:13)": "fl", "(cid:14)": "ffi", "(cid:15)": "ffl"}
+_MONO = re.compile(r"courier|mono(?!type)|consol|cmtt|menlo|typewriter", re.I)
+
+
+def _settle_baselines(chars):
+    """Give every upright character the same box around its baseline.
+
+    A font's declared descent can be wildly off (TeX symbol fonts: a full line), which
+    puts "∈" or "{" on the neighbouring line. The text matrix holds the true baseline;
+    the per-font median keeps text rise, which the matrix leaves out.
+    """
+    fonts: dict[str, list] = {}
+    for c in chars:
+        if c.get("upright", True) and c["matrix"][3] > 0 and c["size"] > 0:
+            fonts.setdefault(c["fontname"], []).append(c)
+    for members in fonts.values():
+        descent = statistics.median((c["y0"] - c["matrix"][5]) / c["size"] for c in members)
+        if abs(descent + 0.2) < 0.03 or abs(descent) > 2:
+            continue
+        for c in members:
+            shift = (descent + 0.2) * c["size"]
+            for key in ("top", "bottom", "doctop"):
+                c[key] += shift
+
+
+def _mark_scripts(chars):
+    """Mark raised and lowered small characters and put them on their base line.
+
+    Without this "10²⁰" reads as 1020, and a subscript becomes a line of its own.
+    """
+    base_of: dict[int, dict] = {}
+    index = 0
+    while index < len(chars):
+        c = chars[index]
+        start, index = index, index + 1
+        if not c["text"].strip() or not c.get("upright", True):
+            continue
+        previous = chars[start - 1] if start else None
+        base = base_of.get(start - 1, previous)
+        if not (base is not None and base["text"].strip() and c["size"] < 0.8 * base["size"]
+                and -0.3 * base["size"] < c["x0"] - previous["x1"] < 0.3 * base["size"]
+                and c["top"] < base["bottom"] and c["bottom"] > base["top"]):
+            base = None
+        end = start
+        while (index < len(chars) and abs(chars[index]["size"] - c["size"]) < 0.1 * c["size"]
+               and abs(chars[index]["bottom"] - c["bottom"]) < 0.2 * c["size"]
+               and -c["size"] < chars[index]["x0"] - chars[index - 1]["x1"] < 0.5 * c["size"]):
+            if chars[index]["text"].strip():
+                end = index
+            index += 1
+        if base is None and index < len(chars):  # a note mark in front of its text
+            following = chars[index]
+            if (c["size"] < 0.8 * following["size"] and following["text"].strip()
+                    and -0.1 * c["size"] < following["x0"] - chars[end]["x1"] < 0.3 * following["size"]
+                    and c["bottom"] < following["bottom"] - 0.2 * following["size"]
+                    and c["bottom"] > following["top"]):
+                base = following
+        if base is None or end - start > 15:
+            continue
+        if c["bottom"] < base["bottom"] - 0.2 * base["size"]:
+            marks = _SUP, _SUP_END
+        elif c["bottom"] > base["bottom"] - 0.03 * base["size"] and c["top"] > base["top"] + 0.25 * base["size"]:
+            marks = _SUB, _SUB_END
+        else:  # small capitals on the same baseline
+            marks = "", ""
+        for position in range(start, end + 1):
+            base_of[position] = base
+            for key in ("top", "bottom", "doctop"):
+                chars[position][key] = base[key]
+        chars[start]["text"] = marks[0] + chars[start]["text"]
+        chars[end]["text"] += marks[1]
+
+
+def _literal(text):
+    """Page text that must not turn into tags, links or (invisible) link definitions."""
+    return re.sub(r"\](?=[(:])", r"\\]", TAG_LIKE.sub(r"\\<", text))
+
+
+def _finish(markdown):
+    """Resolve the private marks now that the whole document's vocabulary is known."""
+    broken = re.compile(rf"([^\W\d_]*)-{_HYPHEN}([^\W\d_]*)")
+    rest = re.sub(r"HYBRIDPAGE\w+", "", broken.sub(" ", markdown)).lower()  # random hexadecimal holds words such as "deed"
+    words = set(re.findall(r"[^\W\d_]+", rest))
+    compounds = set(re.findall(r"[^\W\d_]+-[^\W\d_]+", rest))
+
+    def join(match):
+        left, right = match.groups()
+        low = left.lower(), right.lower()
+        # Keep the hyphen of a compound; drop the one a line break put inside a word.
+        if not left or not right or "".join(low) not in words and (
+            right[0].isupper() or "-".join(low) in compounds or (low[0] in words and low[1] in words)
+        ):
+            return left + "-" + right
+        return left + right
+
+    markdown = broken.sub(join, markdown)
+    markdown = markdown.replace(_SUP_END + _SUP, "").replace(_SUB_END + _SUB, "")
+    for mark, tag in ((_SUP, "<sup>"), (_SUP_END, "</sup>"), (_SUB, "<sub>"), (_SUB_END, "</sub>")):
+        markdown = markdown.replace(mark, tag)
+    return _MARKS.sub("", markdown)
+
+
+def _join_lines(left, right):
+    """Join two lines of one paragraph; a line-end hyphen is judged later in _finish()."""
+    if re.search(r"\w-$", left) and right[:1].isalnum():
+        return left + _HYPHEN + right
+    if left and right and _CJK.match(left[-1]) and _CJK.match(right[0]):
+        return left + right
+    return left + " " + right
+
+
+def _light_annotations(page):
+    """Keep only the annotation keys this converter reads.
+
+    pdfplumber resolves annotations recursively and fails the whole page on tagged
+    PDFs whose annotations point back into the structure tree.
+    """
+    from pdfminer.pdftypes import resolve1
+    from pdfminer.psparser import LIT
+
+    light = []
+    for annot in resolve1(page.page_obj.annots) or []:
+        annot = resolve1(annot)
+        if not isinstance(annot, dict):
+            continue
+        kept = {key: annot[key] for key in ("Rect", "Subtype", "T", "TU", "V", "Contents", "Parent") if key in annot}
+        action = resolve1(annot.get("A"))
+        if isinstance(action, dict) and "URI" in action:
+            kept["A"] = {"URI": action["URI"]}
+        light.append({**kept, "Type": LIT("Annot")})  # pdfplumber leaves /Parent of an Annot alone
+    page.page_obj.annots = light
+    return page.annots
+
+
+def _annotation_markdown(annots, page):
+    """List links, filled form fields and comments; they live outside the page text."""
+    from pdfminer.pdftypes import resolve1
+    from pdfminer.psparser import PSLiteral
+    from pdfminer.utils import decode_text
+
+    def text(value):
+        value = resolve1(value)
+        if isinstance(value, PSLiteral):
+            value = value.name
+        elif isinstance(value, bytes):
+            value = decode_text(value)
+        elif not isinstance(value, (str, int, float)):
+            value = ""
+        return " ".join(str(value).split())
+
+    escape = escape_inline
+    words = None
+    links, fields, notes = [], [], []
+    for annot in annots:
+        data = resolve1(annot.get("data")) or {}
+        if not isinstance(data, dict):
+            continue
+        kind = text(data.get("Subtype"))
+        uri = annot.get("uri")
+        if kind == "Link" and uri and markdown_link("", str(uri)):
+            if words is None:
+                words = page.extract_words(**WORD_GAP)
+            anchor = " ".join(w["text"] for w in words
+                              if annot["x0"] <= (w["x0"] + w["x1"]) / 2 <= annot["x1"]
+                              and annot["top"] <= (w["top"] + w["bottom"]) / 2 <= annot["bottom"])
+            links.append(markdown_link(anchor, str(uri)))
+        elif kind == "Widget":
+            parent = resolve1(data.get("Parent")) or {}
+            parent = parent if isinstance(parent, dict) else {}
+            value = text(data.get("V", parent.get("V")))
+            name = text(data.get("TU") or parent.get("TU") or data.get("T") or parent.get("T")) or "Field"
+            if value and value != "Off":
+                fields.append(f"{escape(name)}: {escape(value)}")
+        elif kind not in {"Popup", "Link"} and text(data.get("Contents")):
+            author = text(data.get("T"))
+            notes.append((escape(author) + ": " if author else "") + escape(text(data.get("Contents"))))
+    return note_lists((("Links", links), ("Form fields", fields), ("Comments", notes)))
+
+
+_WORD = re.compile(r"[^\W_]{3,}")
+_RTL = re.compile("[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]")
+_PRESENTATION = re.compile("[\ufb00-\ufdff\ufe70-\ufefe]+")
+_LTR_RUN = re.compile(r"[0-9A-Za-z](?:[0-9A-Za-z.,:%/-]*[0-9A-Za-z])?")
+
+
+def _logical_text(text):
+    """pdfminer returns right-to-left lines in visual order, often as presentation forms."""
+    letters = [c for c in text if c.isalpha()]
+    if letters and 2 * sum(1 for c in letters if _RTL.match(c)) >= len(letters):
+        # Reverse into reading order, then turn Latin and digit runs back around.
+        text = _LTR_RUN.sub(lambda match: match.group()[::-1], text[::-1])
+    # After reversing: a lam-alef ligature expands to two letters already in order.
+    return _PRESENTATION.sub(lambda match: unicodedata.normalize("NFKC", match.group()), text)
+
+
+def _pdfium_page_text(document, index):
+    """PDFium's own text for one page; None when PDFium cannot load it."""
+    import pypdfium2 as pdfium
+    try:
+        page = document[index]
+        try:
+            text_page = page.get_textpage()
+            text = text_page.get_text_range().replace("\r\n", "\n").replace("\r", "\n")
+            text_page.close()
+        finally:
+            page.close()
+    except pdfium.PdfiumError:
+        return None
+    # PDFium writes U+FFFE for a line-end hyphen and swallows the line break.
+    return re.sub("\ufffe\n?", "-" + _HYPHEN, text)

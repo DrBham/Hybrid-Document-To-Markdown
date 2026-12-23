@@ -274,15 +274,21 @@ def test_page_that_pdfium_cannot_load_does_not_fail_the_file(tmp_path, monkeypat
 
 
 def test_page_text_cannot_become_a_link_or_a_hidden_definition():
-    from document_converter.converters.layout_pdf import _literal
+    from document_converter.converters.pdf_text import _literal
     assert _literal("[x](javascript:alert(1)) <b> see [3], a[i]") == r"[x\](javascript:alert(1)) \<b> see [3], a[i]"
     assert _literal("[1]: Smith, 2019") == r"[1\]: Smith, 2019"
 
 
 def test_a_grid_of_sideways_text_is_not_a_table():
     from types import SimpleNamespace
-    from document_converter.converters.layout_pdf import _table_keeps_text
+    from document_converter.converters.pdf_tables import _table_keeps_text
     chars = [dict(text="a", x0=i, x1=i + 1, top=1, bottom=2, upright=i < 4) for i in range(10)]
     table = SimpleNamespace(bbox=(0, 0, 10, 10))
     assert not _table_keeps_text(table, [["a" * 10]], SimpleNamespace(chars=chars))
     assert _table_keeps_text(table, [["a" * 10]], SimpleNamespace(chars=[{**c, "upright": True} for c in chars]))
+
+
+def test_hyphen_vocabulary_ignores_random_page_tokens():
+    from document_converter.converters.pdf_text import _HYPHEN, _finish
+    # The hexadecimal token holds the word "deed", which would make "in-deed" look like a compound.
+    assert _finish(f"in-{_HYPHEN}deed, in time\n\nHYBRIDPAGE00DEED00") == "indeed, in time\n\nHYBRIDPAGE00DEED00"

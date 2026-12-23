@@ -8,7 +8,7 @@ from openpyxl import Workbook
 from openpyxl.chart import BarChart, Reference
 from openpyxl.comments import Comment
 
-from document_converter.converters.layout_pdf import _logical_text
+from document_converter.converters.pdf_text import _logical_text
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
 from tools.q5_corpus import make_pdf
