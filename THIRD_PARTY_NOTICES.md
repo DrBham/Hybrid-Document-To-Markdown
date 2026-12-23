@@ -5,7 +5,7 @@ This file records important third-party software used or planned by **Hybrid Doc
 ## License boundaries
 
 - The repository [MIT License](LICENSE) applies only to original project code and documentation that the project contributors are authorized to license.
-- Microsoft MarkItDown and every other dependency retain their own copyright and license terms.
+- Code adapted from Microsoft MarkItDown and dwml, and every dependency, retain their own copyright and license terms.
 - Declaring a package in `requirements.in` or `requirements.txt` does not relicense that package under this project's MIT License.
 - A future Windows executable may bundle Python packages and native libraries. The final distribution must include every notice and license required by the components actually shipped.
 
@@ -13,7 +13,8 @@ This file records important third-party software used or planned by **Hybrid Doc
 
 | Component | Version | Role | Upstream license | Current status |
 |---|---:|---|---|---|
-| [Microsoft MarkItDown](https://github.com/microsoft/markitdown) | 0.1.9 | Primary document conversion engine | MIT | Installed and integrated |
+| [Microsoft MarkItDown](https://github.com/microsoft/markitdown) | parts of 0.1.9 | Word equations to LaTeX (`converters/omml.py`, which MarkItDown adapted from dwml); link, picture and checkbox rules of the Markdown writer (`converters/local_html_converter.py`) | MIT | Adapted source code, no package dependency |
+| [dwml](https://github.com/xiilei/dwml) | through MarkItDown | Word equations to LaTeX (`converters/omml.py`) | Apache-2.0 | Adapted source code |
 | [PySide6 / Qt for Python](https://doc.qt.io/qtforpython-6/) | 6.12.0 | Windows desktop framework | LGPL-3.0 / GPL-3.0 / commercial options | Installed and integrated |
 | [Press Start 2P](https://github.com/google/fonts/tree/main/ofl/pressstart2p) | 3.000 | Pixel heading font | SIL Open Font License 1.1 | Bundled with OFL and FONTLOG |
 | [VT323](https://github.com/google/fonts/tree/main/ofl/vt323) | google/fonts main (2011 release) | Pixel body, list, and preview font | SIL Open Font License 1.1 | Bundled with OFL |
@@ -21,7 +22,7 @@ This file records important third-party software used or planned by **Hybrid Doc
 
 ## Format-specific runtime dependencies
 
-These packages are installed through the selected MarkItDown extras. Versions reflect the current development lock file.
+These packages are direct dependencies listed in `requirements.in`. Versions reflect the current lock file.
 
 | Component | Version | Used for | License | Notice requirement |
 |---|---:|---|---|---|
@@ -29,15 +30,18 @@ These packages are installed through the selected MarkItDown extras. Versions re
 | [pdfplumber](https://github.com/jsvine/pdfplumber) | 0.11.10 | PDF extraction | MIT | Retain copyright and license notice |
 | [python-pptx](https://github.com/scanny/python-pptx) | 1.0.2 | PPTX conversion | MIT | Retain copyright and license notice |
 | [openpyxl](https://openpyxl.readthedocs.io/) | 3.1.5 | XLSX processing | MIT | Retain copyright and license notice |
-| [pandas](https://pandas.pydata.org/) | 3.1.1 | XLSX/tabular processing | BSD-3-Clause | Retain copyright, conditions, and disclaimer |
+| [markdownify](https://github.com/matthewwithanm/python-markdownify) | 1.2.3 | HTML to Markdown | MIT | Retain copyright and license notice |
+| [Beautiful Soup](https://www.crummy.com/software/BeautifulSoup/) | 4.15.0 | HTML parsing | MIT | Retain copyright and license notice |
+| [lxml](https://lxml.de/) | 6.1.3 | XML parsing | BSD-3-Clause | Retain copyright, conditions, and disclaimer |
+| [pypdfium2](https://github.com/pypdfium2-team/pypdfium2) | 5.14.0 | PDF rendering and text (PDFium) | BSD-3-Clause / Apache-2.0 | Retain notices, including PDFium's |
 | [XlsxWriter](https://github.com/jmcnamara/XlsxWriter) | 3.3.1 | Workbook support installed through `python-pptx` | BSD-2-Clause | Retain copyright, conditions, and disclaimer |
 
 > [!NOTE]
-> This table highlights the primary and format-specific packages. MarkItDown, PySide6, and those packages have additional transitive dependencies. A complete machine-generated dependency and license inventory must be produced from the final release environment during Phase F.
+> This table highlights the primary and format-specific packages. PySide6 and those packages have additional transitive dependencies. A complete machine-generated dependency and license inventory must be produced from the final release environment during Phase F.
 
 ## Microsoft MarkItDown attribution
 
-MarkItDown is licensed separately from this project under the MIT License. Its upstream license identifies Microsoft Corporation as the copyright holder.
+The adapted MarkItDown code is licensed separately from this project under the MIT License. Its upstream license identifies Microsoft Corporation as the copyright holder.
 
 <details>
 <summary>Microsoft MarkItDown MIT License</summary>

@@ -1,13 +1,13 @@
 """Semantic HTML conversion with local assets and untouched pre blocks."""
 import html
 from pathlib import Path
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import quote, unquote, urlparse, urlsplit
 import re
 from uuid import uuid4
 
 from bs4 import BeautifulSoup, NavigableString
 from bs4.element import CData, PreformattedString, RubyParenthesisString, RubyTextString
-from markitdown.converters._markdownify import _CustomMarkdownify
+from markdownify import MarkdownConverter, chomp
 
 from ..core.encoding import declared_encoding, decode_text
 from ..core.models import ConversionResult
@@ -53,7 +53,53 @@ def url_scheme(address):
         return "invalid"  # e.g. "http://[x"
 
 
-class MarkdownWriter(_CustomMarkdownify):
+class OfficeWriter(MarkdownConverter):
+    """Link, picture and checkbox rules adapted from Microsoft MarkItDown 0.1.9 (MIT, (c) Microsoft Corporation)."""
+
+    class Options:
+        heading_style = "atx"
+        keep_data_uris = False
+
+    def convert_a(self, el, text, parent_tags):
+        prefix, suffix, text = chomp(text)
+        if not text or el.find_parent("pre") is not None:
+            return text
+        href, title = el.get("href"), el.get("title")
+        if href:
+            scheme = url_scheme(href)
+            if scheme and scheme not in {"http", "https", "file"}:
+                return f"{prefix}{text}{suffix}"
+            address = urlparse(href)
+            # Escape what Markdown would trip over; existing %HH stays as it is.
+            parts = re.split(r"(%[0-9A-Fa-f]{2})", address.path)
+            href = address._replace(path="".join(
+                part if index % 2 else quote(part) for index, part in enumerate(parts))).geturl()
+        if self.options["autolinks"] and text.replace(r"\_", "_") == href and not title:
+            return f"<{href}>"
+        title = ' "%s"' % title.replace('"', r"\"") if title else ""
+        return f"{prefix}[{text}]({href}{title}){suffix}" if href else text
+
+    def convert_img(self, el, text, parent_tags):
+        source, title = el.get("src") or "", el.get("title")
+        if source[:5].lower() == "data:" and not self.options["keep_data_uris"]:
+            source = source.split(",")[0] + "..."
+        title = ' "%s"' % title.replace('"', r"\"") if title else ""
+        return "![%s](%s%s)" % ((el.get("alt") or "").replace("\n", " "), source, title)
+
+    def convert_input(self, el, text, parent_tags):
+        if el.get("type") != "checkbox":
+            return ""
+        return "[x] " if el.has_attr("checked") else "[ ] "
+
+    def convert_u(self, el, text, parent_tags):
+        prefix, suffix, inner = chomp(text)
+        return f"{prefix}<u>{inner}</u>{suffix}" if inner else text if not text.strip() else ""
+
+    def convert_strike(self, el, text, parent_tags):
+        return self.convert_s(el, text, parent_tags)
+
+
+class MarkdownWriter(OfficeWriter):
     def convert_a(self, el, text, parent_tags):
         # <a href="script">script</a> must not become the autolink "<script>".
         self.options["autolinks"] = url_scheme(el.get("href", "")) != ""

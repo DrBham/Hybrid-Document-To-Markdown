@@ -62,11 +62,11 @@ def build() -> Path:
         "--distpath", str(DIST), "--workpath", str(BUILD / "pyinstaller"), "--specpath", str(BUILD),
         "--paths", str(ROOT / "src"), "--icon", str(icon()), "--version-file", str(version_file()),
         "--add-data", f"{ROOT / 'assets'};assets",
-        # Data files loaded at runtime by parsers (models, CMaps, templates).
-        "--collect-data", "magika", "--collect-data", "pdfminer",
-        "--collect-data", "docx", "--collect-data", "pptx",
+        # Data files loaded at runtime by parsers (CMaps, templates).
+        "--collect-data", "pdfminer", "--collect-data", "pptx",
         "--collect-binaries", "pypdfium2_raw", "--collect-data", "pypdfium2_raw",
-        "--exclude-module", "tkinter", "--exclude-module", "pytest",
+        # openpyxl and Pillow import numpy only when it happens to be installed.
+        "--exclude-module", "tkinter", "--exclude-module", "pytest", "--exclude-module", "numpy",
     ]
     subprocess.run(command, check=True, cwd=ROOT)
     folder = DIST / NAME

@@ -3,9 +3,23 @@
 
 # Qt Core/Gui/Widgets only; the full PySide6 bundle adds ~600 MB of unused modules.
 PySide6-Essentials
-# Excel is read through openpyxl directly, so the pandas-based [xlsx] extra is not needed.
-markitdown[docx,pdf,pptx]==0.1.9
+
+# Word, PowerPoint, Excel
+mammoth
+python-pptx
 openpyxl
+lxml
+
+# PDF and pictures
+pdfplumber
+pypdfium2
+pillow
+
+# Web pages and plain text
+beautifulsoup4
+markdownify
 charset-normalizer
+
+# Tests only
 pytest
 python-docx

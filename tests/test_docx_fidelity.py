@@ -300,6 +300,16 @@ def test_link_fields_drop_word_switches(tmp_path):
         "[Site](https://example.com/a)", "[Part](https://example.com/b#part)", "[Write to us](mailto:a@example.com)"]
 
 
+def test_link_field_in_superscript_keeps_its_address(tmp_path):
+    document = Document()
+    paragraph = document.add_paragraph("Found in 2008")
+    field(paragraph, 'HYPERLINK "https://example.org/a"', "note 1")
+    for run in paragraph.runs[1:]:
+        run.font.superscript = True
+    markdown = convert(document, tmp_path / "super.docx").markdown
+    assert markdown.strip() == "Found in 2008<sup>[note 1](https://example.org/a)</sup>"
+
+
 def test_links_cannot_inject_html_or_unsafe_schemes(tmp_path):
     document = Document()
     hostile = "http://x/><script>alert(1)</script>"

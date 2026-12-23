@@ -262,13 +262,13 @@ def test_missing_office_dependency_does_not_disable_text(tmp_path):
     script = worker_script(tmp_path, '''import importlib.abc, sys
 class Block(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        if fullname.split('.')[0] in {'markitdown', 'pypdfium2', 'openpyxl', 'mammoth'}:
+        if fullname.split('.')[0] in {'pypdfium2', 'openpyxl', 'mammoth'}:
             raise ModuleNotFoundError('dependency deliberately unavailable')
 sys.meta_path.insert(0, Block())
 from pathlib import Path
 from document_converter.core.router import ConverterRouter
 assert ConverterRouter().convert(Path(sys.argv[1])).markdown == 'exact'
-assert 'markitdown' not in sys.modules
+assert 'mammoth' not in sys.modules
 ''')
     source = tmp_path / "source.txt"
     source.write_text("exact")

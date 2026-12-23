@@ -392,7 +392,7 @@ def _equation_text(node):
 
 
 def _latex(node):
-    from markitdown.converter_utils.docx.math.omml import oMath2Latex
+    from .omml import oMath2Latex
     # The bundled converter expects stdlib ElementTree nodes.
     element = ET.fromstring(etree.tostring(node))
     # OMML may omit property elements that carry only defaults; the converter

@@ -10,15 +10,14 @@ from dataclasses import replace
 
 import mammoth
 from bs4 import BeautifulSoup, NavigableString, Tag
-from markitdown.converters._html_converter import HtmlConverter
 
 from ..core.models import ConversionResult
 from ..core.options import ConversionOptions
 from ..core.serialization import escape_inline, fenced, metadata_section
 from ..embedded_media.placement import ImageCollector
 from .docx_structure import STYLE_MAP, TOKEN, analyze_docx, equation_markdown, restore_structure
-from .local_html_converter import escape_tag_text, protect_scripts
-from .pptx_source import SlideWriter, prepare_pptx
+from .local_html_converter import OfficeWriter, escape_tag_text, protect_scripts
+from .pptx_source import SlideWriter, picture_data, prepare_pptx
 from .office_structure import presentation_structure
 
 SEMANTIC_NOTICE = "Complex tables/notes use semantic HTML to retain merged cells and reference anchors."
@@ -269,11 +268,21 @@ def _to_markdown(soup, held, brackets=False):
         _keep_cell_lines(table, line_break)
     protect_scripts(soup, held)
     escape_tag_text(soup)
-    markdown = HtmlConverter().convert_string(str(soup), bullets="-").markdown
+    page = BeautifulSoup(str(soup), "html.parser")
+    try:
+        markdown = OfficeWriter(bullets="-").convert_soup(page).strip()
+    except RecursionError:
+        markdown = page.get_text("\n", strip=True)
     markdown = re.sub(rf"(?: *{line_break})+ *\|", " |", markdown)  # empty lines at the end of a cell
     markdown = re.sub(f" *{line_break} *", "<br>", markdown)
     markdown = re.sub(r"\n*(OFFICEBLOCK[0-9A-F]{32})\n*", lambda match: "\n\n" + blocks[match.group(1)] + "\n\n", markdown)
-    return INLINE.sub(lambda match: held.get(match.group(), match.group()), markdown).strip("\n"), warnings
+
+    def shown(match):
+        # A link inside superscript is one held piece inside another.
+        value = held.get(match.group())
+        return match.group() if value is None else INLINE.sub(shown, value)
+
+    return INLINE.sub(shown, markdown).strip("\n"), warnings
 
 
 def _link_headings(soup, structure, held):
@@ -314,11 +323,10 @@ class SemanticOfficeConverter:
         return self._convert_pptx(source) if source.suffix.lower() == ".pptx" else self._convert_docx(source)
 
     def _convert_pptx(self, source):
-        from markitdown.converters._pptx_converter import PptxConverter
         images, held = ImageCollector(), {}
 
         def picture(shape):
-            data, mime, _ = PptxConverter()._get_image_info(shape)
+            data, mime = picture_data(shape)
             if data is None:
                 return "[Image unavailable in source]"
             return images.add(data, mime or "image/png", shape._element._nvXxPr.cNvPr.get("descr") or shape.name)

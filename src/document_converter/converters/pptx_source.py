@@ -18,6 +18,7 @@ R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
 SHAPES = {P + "sp", P + "pic", P + "grpSp", P + "cxnSp"}
+SVG = "{http://schemas.microsoft.com/office/drawing/2016/SVG/main}"
 ROW_TOLERANCE = 100_000  # EMU, about 3 mm: shapes meant to sit side by side
 
 
@@ -56,6 +57,20 @@ def prepare_pptx(data: bytes, include_hidden: bool):
     if hidden_shapes:
         warnings += ("Hidden slide objects were skipped.",)
     return deck, warnings
+
+
+def picture_data(shape):
+    """(bytes, MIME type) of a picture, or (None, None). An SVG may come without a raster copy."""
+    try:
+        return shape.image.blob, shape.image.content_type
+    except Exception:  # python-pptx: no r:embed, a missing part, an image type it does not know
+        pass
+    for picture in shape._element.iter(SVG + "svgBlip"):
+        try:
+            return shape.part.related_part(picture.get(R + "embed")).blob, "image/svg+xml"
+        except (KeyError, AttributeError):
+            continue
+    return None, None
 
 
 def _bullet(paragraph, shape, master):
