@@ -1,9 +1,11 @@
 """Private child entry point; no GUI imports, networking, or final export writes."""
+import gc
 from itertools import count
 import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 
 from .offline import install_network_guard
 from ..core import progress
@@ -47,13 +49,57 @@ def cap_memory(limit_bytes):
         raise ctypes.WinError(ctypes.get_last_error())
 
 
-def main(request_path):
+def _committed_memory():
+    """Memory this process holds, in bytes."""
+    if os.name != "nt":
+        return 0
+    import ctypes
+    from ctypes import wintypes
+
+    class Counters(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("faults", wintypes.DWORD),
+                    *((name, ctypes.c_size_t) for name in ("peak_set", "set", "peak_paged", "paged", "peak_nonpaged",
+                                                           "nonpaged", "committed", "peak_committed"))]
+
+    counters = Counters(size=ctypes.sizeof(Counters))
+    read = ctypes.WinDLL("psapi").GetProcessMemoryInfo
+    read.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+    read(wintypes.HANDLE(-1), ctypes.byref(counters), counters.size)
+    return counters.committed
+
+
+def main(first):
+    """Convert the request file ``first``, then every further one named on the standard input.
+
+    "-" stands for a first request that is still to come; {"load": ".pdf"} prepares for it.
+    """
     install_network_guard()
-    request_path = Path(request_path)
+    if first != "-" and not convert(Path(first)):
+        return
+    with open(0, "rb", closefd=False) as requests:
+        for line in requests:
+            message = json.loads(line)
+            if "load" in message:
+                from ..core.router import load
+                load(message["load"])
+            elif not convert(Path(message["request"])):
+                return
+
+
+_capped = False
+
+
+def convert(request_path):
+    """Convert one file into the folder of its request; True when this process can take another one."""
+    global _capped
     root = request_path.parent
     request = json.loads(request_path.read_text(encoding="utf-8"))
-    if request.get("memory_limit_bytes"):
+    if request.get("memory_limit_bytes") and not _capped:
         cap_memory(request["memory_limit_bytes"])
+        _capped = True
+    # Temporary files of the parsers stay inside the folder that the parent removes.
+    tempfile.tempdir = str(root)
+    os.environ.update(TMP=str(root), TEMP=str(root), TMPDIR=str(root))
     steps = count(1)
     progress.listen(lambda done, total: (root / "progress.txt").write_text(f"{done} {total} {next(steps)} .", encoding="ascii"))
     try:
@@ -75,7 +121,14 @@ def main(request_path):
         metadata = {"error": f"{type(exc).__name__}: {message}"}
     finally:
         progress.listen(None)
-    (root / "response.json").write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
+    result = None
+    gc.collect()  # closes what a parser left open, or the parent could not remove the folder
+    # A process that failed or grew large makes room for a fresh one.
+    metadata["stays"] = bool(request.get("stay")) and "error" not in metadata and _committed_memory() < 300 * 1024 ** 2
+    unfinished = root / "response.part"
+    unfinished.write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
+    unfinished.replace(root / "response.json")
+    return metadata["stays"]
 
 
 if __name__ == "__main__":

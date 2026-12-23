@@ -314,6 +314,7 @@ class ConversionWorker(QObject):
 
     finished = Signal(object)
     failed = Signal(str)
+    file_started = Signal(object)
     file_done = Signal(object)
     file_progress = Signal(object, int, int)
 
@@ -326,7 +327,8 @@ class ConversionWorker(QObject):
     def run(self) -> None:
         try:
             result = self._service.convert(
-                self._paths, on_outcome=self.file_done.emit, on_progress=self.file_progress.emit)
+                self._paths, on_outcome=self.file_done.emit, on_progress=self.file_progress.emit,
+                on_start=self.file_started.emit)
         except Exception as exc:
             self.failed.emit(f"{type(exc).__name__}: {exc}")
         else:
@@ -862,6 +864,7 @@ class MainWindow(QMainWindow):
 
         if added:
             self.drop_zone.select_extension(self._files[0].suffix)
+            self._batch_converter.prepare(self._files[0].suffix)
             self._hide_error()
             message = f"Added {added} file(s)"
             if skipped:
@@ -923,8 +926,6 @@ class MainWindow(QMainWindow):
             set_status(item, "Pending")
             item.setToolTip(3, "")
             item.setData(4, Qt.ItemDataRole.UserRole, None)
-        set_status(self._items[self._path_key(self._files[0])], "Converting")
-
         self._set_busy(True)
         self.statusBar().showMessage(
             "Converting files and embedding document images locally…"
@@ -940,6 +941,7 @@ class MainWindow(QMainWindow):
         self._thread.started.connect(self._worker.run)
         self._worker.finished.connect(self._conversion_finished)
         self._worker.failed.connect(self._conversion_failed)
+        self._worker.file_started.connect(self._file_started)
         self._worker.file_done.connect(self._file_converted)
         self._worker.file_progress.connect(self._show_progress)
         self._worker.finished.connect(self._thread.quit)
@@ -1011,10 +1013,13 @@ class MainWindow(QMainWindow):
             return
         self._outcomes[key] = outcome
         self._show_outcome_status(outcome)
-        waiting = next((item for item in self._items.values() if item.text(3) == "Pending"), None)
-        if waiting is not None:
-            set_status(waiting, "Converting")
         self._update_actions()
+
+    @Slot(object)
+    def _file_started(self, path: Path) -> None:
+        item = self._items.get(self._path_key(path))
+        if item is not None:
+            set_status(item, "Converting")
 
     @Slot(object, int, int)
     def _show_progress(self, path: Path, done: int, total: int) -> None:
@@ -1067,17 +1072,23 @@ class MainWindow(QMainWindow):
             self.preview.clear()
             self.preview_summary.setText("Not converted yet")
             self._set_preview_warnings(())
-            self._set_preview_details(path, None)
+            self._set_preview_details(path)
         self.copy_button.setEnabled(bool(self.preview.toPlainText()))
 
     def _display_outcome(self, outcome: FileConversionOutcome) -> None:
         self._set_preview_filename(outcome.source_path)
         if outcome.succeeded and outcome.result is not None:
             preview_limit = 200_000
-            shown = compact_embedded_media(outcome.result.markdown)
+            markdown = outcome.result.markdown  # read once: a large result comes from the disk
+            shown = compact_embedded_media(markdown)
             self.preview.setPlainText(shown[:preview_limit])
-            lines = outcome.result.markdown.count("\n") + 1
-            characters = len(outcome.result.markdown)
+            lines, characters = markdown.count("\n") + 1, len(markdown)
+            facts = [
+                ("Lines", f"{lines:,}"),
+                ("Characters", f"{characters:,}"),
+                ("Images", f"{len(_DATA_URI.findall(markdown))} embedded as Base64"),
+                ("Warnings", str(len(outcome.result.warnings))),
+            ]
             self.preview_summary.setText(
                 f"{lines} lines · {characters:,} characters"
                 + (" · Preview shortened; Copy and Save retain full content" if len(shown) > preview_limit else "")
@@ -1087,9 +1098,10 @@ class MainWindow(QMainWindow):
             self.preview.setPlainText(outcome.error or "Conversion failed")
             self.preview_summary.setText("Conversion failed — review the message")
             self._set_preview_warnings(())
-        self._set_preview_details(outcome.source_path, outcome)
+            facts = [("Error", outcome.error or "Conversion failed")]
+        self._set_preview_details(outcome.source_path, facts)
 
-    def _set_preview_details(self, path: Path, outcome: FileConversionOutcome | None) -> None:
+    def _set_preview_details(self, path: Path, facts=()) -> None:
         item = self._items.get(self._path_key(path))
         rows = [
             ("Source", str(path)),
@@ -1097,16 +1109,7 @@ class MainWindow(QMainWindow):
             ("Status", item.text(3) if item else ""),
             ("Output", f"{path.stem}.md"),
         ]
-        if outcome is not None and outcome.result is not None:
-            markdown = outcome.result.markdown
-            rows += [
-                ("Lines", f"{markdown.count(chr(10)) + 1:,}"),
-                ("Characters", f"{len(markdown):,}"),
-                ("Images", f"{len(_DATA_URI.findall(markdown))} embedded as Base64"),
-                ("Warnings", str(len(outcome.result.warnings))),
-            ]
-        elif outcome is not None:
-            rows.append(("Error", outcome.error or "Conversion failed"))
+        rows += facts
         self.details_view.setPlainText("\n".join(f"{name:<11} {value}" for name, value in rows))
 
     def _set_preview_warnings(self, warnings: tuple[str, ...]) -> None:
@@ -1366,4 +1369,5 @@ class MainWindow(QMainWindow):
             )
             event.ignore()
             return
+        self._batch_converter.close()
         event.accept()

@@ -1,6 +1,8 @@
 
 from dataclasses import dataclass
 from pathlib import Path
+from shutil import rmtree
+from weakref import finalize
 
 
 @dataclass(frozen=True)
@@ -32,12 +34,27 @@ class ConversionResult:
     page_media_slots: tuple[PageMediaSlot, ...] = ()
 
 
+class StoredResult:
+    """A conversion whose Markdown stays on disk, so that a long batch does not fill the memory."""
+
+    inline_images = page_media_slots = ()
+
+    def __init__(self, source_path: Path, source_format: str, stored: Path, warnings: tuple[str, ...]):
+        self.source_path, self.source_format, self.warnings = source_path, source_format, warnings
+        self._stored = stored
+        finalize(self, rmtree, stored.parent, ignore_errors=True)  # with the result, or when the app ends
+
+    @property
+    def markdown(self) -> str:
+        return self._stored.read_bytes().decode("utf-8")
+
+
 @dataclass(frozen=True)
 class FileConversionOutcome:
     """Represent either a successful conversion or a per-file failure."""
 
     source_path: Path
-    result: ConversionResult | None = None
+    result: ConversionResult | StoredResult | None = None
     error: str | None = None
 
     def __post_init__(self) -> None:

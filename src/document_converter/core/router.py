@@ -61,6 +61,28 @@ def _check_pdf(source, options):
         document.close()
 
 
+def _parser(kind):
+    """The class that parses this format."""
+    if kind in {".txt", ".csv", ".tsv", ".json", ".xml", ".xlsx"}:
+        from ..converters.faithful_converter import FaithfulConverter as parser
+    elif kind in {".html", ".htm", ".xhtml"}:
+        from ..converters.local_html_converter import LocalHtmlConverter as parser
+    elif kind == ".pdf":
+        from ..converters.layout_pdf import LayoutPdfConverter as parser
+    else:
+        from ..converters.semantic_office import SemanticOfficeConverter as parser
+    return parser
+
+
+def load(kind):
+    """Import the parser of this format before the first file comes."""
+    try:
+        if _reader(kind) is None:
+            _parser(kind)
+    except ImportError:
+        pass  # the conversion itself reports it
+
+
 class _LazyConverter:
     """Import only the parser needed by this file, especially in short-lived workers."""
 
@@ -98,23 +120,11 @@ class _LazyConverter:
 
     @staticmethod
     def _parse(path, extension, options):
-        if extension in {".txt", ".csv", ".tsv", ".json", ".xml"}:
-            from ..converters.faithful_converter import FaithfulConverter
-            return FaithfulConverter(options).convert(path)
-        if extension in {".html", ".htm", ".xhtml"}:
-            from ..converters.local_html_converter import LocalHtmlConverter
-            return LocalHtmlConverter(options).convert(path)
+        parser = _parser(extension)(options)
+        if extension in PLAIN or extension == ".xml":
+            return parser.convert(path)
         from ..embedded_media.converter import EmbeddedMediaDocumentConverter
-        if extension == ".xlsx":
-            from ..converters.faithful_converter import FaithfulConverter
-            base = FaithfulConverter(options)
-        elif extension == ".pdf":
-            from ..converters.layout_pdf import LayoutPdfConverter
-            base = LayoutPdfConverter(options)
-        else:
-            from ..converters.semantic_office import SemanticOfficeConverter
-            base = SemanticOfficeConverter(options)
-        return EmbeddedMediaDocumentConverter(base, options=options).convert(path)
+        return EmbeddedMediaDocumentConverter(parser, options=options).convert(path)
 
 
 class ConverterRouter:

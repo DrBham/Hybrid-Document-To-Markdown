@@ -150,6 +150,66 @@ def test_worker_enforces_output_budget(tmp_path):
     assert source.read_text() == "0123456789"
 
 
+def test_worker_stays_for_the_next_file_and_is_replaced_after_a_failure(tmp_path):
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    service = ProcessConverter(scratch_root=scratch)
+    for name, content in (("one.txt", b"one"), ("two.txt", b"two"), ("broken.txt", b"\xff"), ("three.txt", b"three")):
+        (tmp_path / name).write_bytes(content)
+    service.prepare(".txt")
+    ready = service._idle[0]
+    assert service.convert(tmp_path / "one.txt").markdown == "one"
+    assert service.convert(tmp_path / "two.txt").markdown == "two"
+    assert service._idle == [ready]
+    with pytest.raises(ConversionProcessError):
+        service.convert(tmp_path / "broken.txt")
+    assert service._idle == [] and ready.poll() is not None
+    assert service.convert(tmp_path / "three.txt").markdown == "three"
+    last = service._idle[0]
+    last.terminate()  # an idle worker that died is noticed and replaced
+    last.wait()
+    assert service.convert(tmp_path / "one.txt").markdown == "one"
+    replacement = service._idle[0]
+    service.close()
+    assert replacement.poll() is not None and list(scratch.iterdir()) == []
+
+
+def test_large_result_stays_on_disk_until_it_is_dropped(tmp_path):
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    source = tmp_path / "large.txt"
+    source.write_bytes(b"0123456789abcdef" * 300_000)
+    service = ProcessConverter(scratch_root=scratch)
+    result = service.convert(source)
+    assert list(scratch.rglob("document.md")) and result.markdown == source.read_text()
+    del result
+    assert list(scratch.iterdir()) == []
+    service.close()
+
+
+def test_batch_side_by_side_keeps_order_and_reports_from_the_calling_thread(tmp_path):
+    paths = [tmp_path / f"{number}.txt" for number in range(6)]
+    for path in paths:
+        path.write_text(path.stem)
+    started, finished, threads = [], [], set()
+    batch = BatchConverter(workers=3)
+    result = batch.convert(paths, on_start=lambda path: (started.append(path), threads.add(threading.get_ident())),
+                           on_outcome=lambda outcome: finished.append(outcome.source_path))
+    assert [outcome.result.markdown for outcome in result.outcomes] == [path.stem for path in paths]
+    assert sorted(started) == sorted(finished) == paths and threads == {threading.get_ident()}
+    assert batch._process._idle == []
+
+
+def test_old_computer_gets_one_worker_a_small_limit_and_more_time(monkeypatch):
+    from document_converter.services import machine
+    monkeypatch.setattr(machine, "memory", lambda: (2048 * machine.MIB, 600 * machine.MIB))
+    assert machine.workers() == 1 and machine.worker_memory_limit() == 1024 * machine.MIB
+    monkeypatch.setattr(machine, "memory", lambda: (16384 * machine.MIB, 9000 * machine.MIB))
+    monkeypatch.setattr(machine.os, "cpu_count", lambda: 12)
+    assert machine.workers() == 4 and machine.worker_memory_limit() == 2048 * machine.MIB
+    assert 1 <= machine.slowness() <= 10
+
+
 def test_timeout_keeps_batch_running_for_next_file(tmp_path, monkeypatch):
     script = worker_script(tmp_path, "import time\ntime.sleep(60)\n")
     first, second = tmp_path / "slow.txt", tmp_path / "next.txt"
@@ -172,12 +232,13 @@ def test_cancel_batch_keeps_completed_results_and_skips_remaining(tmp_path, monk
     paths = [tmp_path / name for name in ("first.txt", "slow.txt", "remaining.txt")]
     for path in paths:
         path.write_text(path.stem)
-    batch, results = BatchConverter(), []
+    batch, results = BatchConverter(workers=1), []
     original = batch._process._command
     def command(request):
         source = json.loads(request.read_text())["source"]
         return [sys.executable, str(script), str(ready)] if source.endswith("slow.txt") else original(request)
     monkeypatch.setattr(batch._process, "_command", command)
+    monkeypatch.setattr(batch._process, "_worker_for", lambda request, _fresh: (batch._process._start(request), True))
     thread = threading.Thread(target=lambda: results.append(batch.convert(paths)))
     thread.start()
     try:

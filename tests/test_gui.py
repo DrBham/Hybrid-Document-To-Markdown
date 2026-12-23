@@ -18,11 +18,20 @@ from document_converter.core.models import (
     FileConversionOutcome,
 )
 from document_converter.gui.main_window import MainWindow
+from document_converter.services.batch_converter import BatchConverter
 
 
 @pytest.fixture(scope="module")
 def app():
     return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(autouse=True)
+def prepared(monkeypatch):
+    """The formats a window prepared for; no test needs a parser process for that."""
+    extensions = []
+    monkeypatch.setattr(BatchConverter, "prepare", lambda _self, extension: extensions.append(extension))
+    return extensions
 
 
 @pytest.fixture
@@ -313,6 +322,12 @@ def test_clear_resets_files_results_and_preview(window, tmp_path):
     )
 
 
+def test_adding_files_prepares_their_parser_once_per_drop(window, tmp_path, prepared):
+    window.add_files(create_files(tmp_path, "one.txt", "two.txt"))
+    window.add_files(create_files(tmp_path, "one.txt"))  # already in the list
+    assert prepared == [".txt"]
+
+
 def test_conversion_worker_and_export_complete_real_txt_workflow(
     window,
     app,
@@ -465,9 +480,11 @@ def test_format_sidebar_drives_the_browse_filter(window):
 def test_each_finished_file_updates_its_row_before_the_batch_ends(window, tmp_path):
     first, second = create_files(tmp_path, "one.txt", "two.txt")
     window.add_files([first, second])
-    window.file_tree.topLevelItem(0).setText(3, "Converting")
+    window._file_started(first)
+    assert window.file_tree.topLevelItem(0).text(3) == "Converting"
 
     window._file_converted(_converted_batch(first).outcomes[0])
+    window._file_started(second)
 
     assert window.file_tree.topLevelItem(0).text(3) == "Converted"
     assert window.file_tree.topLevelItem(1).text(3) == "Converting"
@@ -609,14 +626,16 @@ def test_format_list_fits_the_smallest_window(window):
 
 def test_the_row_follows_the_pages_of_a_long_file(app, tmp_path):
     class Paged:
-        def convert(self, paths, on_outcome=None, on_progress=None):
+        def convert(self, paths, on_outcome=None, on_progress=None, on_start=None):
             on_progress(paths[0], 3, 12)
             return _converted_batch(paths[0])
 
         def cancel(self):
             pass
 
-        def reset_cancellation(self):
+        reset_cancellation = close = cancel
+
+        def prepare(self, extension):
             pass
 
     window = MainWindow(batch_converter=Paged())
