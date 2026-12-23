@@ -4,17 +4,90 @@ import statistics
 
 from .pdf_text import _literal
 
-def _column_regions(words, left, right, top, bottom):
-    """Split a page into full-width and two-column bands from word geometry.
 
-    The gutter is the x near the middle where the most text rows have a
-    clear 5 pt gap with text close on either side. Words crossing it mark
-    full-width bands; a band between them becomes two columns only when
-    both sides hold at least three lines, so a chance gap in single-column
-    text never splits it.
-    """
-    if not words:
-        return [(top, bottom, None)]
+def _side_lines(words):
+    """The extent of each text line among these words: {line: [left, right, words]}."""
+    lines: dict[int, list] = {}
+    for w in words:
+        line = lines.setdefault(round((w["top"] + w["bottom"]) / 4), [w["x0"], w["x1"], 0])
+        line[0], line[1], line[2] = min(line[0], w["x0"]), max(line[1], w["x1"]), line[2] + 1
+    return lines
+
+
+def _is_prose(lines):
+    """Lines of running text fill their column; table cells, list numbers and labels do not."""
+    if len(lines) < 5 or sum(line[2] for line in lines.values()) < 3 * len(lines):
+        return False
+    width = max(line[1] for line in lines.values()) - min(line[0] for line in lines.values())
+    return 2 * sum(line[1] - line[0] >= 0.6 * width for line in lines.values()) >= len(lines)
+
+
+def _edges(words, left, right):
+    """Positions where many lines start after white space: the left edges of further columns."""
+    rows: dict[int, list] = {}
+    for w in words:
+        rows.setdefault(round(w["bottom"] / 2), []).append(w)
+    starts: dict[int, int] = {}
+    for row in rows.values():
+        row.sort(key=lambda w: w["x0"])
+        for before, w in zip([None, *row], row):
+            if before is None or w["x0"] - before["x1"] >= 0.4 * (w["bottom"] - w["top"]):
+                starts[round(w["x0"])] = starts.get(round(w["x0"]), 0) + 1
+    near = {x: starts.get(x - 1, 0) + n + starts.get(x + 1, 0) for x, n in starts.items()}
+    margin = 0.12 * (right - left)
+    found: list[int] = []
+    for x in sorted(near, key=lambda x: (-near[x], x)):
+        if near[x] < 6 or len(found) == 12:
+            break
+        if left + margin < x < right - margin and all(abs(x - other) > 3 for other in found):
+            found.append(x)
+    return found
+
+
+def _bands(words, gutter, edge, top, bottom, word_space):
+    """Cut the page where text crosses the gutter: (top, bottom, whether it holds two sides)."""
+    rows: dict[int, list] = {}
+    for w in words:
+        rows.setdefault(round(w["top"] / 2), []).append(w)
+    spans = []
+    for row in rows.values():
+        ends = [w["x1"] for w in row if w["x1"] <= gutter]
+        starts = [w["x0"] for w in row if w["x0"] >= gutter]
+        # A gap no wider than a few word spaces is ordinary prose that happens to break there,
+        # unless the line goes on exactly at the edge of the next column.
+        narrow = (ends and starts and min(starts) - max(ends) < word_space * 3
+                  and (edge is None or abs(min(starts) - edge) > 1.6))
+        if narrow or any(w["x0"] < gutter < w["x1"] for w in row):
+            spans.append((min(w["top"] for w in row), max(w["bottom"] for w in row)))
+    merged: list[list[float]] = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1] + 2:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    bands, cursor = [], top
+    for start, end in merged:
+        if start > cursor:
+            bands.append((cursor, start, True))
+        bands.append((max(start, cursor), end, False))
+        cursor = max(cursor, end)
+    if cursor < bottom:
+        bands.append((cursor, bottom, True))
+    found: list[tuple[float, float, bool]] = []
+    for start, end, split in bands:
+        if split:
+            inside = [w for w in words if start <= (w["top"] + w["bottom"]) / 2 < end and w["text"]]
+            split = all(len({round(w["top"]) for w in side}) >= 3 for side in (
+                [w for w in inside if w["x1"] <= gutter], [w for w in inside if w["x0"] >= gutter]))
+        if found and not split and not found[-1][2]:
+            found[-1] = (found[-1][0], end, False)
+        else:
+            found.append((start, end, split))
+    return found
+
+
+def _middle_gutter(words, left, right):
+    """The x near the middle where the most text rows have a clear 5 pt gap with text close on either side."""
     rows: dict[int, list] = {}
     for word in words:
         rows.setdefault(round(word["top"] / 2), []).append(word)
@@ -37,92 +110,79 @@ def _column_regions(words, left, right, top, bottom):
             scores[(clear & -clear).bit_length() - 1] += 1
             clear &= clear - 1
     best = max(scores)
-    if best < 8:
-        return [(top, bottom, None)]
-    # Use the middle of the longest run of best positions; averaging two separate
-    # gutters would land inside the column between them.
+    return _longest_run([lo + index for index, score in enumerate(scores) if score == best]) if best >= 8 else None
+
+
+def _longest_run(positions):
+    """The middle of the longest run of neighbouring positions; an average could land inside a column."""
     runs: list[list[int]] = []
-    for index, score in enumerate(scores):
-        if score == best:
-            if runs and runs[-1][-1] == lo + index - 1:
-                runs[-1].append(lo + index)
-            else:
-                runs.append([lo + index])
+    for x in positions:
+        if runs and runs[-1][-1] == x - 1:
+            runs[-1].append(x)
+        else:
+            runs.append([x])
     widest = max(runs, key=len)
-    gutter = (widest[0] + widest[-1]) / 2
+    return (widest[0] + widest[-1]) / 2
 
-    spacings = [
-        b["x0"] - a["x1"]
-        for row in rows.values()
-        for a, b in zip(sorted(row, key=lambda w: w["x0"]), sorted(row, key=lambda w: w["x0"])[1:])
-        if 0 < b["x0"] - a["x1"] < 8
-    ]
-    word_space = statistics.median(spacings) if spacings else 3.0
-    spans = []
+
+def _column_boxes(words, left, right, top, bottom, depth=0):
+    """Cut an area into boxes (left, right, top, bottom) in reading order.
+
+    Every possible gutter is judged by the lines it keeps apart. Text across the best one
+    cuts the area into bands; the bands and the columns inside them are cut again.
+    """
+    whole = [(left, right, top, bottom)]
+    if depth > 5 or len(words) < 16 or right - left < 80:
+        return whole
+    spacings = []
+    rows: dict[int, list] = {}
+    for w in words:
+        rows.setdefault(round(w["top"] / 2), []).append(w)
     for row in rows.values():
-        left_side = [w["x1"] for w in row if w["x1"] <= gutter]
-        right_side = [w["x0"] for w in row if w["x0"] >= gutter]
-        crosses = any(w["x0"] < gutter < w["x1"] for w in row)
-        # A gap at the gutter no wider than a few word spaces is ordinary prose
-        # that happens to break there, so the row still spans the page.
-        narrow = left_side and right_side and min(right_side) - max(left_side) < word_space * 3
-        if crosses or narrow:
-            spans.append((min(w["top"] for w in row), max(w["bottom"] for w in row)))
-    spans.sort()
-    merged: list[list[float]] = []
-    for span_top, span_bottom in spans:
-        if merged and span_top <= merged[-1][1] + 2:
-            merged[-1][1] = max(merged[-1][1], span_bottom)
+        row = sorted(row, key=lambda w: w["x0"])
+        spacings += [b["x0"] - a["x1"] for a, b in zip(row, row[1:]) if 0 < b["x0"] - a["x1"] < 8]
+    word_space = statistics.median(spacings) if spacings else 3.0
+
+    choices = []
+    for edge in _edges(words, left, right):
+        crossing = {x: sum(w["x0"] < x < w["x1"] for w in words) for x in range(edge - 10, edge)}
+        fewest = min(crossing.values())
+        choices.append((_longest_run([x for x in crossing if crossing[x] == fewest]), edge))
+    middle = _middle_gutter(words, left, right)
+    if middle is not None:
+        choices.append((middle, None))
+    best, score = None, 0
+    for gutter, edge in choices:
+        bands = _bands(words, gutter, edge, top, bottom, word_space)
+        kept = 0
+        for start, end, split in bands:
+            if not split:
+                continue
+            inside = [w for w in words if start <= (w["top"] + w["bottom"]) / 2 < end and w["text"]]
+            before, after = (_side_lines([w for w in inside if keep(w)]) for keep in (
+                lambda w: w["x1"] <= gutter, lambda w: w["x0"] >= gutter))
+            if edge is not None or depth:
+                aligned = edge is None or 5 * sum(abs(line[0] - edge) <= 1.6 for line in after.values()) >= 2 * len(after)
+                if not (aligned and _is_prose(before) and _is_prose(after)):
+                    continue
+            kept += min(len(before), len(after))
+        if kept > score:
+            best, score = (gutter, bands), kept
+    if best is None:
+        return whole
+    gutter, bands = best
+    boxes = []
+    for start, end, split in bands:
+        inside = [w for w in words if start <= (w["top"] + w["bottom"]) / 2 < end]
+        if split:
+            for x0, x1 in ((left, gutter), (gutter, right)):
+                side = [w for w in inside if x0 <= (w["x0"] + w["x1"]) / 2 < x1]
+                boxes += _column_boxes(side, x0, x1, start, end, depth + 1)
+        elif len(bands) > 1:
+            boxes += _column_boxes(inside, left, right, start, end, depth + 1)
         else:
-            merged.append([span_top, span_bottom])
-
-    bands, cursor = [], top
-    for span_top, span_bottom in merged:
-        if span_top > cursor:
-            bands.append((cursor, span_top, gutter))
-        bands.append((span_top, span_bottom, None))
-        cursor = span_bottom
-    if cursor < bottom:
-        bands.append((cursor, bottom, gutter))
-
-    def side_lines(band_top, band_bottom, keep):
-        return len({round(w["top"]) for w in words
-                    if band_top <= (w["top"] + w["bottom"]) / 2 < band_bottom and keep(w)})
-
-    regions: list[tuple[float, float, float | None]] = []
-    for band_top, band_bottom, band_gutter in bands:
-        if band_gutter is not None and (
-            side_lines(band_top, band_bottom, lambda w: w["x1"] <= band_gutter) < 3
-            or side_lines(band_top, band_bottom, lambda w: w["x0"] >= band_gutter) < 3
-        ):
-            band_gutter = None
-        if regions and regions[-1][2] is None and band_gutter is None:
-            regions[-1] = (regions[-1][0], band_bottom, None)
-        else:
-            regions.append((band_top, band_bottom, band_gutter))
-    return regions
-
-
-def _split_columns(words, left, right, band_top, band_bottom, depth=0):
-    """Split one column side again when it holds further columns (3 or 4 total)."""
-    inside = [w for w in words if left <= (w["x0"] + w["x1"]) / 2 < right
-              and band_top <= (w["top"] + w["bottom"]) / 2 < band_bottom]
-    if depth >= 1 or not inside:
-        return [(left, right)]
-    for start, end, gutter in _column_regions(inside, left, right, band_top, band_bottom):
-        if gutter is None or end - start < (band_bottom - band_top) * 0.6:
-            continue
-        parts = [
-            [w for w in inside if w["x1"] <= gutter],
-            [w for w in inside if w["x0"] >= gutter],
-        ]
-        gap = min(w["x0"] for w in parts[1]) - max(w["x1"] for w in parts[0]) if all(parts) else 0
-        # Require a real gutter and prose on both sides, so a hanging "[1]"
-        # number column or a table column is never split off.
-        if gap >= 12 and all(len(part) >= 2 * len({round(w["top"]) for w in part}) for part in parts):
-            return (_split_columns(words, left, gutter, band_top, band_bottom, depth + 1)
-                    + _split_columns(words, gutter, right, band_top, band_bottom, depth + 1))
-    return [(left, right)]
+            return whole
+    return boxes
 
 
 def _slanted(char):

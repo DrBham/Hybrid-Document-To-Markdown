@@ -12,7 +12,7 @@ from ..core import progress
 from ..core.models import ConversionResult, PageMediaSlot
 from ..core.serialization import fenced
 from .pdf_speed import pdfplumber, read_objects, unlocked
-from .pdf_regions import _column_regions, _rotated_lines, _sideways_lines, _slanted, _split_columns
+from .pdf_regions import _column_boxes, _rotated_lines, _sideways_lines, _slanted
 from .pdf_tables import _aligned_tables, _render_table, _stitch_continued_tables, _table_blocks, _TableBlock
 from .pdf_text import (
     _BULLETS, _CJK, _LIST_MARKER, _MARKS, _TEX_LIGATURES, _TEX_TEXT, _WORD, _annotation_markdown, _finish, _font_style,
@@ -453,50 +453,43 @@ class LayoutPdfConverter:
 
         page_left, page_top, page_right, page_bottom = page.bbox
         if self.options.pdf_columns == 1:
-            regions = [(page_top, page_bottom, None)]
+            boxes = [(page_left, page_right, page_top, page_bottom)]
         elif self.options.pdf_columns == 2:
-            regions = [(page_top, page_bottom, (page_left + page_right) / 2)]
+            middle = (page_left + page_right) / 2
+            boxes = [(page_left, middle, page_top, page_bottom), (middle, page_right, page_top, page_bottom)]
         else:
             # A table across the gutter separates the columns above it from those below.
             blocks = [dict(zip(("x0", "top", "x1", "bottom"), box), text="") for box in taken]
-            regions = _column_regions(words + blocks if words else [], page_left, page_right, page_top, page_bottom)
-            counts["two_column_pages"] += any(gutter is not None for *_bounds, gutter in regions)
+            boxes = _column_boxes(words + blocks, page_left, page_right, page_top, page_bottom)
+        counts["two_column_pages"] += any(left > page_left for left, *_rest in boxes)
         groups: list[list] = []
-        for region_top, region_bottom, gutter in regions:
-            if gutter is None:
-                sides = [(page_left, page_right)]
-            elif self.options.pdf_columns == "auto":
-                sides = (_split_columns(words, page_left, gutter, region_top, region_bottom)
-                         + _split_columns(words, gutter, page_right, region_top, region_bottom))
-            else:
-                sides = [(page_left, gutter), (gutter, page_right)]
-            for left, right in sides:
-                def inside(obj, left=left, right=right, region_top=region_top, region_bottom=region_bottom):
-                    x = (obj["x0"] + obj["x1"]) / 2
-                    y = (obj["top"] + obj["bottom"]) / 2
-                    return left <= x < right and region_top <= y < region_bottom
+        for left, right, region_top, region_bottom in boxes:
+            def inside(obj, left=left, right=right, region_top=region_top, region_bottom=region_bottom):
+                x = (obj["x0"] + obj["x1"]) / 2
+                y = (obj["top"] + obj["bottom"]) / 2
+                return left <= x < right and region_top <= y < region_bottom
 
-                if rotated is None:
-                    narrow = _aligned_tables([w for w in words if inside(w)], bold_rows, mono_rows, 2, 6)
-                    aligned.extend(narrow)
-                    taken.extend(bbox for bbox, _text in narrow)
-                lines = text_lines(free([c for x, y, c in text if left <= x < right and region_top <= y < region_bottom]))
-                items: list[tuple[float, float, object]] = []
-                for line in lines:
-                    facts = _line_facts(line)
-                    facts["bold"] = facts["bold"] and not bold_page
-                    items.append((line["top"], line["x0"], facts))
-                blocks = [(table.bbox, table) for table in table_blocks] + aligned
-                items.extend(
-                    (bbox[1], bbox[0], block) for bbox, block in blocks
-                    if left <= bbox[0] < right and region_top <= bbox[1] < region_bottom
-                )
-                items.extend(
-                    block for block in image_blocks
-                    if left <= block[1] < right and region_top <= block[0] < region_bottom
-                )
-                items.sort(key=lambda item: (item[0], item[1]))
-                groups.append(items)
+            if rotated is None:
+                narrow = _aligned_tables([w for w in words if inside(w)], bold_rows, mono_rows, 2, 6)
+                aligned.extend(narrow)
+                taken.extend(bbox for bbox, _text in narrow)
+            lines = text_lines(free([c for x, y, c in text if left <= x < right and region_top <= y < region_bottom]))
+            items: list[tuple[float, float, object]] = []
+            for line in lines:
+                facts = _line_facts(line)
+                facts["bold"] = facts["bold"] and not bold_page
+                items.append((line["top"], line["x0"], facts))
+            blocks = [(table.bbox, table) for table in table_blocks] + aligned
+            items.extend(
+                (bbox[1], bbox[0], block) for bbox, block in blocks
+                if left <= bbox[0] < right and region_top <= bbox[1] < region_bottom
+            )
+            items.extend(
+                block for block in image_blocks
+                if left <= block[1] < right and region_top <= block[0] < region_bottom
+            )
+            items.sort(key=lambda item: (item[0], item[1]))
+            groups.append(items)
 
         def without_text():
             return [[item for item in group if isinstance(item[2], _TableBlock)
