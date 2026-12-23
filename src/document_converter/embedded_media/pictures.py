@@ -71,3 +71,22 @@ def _with_frame(data):
             checksum ^= word
         head += struct.pack("<H", checksum)
     return head + body
+
+
+_MARKS = ((b"\x89PNG", ".png"), (b"\xff\xd8\xff", ".jpg"), (b"GIF8", ".gif"), (b"BM", ".bmp"))
+
+
+def save_picture(data: bytes, folder, number: int) -> str | None:
+    """Write a picture as ``image<number>`` with the suffix its bytes show; None when browsers could not show it."""
+    suffix = next((suffix for mark, suffix in _MARKS if data.startswith(mark)), None)
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        suffix = ".webp"
+    elif suffix is None and b"<svg" in data[:4096]:
+        suffix = ".svg"
+    elif suffix is None:
+        data, suffix = as_png(data), ".png"
+    if not data:
+        return None
+    name = f"image{number}{suffix}"
+    (folder / name).write_bytes(data)
+    return name

@@ -144,7 +144,8 @@ def restore(markdown, preserved):
         lines = TOKEN.sub(nested, match[2]).rstrip("\n").split("\n")
         return match[1] + "\n".join(lines[:1] + [rest + line if line else rest.rstrip() for line in lines[1:]])
 
-    markdown = re.sub(r"^([ >*+\-.\d]*)(PRESERVED[0-9A-F]{32}) *$", own_line, markdown, flags=re.M)
+    # Only marks of lists and quotes: behind the "**" of bold text a fence would not hide the code.
+    markdown = re.sub(r"^((?:[ >]|[*+-] |\d+\. )*)(PRESERVED[0-9A-F]{32}) *$", own_line, markdown, flags=re.M)
     # A block in a heading: a fence after other text on its line would not hide the code.
     markdown = re.sub(r" *(PRESERVED[0-9A-F]{32}) *", r"\n\n\1\n\n", markdown)
     return TOKEN.sub(nested, markdown)
