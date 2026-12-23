@@ -9,6 +9,7 @@ from bs4 import BeautifulSoup, NavigableString
 from bs4.element import CData, PreformattedString, RubyParenthesisString, RubyTextString
 from markdownify import MarkdownConverter, chomp
 
+from . import soup_speed  # noqa: F401 -- quicker searches for every converter that uses a soup
 from ..core.encoding import declared_encoding, decode_text
 from ..core.models import ConversionResult
 from ..core.serialization import TAG_LIKE, escape_inline, escape_tags, fenced

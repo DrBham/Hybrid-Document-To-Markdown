@@ -1,0 +1,63 @@
+"""Search a Beautiful Soup tree by tag name without its general matching rules.
+
+Most of the time of a conversion through HTML went into these searches. Importing this module
+puts the short loops below in front of the originals, which still answer every other search.
+"""
+from bs4.element import PageElement, ResultSet, Tag
+
+_find, _find_all = Tag.find, Tag.find_all
+_find_parent, _find_parents = PageElement.find_parent, PageElement.find_parents
+
+
+def _names(name):
+    """The tag names to look for, or None where the original has to decide."""
+    if type(name) is str:
+        return None if ":" in name else (name,)
+    if type(name) in {list, tuple, set, frozenset} and name and all(type(one) is str and ":" not in one for one in name):
+        return name
+    return None
+
+
+def _below(root, names, only_first):
+    found = []
+    if root.contents:
+        node, stop = root.contents[0], root._last_descendant(accept_self=True).next_element
+        while node is not stop and node is not None:
+            if node.name in names:  # the name of a text is None
+                found.append(node)
+                if only_first:
+                    break
+            node = node.next_element
+    return found
+
+
+def find(self, name=None, attrs=None, recursive=True, string=None, **kwargs):
+    if recursive and not attrs and string is None and not kwargs and (names := _names(name)):
+        found = _below(self, names, True)
+        return found[0] if found else None
+    return _find(self, name, attrs, recursive, string, **kwargs)
+
+
+def find_all(self, name=None, attrs=None, recursive=True, string=None, limit=None, **kwargs):
+    if recursive and not attrs and string is None and not limit and not kwargs and (names := _names(name)):
+        return ResultSet(None, _below(self, names, False))
+    return _find_all(self, name, attrs, recursive, string, limit, **kwargs)
+
+
+def find_parent(self, name=None, attrs=None, **kwargs):
+    if not attrs and not kwargs and (names := _names(name)):
+        node = self.parent
+        while node is not None and node.name not in names:
+            node = node.parent
+        return node
+    return _find_parent(self, name, attrs, **kwargs)
+
+
+def find_parents(self, name=None, attrs=None, limit=None, **kwargs):
+    if not attrs and not limit and not kwargs and (names := _names(name)):
+        return ResultSet(None, [node for node in self.parents if node.name in names])
+    return _find_parents(self, name, attrs, limit, **kwargs)
+
+
+Tag.find, Tag.find_all, Tag.__call__ = find, find_all, find_all
+PageElement.find_parent, PageElement.find_parents = find_parent, find_parents
