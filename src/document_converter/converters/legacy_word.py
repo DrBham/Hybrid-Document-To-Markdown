@@ -6,6 +6,7 @@ pieces of the text; formats are addressed by the byte offset (fc) of the charact
 from bisect import bisect_right
 from collections import namedtuple
 from dataclasses import dataclass, field
+from hashlib import sha256
 from html import escape
 from itertools import accumulate, groupby, takewhile
 from operator import attrgetter, itemgetter
@@ -209,11 +210,8 @@ class _Document:
     """The text of one document with its formats, and the HTML made of it."""
 
     def __init__(self, main, table, data, folder, options, objects):
-        self.main, self.table, self.data, self.folder, self.options = main, table, data, folder, options
-        self.objects = objects
-        self.warnings, self.parts, self.notes, self.fields = [], {}, [], []
-        self.cache, self.pictures, self.inline, self.place, self.quiet, self.cells = {}, {}, {}, "", False, 0
-        self.anchors, self.files, self.converted, self.boxes, self.quoted, self.media, self.automatic = {}, [], 0, 0, 0, 0, None
+        self.main, self.table, self.data = main, table, data
+        self.begin(folder, options, objects)
         version, language, flags = _u16(main, 2), _u16(main, 6), _u16(main, 10)
         self.old = version < 0xC1
         self.bytes = self.old and not flags & 0x1000  # Word 95 for East Asia already writes UTF-16
@@ -244,6 +242,13 @@ class _Document:
         self.numbering = self.optional(self.read_lists, _Numbering(None))
         self.shapes = self.optional(self.read_shapes, {})
         self.blips = self.optional(self.read_blips, [])
+
+    def begin(self, folder, options, objects):
+        """What the reader of Rich Text Format, which writes its pages with this class, needs as well."""
+        self.folder, self.options, self.objects = folder, options, objects
+        self.warnings, self.parts, self.notes, self.fields = [], {}, [], []
+        self.cache, self.pictures, self.inline, self.place, self.quiet, self.cells = {}, {}, {}, "", False, 0
+        self.anchors, self.files, self.converted, self.boxes, self.quoted, self.media, self.automatic = {}, [], 0, 0, 0, 0, None
 
     def optional(self, read, default):
         """A part whose damage costs that part, not the document."""
@@ -624,7 +629,8 @@ class _Document:
                        if picture.startswith(mark)), None)
         if not picture:
             return ""
-        if picture not in self.pictures:
+        key = sha256(picture).digest()
+        if key not in self.pictures:
             if suffix is None:
                 drawn, suffix = as_png(picture), ".png"
                 if drawn is None:
@@ -633,9 +639,9 @@ class _Document:
                 progress.report(len(self.pictures) + 1, len(self.pictures) + 2)
             else:
                 drawn = picture
-            self.pictures[picture] = f"image{len(self.pictures) + 1}{suffix}"
-            (self.folder / self.pictures[picture]).write_bytes(drawn)
-        return self.pictures[picture]
+            self.pictures[key] = f"image{len(self.pictures) + 1}{suffix}"
+            (self.folder / self.pictures[key]).write_bytes(drawn)
+        return self.pictures[key]
 
     def image(self, name, props):
         """An <img> with the alternative text of its shape; _NO_ALT waits for a caption."""
@@ -1013,7 +1019,6 @@ class _Document:
         wanted = {span.link[1:] for paragraph in paragraphs for span in paragraph.spans if span.link.startswith("#")}
         if not wanted:
             return
-        names, positions = _strings(self.part("bookmark names"), self.old), _plc(self.part("bookmark starts"), 4)[0]
         slugs, used = {}, {}
         for paragraph in paragraphs:
             if self.heading(paragraph):
@@ -1022,7 +1027,7 @@ class _Document:
                 slugs[id(paragraph)] = f"{slug}-{count}" if count else slug
         paragraphs.sort(key=lambda paragraph: paragraph.range)
         starts = [paragraph.range[0] for paragraph in paragraphs]
-        for (name, _), cp in zip(names, positions):
+        for name, cp in self.bookmarks():
             index = bisect_right(starts, cp) - 1
             if name not in wanted or index < 0 or cp >= paragraphs[index].range[1]:
                 continue
@@ -1030,6 +1035,11 @@ class _Document:
             if not slug and paragraphs[index].text.strip():
                 paragraphs[index].anchors.append(name)
             self.anchors[name] = "#" + (slug or name) if slug or paragraphs[index].text.strip() else ""
+
+    def bookmarks(self):
+        """(name, cp) of each bookmark."""
+        names = _strings(self.part("bookmark names"), self.old)
+        return [(name, cp) for (name, _), cp in zip(names, _plc(self.part("bookmark starts"), 4)[0])]
 
     def mark_code(self, blocks):
         """Code by style or by font, under the rules of docx_structure._mark_code."""
@@ -1237,8 +1247,7 @@ class _Document:
         """[(blocks, left edge, right edge, vertical merge)]: 0 none, 1 goes on from above, 3 starts."""
         data = props.get("cells", b"")
         count = data[0] if data else 0
-        blocks = [[block for block in cell if not isinstance(block, _Paragraph) or block.text.strip() or block.after
-                   or any(span.html for span in block.spans)] for cell in cells]
+        blocks = _filled(cells)
         if not count or len(data) < 1 + 2 * (count + 1):
             return [(cell, index * 1000, (index + 1) * 1000, 0) for index, cell in enumerate(blocks)]
         edges = struct.unpack_from(f"<{count + 1}h", data, 1)
@@ -1256,6 +1265,10 @@ class _Document:
         blocks = self.story(*self.stories["text"])
         for story in list(self.floating[1].values()):  # boxes whose place in the text was not found
             blocks += self.box(story)
+        return self.write_all(blocks)
+
+    def write_all(self, blocks):
+        """The text, then its notes, headers, comments and embedded files."""
         self.optional(lambda: self.resolve_links(blocks), None)
         self.mark_code(blocks)
         output = self.write(blocks)
@@ -1287,29 +1300,36 @@ class _Document:
     def note_list(self):
         items, self.place = [], "note"
         for kind, index in self.notes:  # a note may refer to another one, which then joins the list
-            positions = _plc(self.part(kind + " text"), 0)[0]
-            base = self.stories[kind + "s"][0]
-            blocks = self.story(base + positions[index], base + positions[index + 1]) if index + 1 < len(positions) else []
-            texts = [text for text in (self.html(block).strip() for block in _paragraphs(blocks)) if text]
+            texts = [text for text in (self.html(block).strip() for block in _paragraphs(self.note_blocks(kind, index))) if text]
             back = f' <a href="#{kind}-ref-{index + 1}">↑</a>'
             body = f" {texts[0]}{back}" if len(texts) == 1 else "".join(f"<p>{text}</p>" for text in texts[:-1]) + \
                 f"<p>{''.join(texts[-1:])}{back}</p>"
             items.append(f'<li id="{kind}-{index + 1}">{body}</li>')
         self.place = ""
         token = part_token()
-        self.parts[token] = re.sub('src="(image[^"]+)"', lambda match: f'src="{encode_image_data_uri(self.folder / match[1])}"',
-                                   "<ol>" + "\n".join(items) + "\n</ol>")
+        text = re.sub('src="(image[^"]+)"', lambda match: f'src="{encode_image_data_uri(self.folder / match[1])}"',
+                      "<ol>" + "\n".join(items) + "\n</ol>")
+        # References and equations in the notes: the router fills in each token once.
+        self.parts[token] = re.sub("EMBEDDEDPART[0-9A-F]{32}", lambda match: self.parts.get(match[0], ""), text)
         return token
 
-    def header_lines(self):
-        """Lines of headers, then of footers, each once."""
+    def note_blocks(self, kind, index):
+        positions, base = _plc(self.part(kind + " text"), 0)[0], self.stories[kind + "s"][0]
+        return self.story(base + positions[index], base + positions[index + 1]) if index + 1 < len(positions) else []
+
+    def header_parts(self):
+        """The blocks of all headers, then of all footers."""
         positions, base = _plc(self.part("headers"), 0)[0], self.stories["headers"][0]
-        self.floating, self.quiet, lines = self.floats("header shapes", "header boxes"), True, {}
+        self.floating = self.floats("header shapes", "header boxes")
         stories = [(index, start, end) for index, (start, end) in enumerate(zip(positions, positions[1:])) if index > 5 and start < end]
         parts = [self.story(base + start, min(base + end, self.stories["headers"][1]))
                  for index, start, end in sorted(stories, key=lambda story: story[0] % 6 in {2, 3, 5})]
-        parts += [self.box(story) for story in list(self.floating[1].values())]
-        for part in parts:
+        return parts + [self.box(story) for story in list(self.floating[1].values())]
+
+    def header_lines(self):
+        """Lines of headers, then of footers, each once."""
+        self.quiet, lines = True, {}
+        for part in self.header_parts():
             for paragraph in _paragraphs(part):
                 text = " ".join(paragraph.text.split())
                 if any(span.text.strip(" \t-\u2013") and span.font != _PAGE for span in paragraph.spans):  # not just a page number
@@ -1367,6 +1387,12 @@ def _paragraphs(blocks):
             for _, cells in block.rows:
                 for cell in cells:
                     yield from _paragraphs(cell)
+
+
+def _filled(cells):
+    """Cells without their empty paragraphs."""
+    return [[block for block in cell if not isinstance(block, _Paragraph) or block.text.strip() or block.after
+             or any(span.html for span in block.spans)] for cell in cells]
 
 
 def _shows(html):
@@ -1481,7 +1507,7 @@ def _link_target(code):
         elif last not in {"\\o", "\\t"}:
             url = url or quoted or word
         last = ""
-    return url + (f"#{anchor}" if anchor else "")
+    return url.replace("\\\\", "\\") + (f"#{anchor}" if anchor else "")  # a backslash is doubled in a field code
 
 
 def _symbol(font, code):
@@ -1498,8 +1524,13 @@ class _Objects:
         self.data, self.container = data, container
         self.names = {"/".join(entry) for entry in container.listdir()} if container else set()
 
+    @staticmethod
+    def place(number):
+        """The folder of an object in the file."""
+        return f"ObjectPool/_{number}/"
+
     def read(self, number, name):
-        name = f"ObjectPool/_{number}/{name}"
+        name = self.place(number) + name
         return self.container.openstream(name).read() if name in self.names else b""
 
     def preview(self, number):
@@ -1511,6 +1542,7 @@ class _Objects:
 
     def file(self, number):
         """(name, bytes, shown as an icon) of the file in an object, or None."""
+        place = self.place(number)
         icon = bool(int.from_bytes(self.read(number, "\x03ObjInfo")[:1]) & 0x40)
         packed, package = self.read(number, "\x01Ole10Native"), self.read(number, "Package")
         match = re.match(rb"....\x02\0([^\0]*)\0([^\0]*)\0\0\0\x03\0(....)", packed, re.S)
@@ -1522,13 +1554,12 @@ class _Objects:
             suffixes = {b"word/": ".docx", b"ppt/": ".pptx", b"xl/": ".xlsx"}
             suffix = next((suffix for part, suffix in suffixes.items() if part in package), "")
             return ("object" + suffix, package, icon) if suffix else None
-        place = f"ObjectPool/_{number}"
         suffix = next((suffix for part, suffix in (("Workbook", ".xls"), ("Book", ".xls"), ("WordDocument", ".doc"),
-                                                   ("PowerPoint Document", ".ppt")) if f"{place}/{part}" in self.names), None)
-        if suffix is None:
-            return None
+                                                   ("PowerPoint Document", ".ppt")) if place + part in self.names), None)
+        if suffix is None or not place:
+            return suffix and ("object" + suffix, self.data, icon)
         # A copy of the whole container with the object's folder as its root.
-        copy, folder = bytearray(self.data), self.container.direntries[self.container._find(place)]
+        copy, folder = bytearray(self.data), self.container.direntries[self.container._find(place[:-1])]
         struct.pack_into("<I", copy, self.container.sector_size * (self.container.first_dir_sector + 1) + 76, folder.sid_child)
         return "object" + suffix, bytes(copy), icon
 

@@ -417,7 +417,7 @@ def equation_markdown(node):
     except Exception:
         latex = ""
     if latex:
-        latex = latex.replace("<", "\\lt ")  # "a<b" could open an HTML tag
+        latex = latex.replace("<", "\\lt ").replace("](", "]{}(")  # "a<b" could open an HTML tag, "[a](b)" be a link
         return ("$$" + latex + "$$") if display else ("$" + latex + "$"), True
     fallback = _equation_text(node).replace("`", "'")
     return f"`{fallback}`" if fallback else "[Equation unavailable]", False
