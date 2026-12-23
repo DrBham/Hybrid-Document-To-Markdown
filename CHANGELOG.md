@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased
+
+Changes on `main` since v0.1.0-beta.6. No download contains them yet.
+
+New formats, all read without Microsoft Office:
+
+- Word 97-2003 and older (`.doc`, `.dot`), PowerPoint 97-2003 (`.ppt`, `.pps`, `.pot`), Excel 2 to 2003 (`.xls`, `.xlt`), `.xlsb`, and XML Spreadsheet 2003.
+- Rich text (`.rtf`), and mail and web archives (`.eml`, `.msg`, `.mht`, `.mhtml`) with their attachments. Remote pictures are named, never fetched.
+- OpenDocument (`.odt`, `.ods`, `.odp`), EPUB and FictionBook (`.fb2`) books, and Jupyter notebooks (`.ipynb`).
+- Macro, template, and slide-show variants of the Office formats, Strict Open XML, `.tsv`, and `.xhtml`.
+- The app looks at the content of a file, not only at its name, so a web page saved as `.xls` is read as a web page.
+
+Better results:
+
+- PDF: tables with few or no ruled lines, superscripts, nested lists, words joined again after a line-end hyphen, and page numbers and repeated headers written once.
+- Word and PowerPoint: contents lists, charts, SmartArt, text boxes, task lists, and nested lists.
+- Excel: numbers as Excel shows them, and text boxes.
+- EMF, WMF, and TIFF pictures are redrawn as PNG, because browsers cannot show the originals.
+- Plain text keeps its line breaks, columns, and boxes, and rows with tabs become a table.
+
+Speed and old computers:
+
+- Files convert side by side, and a parser process stays ready for the next file. Fourteen Word files took 16.4 s and take 7.0 s; ten PDFs took 17.4 s and take 7.9 s.
+- PDFs need about half the processor time: 316 s instead of 619 s for 1,187 public files, with the same result.
+- The memory limit follows the computer: half of the installed memory, at least 768 MB and at most 2 GB. Conversions run below normal priority.
+- The 120 second limit starts again after every finished page, slide, sheet, or chapter.
+- The window fits a 1024 x 600 screen.
+- A local test build of the zip has 34 MB; the v0.1.0-beta.6 download has 87 MB.
+
+Window and reliability:
+
+- Files of different types and whole folders go into one list. Failed files can be tried again.
+- The app asks before it closes or clears results that are not saved.
+- A crashed parser, a locked file, or a sleeping computer no longer costs a finished result, and paths longer than 260 characters work.
+
+The MarkItDown package is no longer a dependency. The parts still in use (Word equations to LaTeX, and rules for links, pictures, and checkboxes) are in the source with their license notice.
+
 ## 0.1.0-beta.6 — Nothing silently dropped
 
 Checked against 2,231 public files (pdf.js, Apache POI, py-pdf, python-docx, python-pptx, MarkItDown, JSONTestSuite, csv-spectrum, Wikipedia, IRS forms, arXiv papers) plus a synthetic set where every feature carries a unique marker word. Each output is compared word by word with an independent text extraction.

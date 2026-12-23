@@ -28,7 +28,7 @@ You give the app a document, for example a Word report with a table and a photo.
 Hybrid Document to Markdown turns Word, PDF, Office, web, and text files into Markdown that people and LLMs can read. It runs entirely on your computer, with no cloud service, account, or API key. Each document becomes one `.md` file, and its images travel inside that file as Base64.
 
 > [!NOTE]
-> This is an independent portfolio project. It uses [Microsoft MarkItDown](https://github.com/microsoft/markitdown) but is not affiliated with Microsoft.
+> This is an independent portfolio project, not affiliated with Microsoft. Its Word equation support is adapted from [Microsoft MarkItDown](https://github.com/microsoft/markitdown) (MIT license).
 
 ## ✨ Features
 
@@ -189,6 +189,12 @@ To start over, click **Clear all**. Saved `.md` files stay in the output folder 
 | Text and data | `.txt`, `.csv`, `.json`, `.xml` | Source text, unchanged | ✅ |
 | Web | `.html`, `.htm` | Text, tables, preformatted blocks | ✅ |
 | Scanned PDF | `.pdf` (image only) | Page images are kept; text is not extracted (no OCR) | ⚠️ |
+| Older Office files | `.doc`, `.xls`, `.xlsb`, `.ppt`, `.rtf` | Text, headings, lists, tables, notes, links, images | 🔜 |
+| OpenDocument | `.odt`, `.ods`, `.odp` | Text, headings, lists, tables, notes, images | 🔜 |
+| E-books and notebooks | `.epub`, `.fb2`, `.ipynb` | Chapters, notes, images; code cells with their output | 🔜 |
+| Mail and web archives | `.eml`, `.msg`, `.mht`, `.mhtml` | Sender, date, body, attachments the app can read | 🔜 |
+
+Rows marked 🔜 are in the source code on `main` and come with the next beta. The v0.1.0-beta.6 download does not have them.
 
 ## 🧭 Usage
 
@@ -232,7 +238,7 @@ flowchart LR
     classDef output fill:#879285,stroke:#4A5248,color:#171512
 ```
 
-Each format has its own converter. DOCX uses Mammoth plus Word XML parsing, PDF uses pdfplumber geometry, PPTX uses MarkItDown, XLSX uses openpyxl, and the text formats keep their source as is.
+Each format has its own converter. DOCX uses Mammoth plus Word XML parsing, PDF uses pdfplumber geometry, PPTX uses python-pptx, XLSX uses openpyxl, and the text formats keep their source as is.
 
 <details>
 <summary>Project structure</summary>
@@ -320,6 +326,7 @@ git push origin v<version>
 | Stress-tested parsing | 2,443 public test files; damaged images, odd encodings, and malformed CSV or JSON no longer fail a whole file (v0.1.0-beta.4) | ✅ |
 | Safe Markdown output | Document text shaped like HTML tags stays text; HTML tables lose event handlers and script links (v0.1.0-beta.5) | ✅ |
 | Nothing silently dropped | 2,231 public files checked word by word; links, notes, form values, formula results, and headers or footers now reach the Markdown (v0.1.0-beta.6) | ✅ |
+| More formats, faster, lighter | Older Office files, OpenDocument, e-books, mail, notebooks; files convert side by side (next beta, see [Unreleased](CHANGELOG.md#unreleased)) | 🔜 |
 | Code signing | Signed executable to reduce SmartScreen warnings | 🔜 |
 
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
