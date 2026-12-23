@@ -111,7 +111,7 @@ QPushButton#formatButton {{
     border: 0;
     color: {C["muted_foreground"]};
     font-size: 8px;
-    min-height: 32px;
+    min-height: 26px;
     padding: 0 8px;
     text-align: left;
 }}
@@ -309,6 +309,14 @@ QLineEdit:hover, QComboBox:hover, QTreeWidget:hover, QPlainTextEdit:hover {{
 QComboBox::drop-down {{
     border: 0;
     width: 28px;
+}}
+
+QComboBox::down-arrow {{
+    border-left: 5px solid {C["input"]};
+    border-right: 5px solid {C["input"]};
+    border-top: 6px solid {C["primary"]};
+    height: 0;
+    width: 0;
 }}
 
 QComboBox QAbstractItemView {{

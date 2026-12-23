@@ -70,7 +70,6 @@ def drop_event(mime: QMimeData) -> QDropEvent:
 
 
 def test_window_exposes_accessible_file_workflow(window):
-    assert window.minimumWidth() >= 1080
     assert window.drop_zone.accessibleName() == "Document drop zone"
     assert window.drop_zone.browse_button.text() == "Choose files"
     assert window.convert_button.text() == "Convert files"
@@ -620,8 +619,23 @@ def test_every_format_has_an_icon_and_a_browse_entry():
     assert set(FILE_TYPES) == set(SUPPORTED_FORMATS)
 
 
-def test_format_list_fits_the_smallest_window(window):
-    assert window.minimumSizeHint().height() <= window.minimumHeight()
+def test_small_screens_get_a_selector_instead_of_the_format_list(window, app):
+    from document_converter.gui.main_window import SIDEBAR_SIZE
+
+    window.show()
+    window.drop_zone.format_selector.setCurrentIndex(1)  # the widest hint
+    for size, listed in ((SIDEBAR_SIZE, True), (window.minimumSize(), False)):
+        window.resize(size)
+        window.export_button.show()
+        window._show_error("One line of trouble.")
+        app.processEvents()
+        assert window.format_sidebar.isVisible() is listed
+        assert window.drop_zone.format_selector.isVisible() is not listed
+        assert window.minimumSizeHint().boundedTo(size) == window.minimumSizeHint()
+        assert window.size() == size
+    assert size.width() <= 1024 and size.height() <= 600 - 70
+    window.drop_zone.format_selector.setCurrentIndex(2)
+    assert window.format_buttons.checkedId() == 2
 
 
 def test_the_row_follows_the_pages_of_a_long_file(app, tmp_path):

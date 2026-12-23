@@ -6,7 +6,7 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 from .. import __version__
-from .main_window import MainWindow
+from .main_window import PREFERRED_SIZE, MainWindow
 from .theme import APP_LOGO_PATH
 
 
@@ -21,7 +21,10 @@ def main() -> int:
         app.setWindowIcon(QIcon(str(APP_LOGO_PATH)))
 
     window = MainWindow()
-    window.show()
+    if window.size() == PREFERRED_SIZE:
+        window.show()
+    else:
+        window.showMaximized()  # a small screen has no room to spare
     return app.exec()
 
 

@@ -108,6 +108,8 @@ FORMAT_OPTIONS = (
     ("Notebook (.ipynb)", (".ipynb",)),
     ("Picture or scan (.png)", (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".gif")),
 )
+PREFERRED_SIZE = QSize(1280, 820)
+SIDEBAR_SIZE = QSize(1190, 688)  # smallest window with the format list; 1366 x 768 screens have it
 FORMAT_NAMES = ", ".join(extensions[0][1:].upper() for _, extensions in FORMAT_OPTIONS[:-1]) + ", or PNG"
 
 
@@ -135,8 +137,8 @@ class DropZone(PixelCard):
         arrow.setPixmap(pixel_icon("drop", COLORS["primary"]).pixmap(20, 20))
         arrow.setAccessibleName("")
 
-        # The format sidebar drives this selector; it stays hidden as the single
-        # source of truth for the browse filter and the batch type.
+        # The format sidebar drives this selector, the single source of truth for the
+        # browse filter and the batch type. It shows only where the sidebar does not fit.
         self.format_selector = QComboBox()
         self.format_selector.setAccessibleName("Document file type")
         self.format_selector.setToolTip(
@@ -366,8 +368,8 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"Hybrid Document to Markdown {__version__}")
         if APP_LOGO_PATH.exists():
             self.setWindowIcon(QIcon(str(APP_LOGO_PATH)))
-        self.setMinimumSize(1180, 740)
-        self.resize(1280, 820)
+        self.setMinimumSize(1000, 530)  # a 1024 x 600 screen without title and task bar
+        self.resize(PREFERRED_SIZE.boundedTo(self.screen().availableSize() - QSize(16, 40)))
         load_theme_fonts()
         self.setStyleSheet(APP_STYLESHEET)
         self._build_ui()
@@ -381,9 +383,10 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
 
         page = QVBoxLayout(root)
-        page.setContentsMargins(20, 14, 20, 12)
+        page.setContentsMargins(20, 10, 20, 8)
         page.setSpacing(14)
-        page.addWidget(self._build_header())
+        self.header = self._build_header()
+        page.addWidget(self.header)
 
         self.error_banner = QLabel()
         self.error_banner.setObjectName("errorBanner")
@@ -394,7 +397,8 @@ class MainWindow(QMainWindow):
 
         body = QHBoxLayout()
         body.setSpacing(16)
-        body.addWidget(self._build_format_sidebar())
+        self.format_sidebar = self._build_format_sidebar()
+        body.addWidget(self.format_sidebar)
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setChildrenCollapsible(False)
         splitter.addWidget(self._build_queue_card())
@@ -431,12 +435,12 @@ class MainWindow(QMainWindow):
         title_stack.setSpacing(4)
         title = QLabel("Hybrid Document to Markdown")
         title.setObjectName("appTitle")
-        subtitle = QLabel(
+        self.subtitle = QLabel(
             "Convert local documents, review the Markdown, then save it."
         )
-        subtitle.setObjectName("mutedText")
+        self.subtitle.setObjectName("mutedText")
         title_stack.addWidget(title)
-        title_stack.addWidget(subtitle)
+        title_stack.addWidget(self.subtitle)
         layout.addLayout(title_stack)
         layout.addStretch()
 
@@ -485,6 +489,8 @@ class MainWindow(QMainWindow):
             button.setCheckable(True)
             button.setIcon(file_type_icon(extensions[0]))
             button.setIconSize(QSize(28, 28))
+            # An error banner takes its height from these rows on a small screen.
+            button.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
             button.setToolTip(f"Browse for {label.rsplit(' (', 1)[0]} ({', '.join(extensions)})")
             button.setAccessibleName(label)
             self.format_buttons.addButton(button, index)
@@ -627,6 +633,8 @@ class MainWindow(QMainWindow):
         self.details_view.setReadOnly(True)
         self.details_view.setAccessibleName("Conversion details")
 
+        for view in (self.preview, self.warnings_view, self.details_view):
+            view.setMinimumHeight(48)
         self.preview_tabs = QTabWidget()
         self.preview_tabs.setDocumentMode(True)
         self.preview_tabs.addTab(self.preview, "Markdown")
@@ -1334,9 +1342,20 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override
         super().resizeEvent(event)
-        toast = getattr(self, "toast", None)
-        if toast is not None and toast.isVisible():
-            toast.reposition()
+        if hasattr(self, "toast"):
+            self._fit_window()
+            if self.toast.isVisible():
+                self.toast.reposition()
+
+    def _fit_window(self) -> None:
+        """In a small window a selector replaces the format list, and an error the title."""
+        roomy = self.width() >= SIDEBAR_SIZE.width() and self.height() >= SIDEBAR_SIZE.height()
+        self.header.setVisible(roomy or self.error_banner.isHidden())
+        self.format_sidebar.setVisible(roomy)
+        self.drop_zone.drop_hint.setVisible(roomy)
+        self.drop_zone.format_selector.setVisible(not roomy)
+        self.media_helper.setVisible(roomy)
+        self.subtitle.setVisible(roomy)
 
     def _reset_preview(self) -> None:
         self.preview.clear()
@@ -1355,10 +1374,12 @@ class MainWindow(QMainWindow):
     def _show_error(self, message: str) -> None:
         self.error_banner.setText(message)
         self.error_banner.show()
+        self._fit_window()
 
     def _hide_error(self) -> None:
         self.error_banner.clear()
         self.error_banner.hide()
+        self._fit_window()
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._thread is not None and self._thread.isRunning():
