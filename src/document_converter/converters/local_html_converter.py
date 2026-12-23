@@ -245,6 +245,18 @@ def escape_tag_text(soup):
         node["alt"] = escape_tags(node["alt"])  # alt becomes Markdown image text
 
 
+# Paragraph text that Markdown would read as a heading, quote or rule.
+LINE_START = re.compile(r"^(\s*)(#{1,6}(?=\s|$)|>|(?:=+|-+)(?=\s*$))")
+
+
+def escape_line_starts(soup):
+    for text in soup.find_all(string=LINE_START):
+        before = text.previous_sibling
+        if text.parent.name in {"p", "li", "div", "blockquote"} and (before is None or before.name == "br") \
+                and text.find_parent("table") is None:
+            text.replace_with(LINE_START.sub(r"\1\\\2", text))
+
+
 def escape_markdown_text(soup):
     """Keep text such as "[x](javascript:...)" or a lone backtick literal, and targets and titles on one line."""
     for text in soup.find_all(string=re.compile(r"\][(:]|[`\\]|~~~")):
@@ -385,7 +397,7 @@ def unwrap_layout_tables(soup):
         own = [node for node in table.find_all(True) if node.find_parent("table") is table]
         cells = [node for node in own if node.name in {"td", "th"}]
         rows = [node for node in own if node.name == "tr"]
-        data = any(node.name in {"th", "caption", "thead"} for node in own)
+        data = table.get("role") == "table" or any(node.name in {"th", "caption", "thead"} for node in own)
         nested = any(id(parent) in layouts for parent in table.parents)
         plain = not any(map(spans, cells))
         if not (str(table.get("role", "")).lower() in {"presentation", "none"} or not data and (
@@ -530,11 +542,14 @@ class LocalHtmlConverter:
                                    if name in {"colspan", "rowspan", "href", "src", "alt", "start"}}
                 for inner in node(["span", "font"]):
                     inner.unwrap()
+                for row in node("tr"):
+                    row.insert_after("\n")
                 protect(node, str(node), preserved)
                 warnings.append("Complex table preserved as HTML to retain cell spans and nesting.")
             else:
                 tidy_table(soup, node)
         escape_markdown_text(soup)
+        escape_line_starts(soup)
         escape_tag_text(soup)
         try:
             markdown = MarkdownWriter(keep_data_uris=True, bullets="-").convert_soup(soup)

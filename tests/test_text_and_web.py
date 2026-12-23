@@ -55,8 +55,8 @@ def test_html_layout_tables_become_text_but_data_tables_do_not(tmp_path):
 def test_html_merged_table_keeps_only_meaningful_attributes(tmp_path):
     result = web(tmp_path, '<table class="wikitable" style="x"><tr><th colspan="2" class="c"><span class="s">H</span></th></tr>'
                            '<tr><td>1</td>\n\n<td><a href="https://e.org" title="t" class="l">2</a></td></tr></table>')
-    assert result.markdown == ('<table><tr><th colspan="2">H</th></tr><tr><td>1</td> '
-                               '<td><a href="https://e.org">2</a></td></tr></table>')
+    assert result.markdown == ('<table><tr><th colspan="2">H</th></tr>\n<tr><td>1</td> '
+                               '<td><a href="https://e.org">2</a></td></tr>\n</table>')
 
 
 def test_html_code_keeps_lines_language_and_list_position(tmp_path):
@@ -240,3 +240,10 @@ def test_a_declared_codec_that_is_no_text_encoding_is_ignored(tmp_path, label):
     source = tmp_path / "page.html"
     source.write_bytes(b'<meta charset="%s"><p>C:\\new and C:\\u0041</p>' % label.encode())
     assert ConverterRouter().convert(source).markdown.strip() == r"C:\new and C:\u0041"
+
+
+def test_html_line_starts_stay_text_and_marked_data_tables_stay_tables(tmp_path):
+    result = web(tmp_path, "<p># 5 apples</p><p>one<br>&gt; two</p><p>---</p>"
+                           '<table role="table"><tr><td>a<table><tr><td>b</td><td>c</td></tr></table></td><td>d</td></tr></table>')
+    assert "\\# 5 apples" in result.markdown and "\n\\> two" in result.markdown and "\n\\---" in result.markdown
+    assert "<table><tr><td>b</td><td>c</td></tr>" in result.markdown and "<td>d</td>" in result.markdown
