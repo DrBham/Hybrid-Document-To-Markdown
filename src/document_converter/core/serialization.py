@@ -22,8 +22,9 @@ def escape_tags(text: str) -> str:
 
 def unsafe_target(address: str) -> bool:
     """Whether a link or picture address runs code or makes Windows open a file or a share."""
-    address = re.sub(r"\\(?=[:/&#;])", "", html.unescape(address.lstrip("<")))
-    address = re.sub(r"[\x00-\x20\x7f-\xa0\u200b-\u200f\u2028\u2029\ufeff]", "", address).lower()
+    unseen = r"[\x00-\x20\x7f-\xa0\u200b-\u200f\u2028\u2029\ufeff]"
+    address = re.sub(r"\\(?=[:/&#;])", "", html.unescape(re.sub(unseen, "", address).lstrip("<")))
+    address = re.sub(unseen, "", address).lower()
     scheme = re.match(r"([a-z][a-z0-9+.-]*):", address)
     return address[:2] in {"\\\\", "/\\", "\\/"} or scheme is not None and (
         scheme[1] not in {"http", "https", "mailto"} and not re.match("data:image/(?:png|jpeg|gif|webp|bmp);", address))

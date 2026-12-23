@@ -8,13 +8,13 @@ from email.feedparser import BytesFeedParser
 from email.message import Message
 from html import escape, unescape
 import re
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import unquote, urljoin
 
 from bs4.element import Declaration, PreformattedString
 
 from . import embedded
 from .embedded import part_markdown, part_token
-from .local_html_converter import HIDDEN_STYLE, META_CHARSET, HtmlSoup
+from .local_html_converter import HIDDEN_STYLE, META_CHARSET, HtmlSoup, url_scheme
 from .office_package import DAMAGED
 from .plain_text import _RULE, _is_code, _join, _layouts, _unquoted, _wrap_width
 from ..core import progress
@@ -724,7 +724,7 @@ class _Page:
         for node in soup("frameset"):
             node.name = "div"
         self.show_pictures(soup, files, base)
-        if urlsplit(base).scheme in {"http", "https"}:
+        if url_scheme(base) in {"http", "https"}:
             for node in soup.find_all("a", href=True):
                 if not str(node["href"]).startswith("#"):
                     node["href"] = _joined(base, str(node["href"]))

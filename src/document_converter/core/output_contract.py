@@ -44,7 +44,8 @@ def finalize_result(
     source_warnings = tuple(result.warnings)
     if _CONTROL.search(result.markdown):
         # They break Markdown tools; one stray byte must not fail the whole file.
-        text = re.sub("[\x0b\x0c]", " ", result.markdown)  # these two keep words apart
+        # These two keep words apart, and a space keeps "<" and "img" apart, which nobody escaped as a tag.
+        text = re.sub(r"[\x0b\x0c]|(?<=[<\]&\\`~!])" + _CONTROL.pattern + "+", " ", result.markdown)
         result = replace(result, markdown=_CONTROL.sub("", text))
         source_warnings += ("NUL and other control characters in the source were removed.",)
     if _INTERNAL_PLACEHOLDER.search(result.markdown):

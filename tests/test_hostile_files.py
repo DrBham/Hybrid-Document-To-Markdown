@@ -2,6 +2,7 @@
 import base64
 import html
 import io
+import json
 import re
 import struct
 import time
@@ -268,6 +269,11 @@ def test_sheet_and_part_names(tmp_path):
 def test_a_malformed_address_costs_only_the_link(tmp_path):
     body = '<text:p>Isi <text:a xlink:href="http://[x">tautan</text:a></text:p>'
     assert "Isi tautan" in convert(opened(tmp_path, "a.odt", "text", body)).markdown
+    book = ('<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink"><body><section>'
+            '<p>Isi</p><image l:href="http://[x"/></section></body></FictionBook>')
+    assert "Isi" in convert(write(tmp_path, "a.fb2", book)).markdown
+    page = "MIME-Version: 1.0\nContent-Type: text/html\nContent-Location: http://[x\n\n<p>Isi <a href=b.html>tautan</a></p>"
+    assert "Isi" in convert(write(tmp_path, "a.mht", page)).markdown
 
 
 def test_picture_descriptions_do_not_name_folders(tmp_path):
@@ -446,6 +452,40 @@ def test_pictures_lose_place_and_author_but_not_their_turn(tmp_path):
     document.add_picture(photo)
     document.save(tmp_path / "a.docx")
     assert base64.b64encode(plain).decode() in convert(tmp_path / "a.docx").markdown
+
+
+def notebook(tmp_path, *cells):
+    return convert(write(tmp_path, "a.ipynb", json.dumps({"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": [
+        {"cell_type": "markdown", "metadata": {}, "source": cell} for cell in cells]}))).markdown
+
+
+@pytest.mark.parametrize("cell, expected", [
+    ("[![b](https://i.e/p.png)](https://e.org) x", "[b](https://e.org) ([Picture](https://i.e/p.png)) x"),
+    ("![](https://i.e/p.png)", "[Picture](https://i.e/p.png)"),
+    ("[ ![b](//i.e/p.png)", "[ b ([Picture](//i.e/p.png))"),
+    ("[![b][i]][l] ![i]\n\n[i]: https://i.e/p.png\n[l]: https://e.org",
+     "[b][l] ([Picture][i]) [i]\n\n[i]: https://i.e/p.png\n[l]: https://e.org"),
+    ("![b](img/p.png) [![b](img/p.png)](https://e.org)", "![b](img/p.png) [![b](img/p.png)](https://e.org)"),
+    ("![b](\\\\\\\\host\\share\\p.png)", "![b\\](\\\\\\\\host\\share\\p.png)"),
+])
+def test_pictures_of_a_notebook_are_not_loaded(tmp_path, cell, expected):
+    assert notebook(tmp_path, cell) == expected
+
+
+def test_a_notebook_cell_cannot_name_the_picture_of_another(tmp_path):
+    assert notebook(tmp_path, "![b][i]", "[i]: https://i.e/p.png").startswith("!\\[b][i]")
+
+
+@pytest.mark.parametrize("sign", ["\x01", "\x7f", "\0", "\x0c"])
+def test_removed_control_characters_join_nothing(tmp_path, sign):
+    texts = [text.replace("@", sign) for text in (
+        "<@img src=x onerror=alert(1)>", "\\@" + IMAGE, "[a]@(javascript:alert(1))", "[a](javascript&co@lon;alert(1))",
+        "[a](java@script:alert(1))", "!@[a](https://t.example/p.png)", "``@`\n" + IMAGE)]
+    page = "".join(f"<p>{html.escape(text)}</p>" for text in texts) + (
+        f"<table><tr><td rowspan=2><a href='java{sign}script:alert(1)'>k</a><td>v<tr><td>w</table><img src='java{sign}script:alert(1)' alt=k>")
+    assert active(convert(write(tmp_path, "a.html", page)).markdown) == []
+    for text in texts:
+        assert active(convert(write(tmp_path, "a.txt", text)).markdown) == []
 
 
 # Damage -----------------------------------------------------------------------------------

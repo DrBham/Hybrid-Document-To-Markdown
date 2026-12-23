@@ -169,6 +169,8 @@ _ATTRIBUTE = re.compile(rf"{_SPACE}([A-Za-z_:][\w.:-]*+)(?:{_SPACE}*+={_SPACE}*+
 _AUTOLINK = re.compile(r"<(?:([A-Za-z][A-Za-z0-9+.-]{1,31}):[^\s<>]*|[\w.!#$%&'*+/=?^`{|}~-]+@[\w.-]+)>")
 _TARGET = re.compile(r"\][(:]\s*(?:<([^<>\n]*)>|((?:[^\s()<>]|\([^\s()<>]*\))*))")
 _ADDRESS = re.compile(r"[(:]\s*+(?:<([^\n]{0,120})|(\S{0,120}))")
+_REFERENCE = re.compile(r"\]\[([^\[\]\n]*)\]|\]")
+_LINK_END = re.compile(r"""\](?:\[[^\[\]\n]*\]|\(\s*(?:<[^<>\n]*>|(?:[^\s()<>]|\([^\s()<>]*\))*)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\))""")
 _LABEL = re.compile(r"\[([^\[\]\n]{1,200})\]")
 _DEFINITION = re.compile(r"^ {0,3}\[([^\[\]\n]{1,200})\]:[ \t]*(.+)", re.M)
 _CLOSERS = (("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>"), ("<!", ">"))
@@ -189,11 +191,18 @@ def _attributes(tag):
 
 def _scheme(address):
     """The scheme a viewer could read into a target, however it is written; None when it cannot be told."""
-    plain = re.sub(r"[\x00-\x20]", "", re.sub(r"\\(?=[!-/:-@\[-`{-~])", "", unescape(address)))
+    named = unescape(address)
+    plain = re.sub(r"[\x00-\x20]", "", re.sub(r"\\(?=[!-/:-@\[-`{-~])", "", named))
+    if {named.lstrip()[:2], plain[:2]} & {"\\\\", "/\\", "\\/"}:
+        return "file"  # Windows signs in to the server of such a path as soon as something opens it
     match = re.match(r"([A-Za-z][A-Za-z0-9+.-]*):", plain)
     if match:
         return plain[:40].lower() if match[1].lower() == "data" else match[1].lower()
     return None if len(address) >= 120 and re.fullmatch(r"[A-Za-z0-9+.-]*", plain) else ""
+
+
+def _on_the_web(address):
+    return _scheme(address) in {"http", "https"} or unescape(address).lstrip().startswith("//")
 
 
 def _safe(scheme, picture=False):
@@ -357,7 +366,7 @@ class _Cleaner:
             elif mark == "<":
                 piece, end = self.tag(text, start)
             elif mark[-1] == "[":
-                brackets.append(mark[0] == "!")
+                brackets.append([mark[0] == "!", len(output) + 1, end, ""])
                 label = _LABEL.match(text, end - 1) if self.renamed else None
                 if label and label[1].casefold() in self.renamed:
                     new, end = f"[{self.renamed[label[1].casefold()]}]", label.end()
@@ -370,12 +379,33 @@ class _Cleaner:
                         piece = mark + label[1] + "]" + new
                         end += 2 * text.startswith("[]", end)
             elif mark == "]":
-                picture = brackets.pop() if brackets else False
+                picture, opened, inside, linked = brackets.pop() if brackets else (False, 0, 0, "")
                 if text[end:end + 1] in {"(", ":"}:
+                    remote = picture and _on_the_web(_address(text, start))
                     piece, end = self.target(text, start, picture)
+                elif picture:
+                    name = _REFERENCE.match(text, start)[1] or text[inside:start]
+                    remote = _on_the_web(self.labels.get(name.casefold(), ""))
+                    if name.casefold() not in self.labels:
+                        output[opened] = "!\\["  # another cell may define the label
+                else:
+                    remote = False
+                whole = _LINK_END.match(text, start) if remote or linked else None
+                if remote:  # as in web pages: a viewer would load the picture, and tell its server who reads this
+                    self.warn(LINKED_PICTURES)
+                    label = "" if text[inside:start].strip() else "Picture"
+                    if whole and brackets and not brackets[-1][0]:  # a link cannot stand in a link
+                        output[opened], piece, end = "", label, whole.end()
+                        brackets[-1][3] += f" ([Picture{whole[0]})"
+                    else:
+                        output[opened] = "[" + label
+                elif linked:
+                    if whole and piece != "\\]":
+                        piece, end = whole[0], whole.end()
+                    piece += linked
             output += text[position:start], piece
             position = end
-        return "".join(output) + text[position:]
+        return "".join(output) + text[position:] + "".join(linked for *_, linked in brackets)
 
     @staticmethod
     def disarm(text, start, end, less, bracket):

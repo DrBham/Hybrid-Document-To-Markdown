@@ -329,6 +329,7 @@ ACTIVE_TAGS = ["script", "style", "iframe", "object", "embed", "frame", "framese
 INERT_WRAPPERS = ["svg", "math", "form", "button", "select", "option", "textarea"]
 URL_ATTRIBUTES = {"href", "src", "xlink:href", "poster", "background", "cite"}
 SAFE_SCHEMES = {"http", "https", "mailto"}
+CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def sanitize_html(soup):
@@ -350,7 +351,10 @@ def sanitize_html(soup):
     for node in soup.find_all(True):
         for name in list(node.attrs):
             value = str(node.attrs[name]).strip()
-            scheme = url_scheme(value) if name.lower() in URL_ATTRIBUTES else ""
+            scheme = ""
+            if name.lower() in URL_ATTRIBUTES:
+                value = node.attrs[name] = CONTROL.sub("", value)  # "java\x01script:" would become a scheme later
+                scheme = url_scheme(value)
             if (name.lower().startswith("on") or name.lower() in {"action", "formaction", "srcdoc"}
                     or (scheme and scheme not in SAFE_SCHEMES
                         and not (scheme == "data" and value.lower().startswith("data:image/")))):

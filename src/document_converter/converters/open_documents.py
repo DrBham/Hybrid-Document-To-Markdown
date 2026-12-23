@@ -7,7 +7,7 @@ from html import escape
 from pathlib import Path
 import posixpath
 import re
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote
 from zipfile import ZipFile
 
 from bs4 import BeautifulSoup
@@ -71,10 +71,10 @@ def epub_to_html(source, folder, options):
         base = posixpath.dirname(rootfile.get("full-path"))
 
         def resolve(owner, address):
-            return posixpath.normpath(posixpath.join(owner, unquote(urlsplit(address).path)))
+            return posixpath.normpath(posixpath.join(owner, unquote(re.split("[?#]", address)[0])))
 
         items = {item.get("id"): item for item in package.iterfind(".//{*}manifest/{*}item")}
-        chapters = [resolve(base, items[ref.get("idref")].get("href"))
+        chapters = [resolve(base, items[ref.get("idref")].get("href") or "")
                     for ref in package.iterfind(".//{*}spine/{*}itemref") if ref.get("idref") in items]
         if "META-INF/encryption.xml" in names:
             locked = {unquote(node.get("URI", "")) for node in _parse(archive.read("META-INF/encryption.xml")).iter("{*}CipherReference")}

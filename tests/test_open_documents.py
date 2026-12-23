@@ -162,11 +162,12 @@ def test_locked_and_unreadable_files_say_so(tmp_path, suffix):
     with pytest.raises(UnsupportedSource, match="password"):
         convert(tmp_path / ("x" + suffix), "", parts={"META-INF/manifest.xml": manifest})
     path = tmp_path / ("y" + suffix)
-    with ZipFile(path, "w") as archive:
-        archive.writestr("mimetype", "application/vnd.oasis.opendocument." + {".odt": "text", ".ods": "spreadsheet", ".odp": "presentation"}[suffix])
-        archive.writestr("content.xml", "not XML")
-    with pytest.raises(UnsupportedSource, match="damaged"):
-        ConverterRouter().convert(path)
+    for data in ("not XML", content("").partition(" xmlns:text")[0]):
+        with ZipFile(path, "w") as archive:
+            archive.writestr("mimetype", "application/vnd.oasis.opendocument." + {".odt": "text", ".ods": "spreadsheet", ".odp": "presentation"}[suffix])
+            archive.writestr("content.xml", data)
+        with pytest.raises(UnsupportedSource, match="damaged"):
+            ConverterRouter().convert(path)
 
 
 @pytest.mark.parametrize("depth", [150, 3000])

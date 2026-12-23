@@ -3,7 +3,7 @@ from base64 import b64decode
 from html import escape
 from html.entities import html5
 import re
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote
 from zipfile import BadZipFile, ZipFile
 
 from lxml import etree
@@ -13,6 +13,7 @@ from ..core.encoding import declared_encoding, decode_text
 from ..core.models import UnsupportedSource
 from ..embedded_media.pictures import save_picture
 from .embedded import part_token
+from .local_html_converter import url_scheme
 from .office_package import DAMAGED, check_archive
 
 XML_ENCODING = re.compile(rb"<\?xml[^>]*?encoding\s*=\s*[\"']([A-Za-z0-9_.:-]+)")
@@ -131,7 +132,7 @@ class _Book:
 
     def picture(self, node):
         address, alt = _href(node), node.get("alt") or node.get("title") or ""
-        if urlsplit(address).scheme in {"http", "https"}:
+        if url_scheme(address) in {"http", "https"}:
             return f'<img src="{escape(address)}" alt="{escape(alt or "Image")}">'
         key = unquote(address.lstrip("#"))
         if key not in self.saved:

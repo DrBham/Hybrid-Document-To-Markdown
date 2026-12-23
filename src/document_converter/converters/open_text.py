@@ -887,7 +887,8 @@ def odf_to_html(source, folder, options):
         if content & {"office:presentation", "office:drawing"}:
             reader = OpenSlides(package, folder, options)
         elif "office:text" not in content:
-            raise UnsupportedSource("This OpenDocument type is not supported; use a text document, spreadsheet, or presentation.")
+            raise UnsupportedSource(DAMAGED if package.damaged else
+                                    "This OpenDocument type is not supported; use a text document, spreadsheet, or presentation.")
         blocks = reader.convert()
     notes = [note[5].upper() + note[6:] if note.startswith("Word ") else note.replace("Word ", "") for note in reader.warnings]
     if package.damaged:

@@ -4,7 +4,7 @@ from shutil import copyfile
 from tempfile import TemporaryDirectory
 
 from .base_converter import BaseConverter
-from .models import ConversionResult, UnsupportedSource
+from .models import TOO_LARGE, ConversionResult, UnsupportedSource
 from .validator import SUPPORTED_FORMATS, validate_file
 from .options import ConversionOptions
 from .output_contract import finalize_result
@@ -95,7 +95,7 @@ class _LazyConverter:
     def convert(self, path):
         if self.extension in PLAIN:
             return self._parse(path, self.extension, self.options)
-        from ..converters.office_package import DAMAGED, REPAIRED, ZIPPED, check_archive, real_format, repaired_package
+        from ..converters.office_package import DAMAGED, LOCKED, REPAIRED, ZIPPED, check_archive, real_format, repaired_package
         kind, source, notes, options = real_format(path, self.extension), path, [], self.options
         with TemporaryDirectory(prefix="hybrid-source-", ignore_cleanup_errors=True) as folder:  # a parser that failed may hold a file
             if kind != self.extension:
@@ -116,8 +116,10 @@ class _LazyConverter:
                     raise
                 try:
                     result = self._read(kind, copy, Path(folder), options)
-                except (UnsupportedSource, MemoryError):
+                except MemoryError:
                     raise
+                except UnsupportedSource as refusal:  # what the mended copy lacks was lost with the damage
+                    raise refusal if str(refusal) in {LOCKED, TOO_LARGE} else UnsupportedSource(DAMAGED) from exc
                 except Exception:
                     raise UnsupportedSource(DAMAGED) from exc
                 notes.append(REPAIRED)
