@@ -301,7 +301,7 @@ def test_valid_empty_office_or_pdf_has_no_invented_content(tmp_path, extension):
     assert result.source_format == extension
     assert "00123" not in result.markdown and "base64" not in result.markdown
     if extension == "pdf":
-        assert any("text layer" in warning for warning in result.warnings)
+        assert any("No text was found" in warning for warning in result.warnings)
 
 
 def test_malformed_structured_source_is_preserved(tmp_path):

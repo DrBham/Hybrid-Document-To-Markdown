@@ -31,6 +31,10 @@ MIME_TYPES = {
 }
 
 
+_RESERVE = 64 * 1024  # room for the names of the pictures
+_NO_ROOM = "The Markdown file reached its size limit: the pictures that did not fit are named in their place."
+
+
 def encode_image_data_uri(image_path: Path) -> str:
     """Encode one supported image as a self-contained data URI."""
 
@@ -69,8 +73,6 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
         if base_result.inline_images or base_result.page_media_slots or (file_path.suffix.lower() == ".xlsx" and self.options.sheets):
             return self._place_media(file_path, base_result)
         if file_path.suffix.lower() == ".pdf":
-            if not base_result.markdown.strip():
-                warnings.append("No PDF text layer was extracted. Images are not OCR text.")
             if self.options.pdf_mode == "images":
                 warnings.append("PDF image extraction may re-encode images and omit masks/vector artwork; use pages mode for page appearance.")
             warnings.append("PDF reading order and complex tables require source review.")
@@ -81,9 +83,11 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
             used = len(base_result.markdown.encode("utf-8"))
             for image in images:
                 expected = 4 * ((image.path.stat().st_size + 2) // 3)
-                if used + expected > self.options.max_output_bytes:
-                    raise UnsupportedSource(TOO_LARGE)
-                section = _render_image(image)
+                if used + expected > self.options.max_output_bytes - _RESERVE:
+                    warnings.append(_NO_ROOM)
+                    section = f"[Picture left out: {_safe_alt_text(image.context)}]"
+                else:
+                    section = _render_image(image)
                 used += len(section.encode("utf-8"))
                 sections.append(section)
 
@@ -136,8 +140,9 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
             if key not in uri_cache:
                 data = without_metadata(data)
                 expected = 4 * ((len(data) + 2) // 3)
-                if used + expected > self.options.max_output_bytes:
-                    raise UnsupportedSource(TOO_LARGE)
+                if used + expected > self.options.max_output_bytes - _RESERVE:
+                    warnings.append(_NO_ROOM)
+                    return f"[Picture left out: {_safe_alt_text(label)}]"
                 uri_cache[key] = f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
                 used += expected
             if as_html:
@@ -161,6 +166,8 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
             else:
                 written[item.token] = rendered
 
+        if self.options.pdf_mode == "images":
+            self._extractor.scanned_pages = {slot.page for slot in result.page_media_slots if slot.bbox is None}
         with TemporaryDirectory(prefix="hybrid-document-media-") as temporary:
             images = self._extractor.extract(file_path, Path(temporary))
             warnings.extend(getattr(self._extractor, "warnings", ()))

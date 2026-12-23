@@ -28,7 +28,7 @@ UNUSED_MODULES = (
     "tkinter", "pytest", "_pytest", "unittest", "doctest", "pydoc", "pydoc_data", "pdb", "asyncio", "multiprocessing", "xmlrpc",
     "ssl", "_ssl", "_hashlib", "_pydecimal", "_pydatetime", "numpy", "cryptography", "defusedxml", "PySide6.QtNetwork",
     "PySide6.QtSvg", "PIL.ImageQt", "PIL.ImageTk", "PIL.AvifImagePlugin", "PIL._imagingcms", "PIL._imagingft", "PIL._avif",
-    "lxml.html", "lxml.objectify", "lxml.isoschematron", "lxml.doctestcompare",
+    "onnxruntime", "lxml.html", "lxml.objectify", "lxml.isoschematron", "lxml.doctestcompare",
 )
 # Collected with Qt whether or not something uses them: software OpenGL, translations,
 # network, a second drawing engine, and picture formats other than the built-in PNG.
@@ -39,6 +39,13 @@ UNUSED_FILES = (
     "PySide6/Qt6Svg.dll", "PySide6/QtNetwork.pyd", "PySide6/QtSvg.pyd", "libcrypto-3.dll", "libcrypto-3-x64.dll",
     "libssl-3.dll", "libssl-3-x64.dll", "numpy.libs", "pdfminer/cmap",
 )
+
+
+def text_recognition() -> Path:
+    """The library that runs the models in assets/ocr; its Python package would bring NumPy along."""
+    from importlib.util import find_spec
+
+    return Path(find_spec("onnxruntime").origin).parent / "capi" / "onnxruntime.dll"
 
 
 def icon() -> Path:
@@ -100,6 +107,7 @@ def build() -> Path:
         "--distpath", str(DIST), "--workpath", str(BUILD / "pyinstaller"), "--specpath", str(BUILD),
         "--paths", str(ROOT / "src"), "--icon", str(icon()), "--version-file", str(version_file()),
         "--add-data", f"{ROOT / 'assets'};assets", "--add-data", f"{character_maps()};assets",
+        "--add-binary", f"{text_recognition()};PySide6",  # the C++ library it needs is there; not every Windows has one
         # Data files loaded at runtime by parsers.
         "--collect-data", "pptx",
         "--collect-binaries", "pypdfium2_raw", "--collect-data", "pypdfium2_raw",
@@ -120,6 +128,7 @@ def build() -> Path:
     with Image.open(logo) as picture:
         small = picture.resize((256, 256), Image.Resampling.LANCZOS)
     small.save(logo, optimize=True)
+    shutil.copy2(text_recognition().parents[1] / "ThirdPartyNotices.txt", folder / "ONNX_RUNTIME_NOTICES.txt")
     for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(ROOT / name, folder / name)
     return folder

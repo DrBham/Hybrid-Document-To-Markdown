@@ -9,10 +9,12 @@ import statistics
 from uuid import uuid4
 
 from ..core import progress
-from ..core.models import ConversionResult, PageMediaSlot
+from ..core.models import ConversionResult, PageMediaSlot, UnsupportedSource
 from ..core.serialization import fenced
-from .pdf_speed import pdfplumber, read_objects, unlocked
+from .office_package import DAMAGED
 from .pdf_regions import _column_boxes, _is_text_columns, _page_turn, _sideways_lines, _slanted, _turned_back
+from .pdf_scans import fills_page, is_scan, read_scan
+from .pdf_speed import pdfplumber, read_objects, unlocked
 from .pdf_tables import _aligned_tables, _render_table, _stitch_continued_tables, _table_blocks, _TableBlock
 from .pdf_text import (
     _BULLETS, _CJK, _LIST_MARKER, _MARKS, _TEX_LIGATURES, _TEX_TEXT, _WORD, _annotation_markdown, _finish, _font_style,
@@ -58,6 +60,7 @@ def _line_facts(line):
     facts["size"] = size
     facts["bold"] = sum(bold for bold, _mono in styles) / len(fonts) >= 0.8
     facts["mono"] = all(mono for _bold, mono in styles)
+    facts["scan"] = fonts[0].startswith("OCR")
     text = line["text"].strip()
     if facts["mono"]:
         # Fixed-width text: rebuild indentation and column gaps from the character grid.
@@ -117,7 +120,8 @@ def _breaks(line, following, limit):
     # Prose pasted with its own line ends is ragged, but it goes on in lower case.
     prose = line["text"].count(" ") > 2 and following["text"][:1].islower() and re.match(
         r"[^\W\d_]+[,;.]?(?:\s|$)", following["text"])
-    return not prose and (
+    # On a scan, rows of a label and its value far to the right do not run on.
+    return line["scan"] and line["gaps"] and following["gaps"] and line["text"].count(" ") < 12 or not prose and (
         line["x1"] + 0.75 * line["size"] + following["first"] < limit
         or (abs(line["x1"] - following["x1"]) < 2 and following["x0"] - line["x0"] > 3 * line["size"])
     )
@@ -330,7 +334,7 @@ class LayoutPdfConverter:
             try:
                 return self._plain_text(source)
             except pdfium.PdfiumError:
-                raise exc from None
+                raise UnsupportedSource(DAMAGED) from exc
 
     def _plain_text(self, source):
         import pypdfium2 as pdfium
@@ -359,7 +363,7 @@ class LayoutPdfConverter:
         if unreadable:
             warnings.append(f"PDF page(s) {', '.join(map(str, unreadable))} could not be loaded and were left out.")
         if not sections:
-            warnings.append("No PDF text layer was extracted. Images are not OCR text.")
+            warnings.append("No text was found in this file.")
         return ConversionResult(source, "pdf", _finish("\n\n".join(sections)), tuple(warnings))
 
     @staticmethod
@@ -384,7 +388,13 @@ class LayoutPdfConverter:
     def _read_page(self, page, number, pdfium_document, counts, media_slots, turned=False):
         page._objects = read_objects(page)
         chars = [c for c in page.chars if c.get("text", "")]
-        turn = 0 if turned else _page_turn(chars)
+        scan = not turned and pdfium_document is not None and is_scan(page, chars, pdfium_document)
+        if scan:
+            read = read_scan(page, pdfium_document, number - 1, counts)
+            counts["ocr_pages"] += read
+            scan = read or fills_page(page) and not any(c["text"].strip() for c in chars)
+            chars = page.chars
+        turn = 0 if turned or scan else _page_turn(chars)
         if turn:  # a page set sideways: read it the way a reader would turn it
             counts["rotated_pages"] += 1
             slots = len(media_slots)
@@ -410,7 +420,7 @@ class LayoutPdfConverter:
         table_blocks = _table_blocks(page, number, words, counts, self.options)
 
         image_blocks: list[tuple[float, float, str]] = []
-        if self.options.pdf_mode == "images":
+        if self.options.pdf_mode == "images" and not scan:
             for image in page.images:
                 bbox = (
                     float(image["x0"]),
@@ -523,7 +533,7 @@ class LayoutPdfConverter:
             annots = []
             counts["bad_annotations"] += 1
         extras = _annotation_markdown(annots, page) if annots else ""
-        fallback = self._pdfium_text(pdfium_document, number - 1, groups)
+        fallback = None if scan else self._pdfium_text(pdfium_document, number - 1, groups)
         if fallback is not None:
             counts["fallback_pages"] += 1
             groups = [[(0.0, 0.0, fallback)]] + without_text()
@@ -531,7 +541,7 @@ class LayoutPdfConverter:
             counts["annotated_pages"] += 1
             groups.append([(page.height, 0.0, extras)])
         token = None
-        if self.options.pdf_mode == "pages":
+        if self.options.pdf_mode == "pages" or (scan and self.options.pdf_mode == "images"):
             token = "HYBRIDPAGE" + uuid4().hex.upper()
             media_slots.append(PageMediaSlot(token, number))
         sizes = [float(c["size"]) for c in inked]
@@ -655,8 +665,23 @@ class LayoutPdfConverter:
                 f"Left out {running} page number(s) and repeated header/footer line(s); "
                 "a repeated line is kept where it first appears."
             )
+        if counts["ocr_pages"]:
+            warnings.append(
+                f"{counts['ocr_pages']} page(s) are pictures of text and were read by text recognition (OCR). "
+                "Check names, numbers and amounts against the pictures."
+            )
+        if counts["unread_pages"]:
+            warnings.append(
+                f"Text recognition could not read much of {counts['unread_pages']} page(s): the text is faint, handwritten, "
+                "or in a script other than Latin, Chinese or Japanese. See the pictures."
+            )
+        if counts["failed_pages"]:
+            warnings.append(
+                f"Text recognition did not work for {counts['failed_pages']} page(s): too little memory is free, or this computer "
+                "is too old for it. They are kept as pictures; close other programs and convert again."
+            )
         if not sizes:
-            warnings.append("No PDF text layer was extracted. Images are not OCR text.")
+            warnings.append("No text was found in this file.")
         if counts["two_column_pages"]:
             warnings.append(
                 f"Detected multiple text columns on {counts['two_column_pages']} PDF page(s) from page "
@@ -667,7 +692,7 @@ class LayoutPdfConverter:
         if unmapped:
             warnings.append(
                 f"{unmapped} PDF character(s) have no Unicode mapping in their font and appear "
-                "as (cid:N); that text cannot be recovered without OCR."
+                "as (cid:N); that text could not be recovered."
             )
         return ConversionResult(
             source,

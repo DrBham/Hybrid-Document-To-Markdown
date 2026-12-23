@@ -152,7 +152,7 @@ def test_pdf_modes(tmp_path, mode):
     Image.new("RGB", (16, 12), "red").save(source, format="PDF")
     result = ConverterRouter(options=ConversionOptions(pdf_mode=mode)).convert(source)
     assert ("data:image/" in result.markdown) == (mode != "text")
-    assert any("text layer" in warning for warning in result.warnings)
+    assert any("No text was found" in warning for warning in result.warnings)
 
 
 def test_pdf_pixel_budget(tmp_path):
@@ -173,8 +173,8 @@ def test_pdf_oversized_image_keeps_text(tmp_path):
     result = ConverterRouter(options=options).convert(source)
     assert "Kept text" in result.markdown
     image_only = ConverterRouter(options=options).convert(tmp_path / "image.pdf")
-    assert "data:image/" not in image_only.markdown
-    assert any("left out" in warning for warning in image_only.warnings)
+    assert "data:image/" in image_only.markdown  # a page that is one picture is drawn smaller
+    assert len(image_only.markdown) < 2000
 
 
 def test_cancel_remaining_files_and_restart(tmp_path):

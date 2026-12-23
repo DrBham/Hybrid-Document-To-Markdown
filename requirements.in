@@ -16,7 +16,6 @@ xlrd
 
 # Text in scans and photos (OCR)
 onnxruntime
-numpy
 
 # PDF and pictures
 pdfplumber

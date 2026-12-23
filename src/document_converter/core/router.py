@@ -40,8 +40,6 @@ def _reader(kind):
         from ..converters.notebook import notebook_to_html as read
     elif kind == ".fb2":
         from ..converters.fiction_book import fb2_to_html as read
-    elif kind in PICTURES:
-        raise UnsupportedSource("This file is a picture, and this version does not read the text in pictures.")
     else:
         read = None
     return read
@@ -72,6 +70,8 @@ def _parser(kind):
         from ..converters.local_html_converter import LocalHtmlConverter as parser
     elif kind == ".pdf":
         from ..converters.layout_pdf import LayoutPdfConverter as parser
+    elif kind in PICTURES:
+        from ..converters.pictures import PictureConverter as parser
     else:
         from ..converters.semantic_office import SemanticOfficeConverter as parser
     return parser

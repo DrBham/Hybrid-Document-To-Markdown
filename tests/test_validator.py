@@ -26,6 +26,7 @@ EXPECTED_FORMATS = {
     ".odt", ".ods", ".odp", ".epub", ".tsv", ".xhtml",
     ".doc", ".dot", ".xls", ".xlt", ".xlsb", ".ppt", ".pps", ".pot",
     ".rtf", ".eml", ".msg", ".mht", ".mhtml", ".ipynb", ".fb2",
+    ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".gif",
 }
 
 

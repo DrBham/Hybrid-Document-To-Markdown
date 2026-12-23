@@ -24,6 +24,12 @@ else:
         made = Path(tempfile.mkdtemp(prefix=case + "-"))
         source = build(made, case)[0]
         (samples / source.name.replace("fixture", case)).write_bytes(source.read_bytes())
+    from PIL import Image, ImageDraw, ImageFont
+
+    scan = Image.new("RGB", (900, 300), "white")
+    ImageDraw.Draw(scan).text((60, 100), "Undangan rapat anggota", fill="black", font=ImageFont.load_default(40))
+    scan.save(samples / "scan.png")
+    scan.save(samples / "scan.pdf", resolution=100)
 
 try:
     code = subprocess.run([str(exe), "--self-test"], timeout=60).returncode
@@ -42,6 +48,8 @@ for source in sorted(samples.iterdir()):
         response = json.loads((Path(folder) / "response.json").read_text(encoding="utf-8"))
         markdown = Path(folder) / "document.md"
         ok = "error" not in response and markdown.exists() and markdown.stat().st_size > 0
+        if ok and source.stem == "scan":
+            ok = "Undangan rapat anggota" in markdown.read_text(encoding="utf-8")
         failures += not ok
         detail = response.get("error", f"{markdown.stat().st_size if markdown.exists() else 0} bytes")
         print(f"{'ok' if ok else 'FAIL'}  {time.perf_counter() - started:5.1f}s  {source.name}  {detail}")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import posixpath
 import zlib
@@ -28,6 +29,42 @@ class ExtractedImage:
     bbox: tuple[float, float, float, float] | None = None
 
 
+def _scanned_page(page, prefix: Path, max_pixels: int) -> Path | None:
+    """Write a scanned page as one small picture; None when PDFium cannot draw it.
+
+    A page that is one JPEG keeps the bytes of the scanner, black and white stays that.
+    """
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as raw
+    from ..converters.pdf_scans import safe_pictures
+
+    try:
+        if not safe_pictures(page):
+            return None
+        pictures = list(page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE]))
+        a, b, c, d, *_place = pictures[0].get_matrix().get() if pictures else (0,) * 6
+        if (len(pictures) == 1 and pictures[0].get_filters() == ["DCTDecode"] and not page.get_rotation()
+                and min(a, d) > 0 and abs(b) + abs(c) < 0.05 * a and math.prod(pictures[0].get_px_size()) <= max_pixels):
+            pictures[0].extract(prefix)
+            return prefix.with_suffix(".jpg")
+        ink_only = bool(pictures) and all(picture.get_metadata().bits_per_pixel == 1 for picture in pictures)
+        width, height = page.get_size()
+        longest = max((max(picture.get_px_size()) for picture in pictures), default=2000)
+        scale = min(longest, 3500 if ink_only else 2000) / max(width, height)
+        bitmap = page.render(scale=min(scale, math.sqrt(max_pixels / (width * height))))
+        try:
+            picture = bitmap.to_pil()
+            if ink_only:
+                picture.convert("L").point(lambda value: 255 * (value > 127)).convert("1").save(prefix.with_suffix(".png"))
+                return prefix.with_suffix(".png")
+            picture.convert("RGB").save(prefix.with_suffix(".jpg"), quality=80)
+            return prefix.with_suffix(".jpg")
+        finally:
+            bitmap.close()
+    except (pdfium.PdfiumError, OSError, ValueError):
+        return None
+
+
 class DocumentImageExtractor:
     """Extract OOXML media or render PDF pages into a temporary directory."""
 
@@ -46,6 +83,7 @@ class DocumentImageExtractor:
         self._pdf_renderer = pdf_renderer or self._render_pdf_pages
         # Media left out of the last extract(); the text is still converted.
         self.warnings: list[str] = []
+        self.scanned_pages: set[int] = set()  # pages of a PDF that go out as one picture
 
     def extract(self, source: Path, output_directory: Path) -> tuple[ExtractedImage, ...]:
         self.warnings = []
@@ -159,6 +197,11 @@ class DocumentImageExtractor:
                 try:
                     if self.options.pdf_mode == "images":
                         import pypdfium2.raw as raw
+                        if page_index + 1 in self.scanned_pages:
+                            picture_path = _scanned_page(page, target.with_suffix(""), self.options.max_page_pixels)
+                            if picture_path is not None:
+                                extracted.append(ExtractedImage(picture_path, f"Page {page_index + 1}", page_index + 1))
+                                continue
                         for index, obj in enumerate(page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE]), 1):
                             label = f"PDF page {page_index + 1}, image {index}"
                             # JPEG 2000 is never embedded, and PDFium's JPX decoder can abort the
@@ -198,9 +241,11 @@ class DocumentImageExtractor:
                                         f"{label} uses an unsupported encoding ({image_path.suffix}) and was left out."
                                     )
                                     continue
+                                if total_bytes + image_path.stat().st_size > self.options.max_uncompressed_bytes:
+                                    self.warnings.append(f"{label} was left out: the pictures of this file are too large.")
+                                    image_path.unlink()
+                                    continue
                                 total_bytes += image_path.stat().st_size
-                                if total_bytes > self.options.max_uncompressed_bytes:
-                                    raise ValueError("PDF images exceed media budget")
                                 left, bottom, right, top = obj.get_bounds()
                                 page_height = page.get_size()[1]
                                 bbox = (
@@ -216,7 +261,6 @@ class DocumentImageExtractor:
                                     bbox,
                                 ))
                         continue
-                    import math
                     width, height = page.get_size()
                     if math.ceil(width * 2) * math.ceil(height * 2) > self.options.max_page_pixels:
                         self.warnings.append(f"PDF page {page_index + 1} exceeds max_page_pixels; its image was left out.")
