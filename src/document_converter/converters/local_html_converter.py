@@ -1,17 +1,18 @@
 """Semantic HTML conversion with local assets and untouched pre blocks."""
-from collections import Counter
 import html
 from os.path import normpath
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse, urlsplit
+from functools import lru_cache
 import re
 from uuid import uuid4
 
 from bs4 import BeautifulSoup, NavigableString
-from bs4.element import CData, PreformattedString, RubyParenthesisString, RubyTextString
-from markdownify import MarkdownConverter, chomp
+from bs4.element import CData, Comment, Doctype, PreformattedString, RubyParenthesisString, RubyTextString
+from markdownify import MarkdownConverter, chomp, re_extract_newlines, re_html_heading
 
 from . import soup_speed  # noqa: F401 -- quicker searches for every converter that uses a soup
+from ..core import progress
 from ..core.encoding import declared_encoding, decode_text
 from ..core.models import TOO_LARGE, ConversionResult, UnsupportedSource
 from ..core.serialization import ENTITY, TAG_LIKE, escape, escape_inline, escape_text, fenced, following, without_path
@@ -32,6 +33,10 @@ _CELL, _ROWS = ({"td", "th"}, {"table"}), ({"thead", "tbody", "tfoot"}, {"table"
 OMITTED_END = {"li": _ITEM, "dt": _TERM, "dd": _TERM, "td": _CELL, "th": _CELL, "tr": ({"tr"}, {"table"}),
                "thead": _ROWS, "tbody": _ROWS, "tfoot": _ROWS, "option": ({"option"}, {"select"})}
 
+# Readers put this between the chapters, sheets or slides of a page they write: each part converts
+# on its own, so a long book needs neither the time nor the memory of one giant page.
+PART = f"<!--{uuid4().hex}-->"
+
 
 # Browsers stop at 512 levels; deeper trees make every search slow and end in a RecursionError.
 MAX_DEPTH = 300
@@ -41,8 +46,12 @@ class HtmlSoup(BeautifulSoup):
     """html.parser nests <li>a<li>b; end the first item as browsers do."""
 
     too_deep = False
+    _tags = 0
 
     def handle_starttag(self, name, *args, **kwargs):
+        self._tags += 1
+        if self._tags % 5000 == 0:
+            progress.report(0, 1)
         if len(self.tagStack) > MAX_DEPTH:  # what is still deeper stands side by side
             self.endData()
             self.popTag()
@@ -80,6 +89,23 @@ def url_scheme(address):
         return "invalid"  # e.g. "http://[x"
 
 
+@lru_cache(maxsize=256)
+def _trims(name):
+    """Whether white space at the edges inside this tag means nothing."""
+    return name is not None and (re_html_heading.match(name) is not None or name in {
+        "p", "blockquote", "article", "div", "section", "ol", "ul", "li", "dl", "dt", "dd",
+        "table", "thead", "tbody", "tfoot", "tr", "td", "th"})
+
+
+def item_number(node, numbers):
+    """The place of a list item among its siblings; ``numbers`` keeps the counts of each list."""
+    parent = node.parent
+    if id(parent) not in numbers:
+        items = (child for child in parent.contents if child.name == "li")
+        numbers[id(parent)] = {id(child): number for number, child in enumerate(items, 1)}
+    return numbers[id(parent)][id(node)]
+
+
 class OfficeWriter(MarkdownConverter):
     """Link, picture and checkbox rules adapted from Microsoft MarkItDown 0.1.9 (MIT, (c) Microsoft Corporation)."""
 
@@ -87,15 +113,73 @@ class OfficeWriter(MarkdownConverter):
         heading_style = "atx"
         keep_data_uris = False
 
+    def __init__(self, **options):
+        super().__init__(**options)
+        self._numbers, self._tags = {}, 0
+
+    def process_tag(self, node, parent_tags=None):
+        """The rules of markdownify in one pass per tag, without its searches through parents and siblings."""
+        self._tags += 1
+        if self._tags % 5000 == 0:
+            progress.report(0, 1)
+        name, parent_tags = node.name, parent_tags or set()
+        inner = parent_tags | {name}
+        if name in {"td", "th"} or re_html_heading.match(name):
+            inner.add("_inline")
+        if name in {"pre", "code", "kbd", "samp"}:
+            inner.add("_noformat")
+        trims, keep = _trims(name), "pre" in inner
+        parts = [""]  # so the first look back works
+        for child in node.contents:
+            if isinstance(child, NavigableString):
+                if isinstance(child, (Comment, Doctype)):
+                    continue
+                before, after = child.previous_sibling, child.next_sibling
+                left = trims and not before or before is not None and (_trims(before.name) or before.name == "pre")
+                right = trims and not after or after is not None and (_trims(after.name) or after.name == "pre")
+                if (left or right) and not child.strip():
+                    continue
+                text = self.process_text(child, inner, left, right)
+            else:
+                text = self.process_tag(child, inner)
+            if not text:
+                continue
+            if keep:
+                parts.append(text)
+                continue
+            leading, content, trailing = re_extract_newlines.match(text).groups()
+            if parts[-1] and leading:
+                leading = "\n" * min(2, max(len(parts.pop()), len(leading)))
+            parts += leading, content, trailing
+        text = "".join(parts)
+        convert = self.get_conv_fn_cached(name)
+        return text if convert is None else convert(node, text, parent_tags=parent_tags)
+
+    def process_text(self, el, parent_tags, left, right):
+        text = str(el)
+        if "pre" not in parent_tags:
+            text = re.sub(r"[\t ]+", " ", re.sub(r"[\t \r\n]*[\r\n][\t \r\n]*", "\n", text))
+        if "_noformat" not in parent_tags:
+            text = self.escape(text, parent_tags)
+        if left:
+            text = text.lstrip(" \t\r\n")
+        return text.rstrip() if right else text
+
     def convert_li(self, el, text, parent_tags):
-        parent = el.parent
-        if parent is None or parent.name != "ol":
-            return super().convert_li(el, text, parent_tags)
-        # The number stays at the item: markdownify counts all items before each one again.
-        before, start = el.find_previous_sibling("li"), str(parent.get("start"))
-        el.number = before.number + 1 if before else int(start) if re.fullmatch("[0-9]{1,9}", start) else 1
-        bullet, text = f"{el.number}. ", (text or "").strip()
-        return bullet + re.sub(r"\n(?=.)", "\n" + " " * len(bullet), text) + "\n" if text else "\n"
+        text = (text or "").strip()
+        if not text:
+            return "\n"
+        mark = "- "
+        if el.parent is not None and el.parent.name == "ol":
+            start = str(el.parent.get("start") or "")
+            mark = f"{(int(start) if start.isdecimal() and len(start) < 10 else 1) + item_number(el, self._numbers) - 1}. "
+        return mark + re.sub(r"\n(?=[^\n])", "\n" + " " * len(mark), text) + "\n"
+
+    def convert_tr(self, el, text, parent_tags):
+        before = el.previous_sibling
+        while before is not None and before.name is None:
+            before = before.previous_sibling
+        return super().convert_tr(el, text, parent_tags) if before is None else "|" + text + "\n"
 
     def convert_a(self, el, text, parent_tags):
         prefix, suffix, text = chomp(text)
@@ -519,7 +603,7 @@ def tidy_table(soup, table):
     for row in table("tr"):
         if row.find(["td", "th"]) is None:
             row.unwrap()
-    rows = table("tr")
+    rows, numbers = table("tr"), {}
     for node in list(table.children):
         if node.name != "tr":  # caption and stray text
             if node.name == "caption":
@@ -533,11 +617,9 @@ def tidy_table(soup, table):
                 cell.name = "th"
         for _ in range(width - len(cells)):
             row.append(soup.new_tag(cells[-1].name))
-        numbers = Counter()
         for node in [node for cell in cells for node in cell(BLOCKS)]:
             if node.name == "li":
-                numbers[id(node.parent)] += 1
-                node.insert(0, f"{numbers[id(node.parent)]}. " if node.parent.name == "ol" else "- ")
+                node.insert(0, f"{item_number(node, numbers)}. " if node.parent.name == "ol" else "- ")
             node.insert_before(soup.new_tag("br"))
             node.insert_after(soup.new_tag("br"))
         for node in row(BLOCKS):
@@ -551,15 +633,31 @@ class LocalHtmlConverter:
     def convert(self, source: Path):
         data = source.read_bytes()
         text, decode_warning = decode_text(data, self.options.encoding, declared_encoding(data, META_CHARSET))
-        soup = HtmlSoup(closed_markup(text), "html.parser")
-        title = " ".join(soup.title.get_text().split()) if soup.title else ""
-        if soup.title:
-            soup.title.decompose()  # outside <head> the writer would print it as body text
-        warnings, preserved = [], {}
-        if decode_warning:
-            warnings.append(decode_warning)
-        if soup.too_deep:
-            warnings.append("The page nests too deeply; its innermost parts were written side by side.")
+        warnings, sections, self._media, title, heading = [decode_warning] if decode_warning else [], [], 0, "", None
+        parts = text.split(PART)
+        del data, text
+        for number, part in enumerate(parts):
+            parts[number] = ""  # the memory of a long book
+            with progress.inside_a_part():
+                soup = HtmlSoup(closed_markup(part), "html.parser")
+                if soup.too_deep:
+                    warnings.append("The page nests too deeply; its innermost parts were written side by side.")
+                if number == 0 and soup.title:
+                    title = " ".join(soup.title.get_text().split())
+                    soup.title.decompose()  # outside <head> the writer would print it as body text
+                markdown, first = self._part(soup, source, warnings)
+            heading = first if heading is None else heading
+            if markdown:
+                sections.append(markdown)
+            if len(parts) > 1:  # the reader that wrote the parts counted them once already
+                progress.report(len(parts) + number + 1, 2 * len(parts))
+        if title and (not heading or heading not in title):
+            sections.insert(0, f"# {escape_inline(title)}")
+        return ConversionResult(source, source.suffix[1:], "\n\n".join(sections), tuple(dict.fromkeys(warnings)))
+
+    def _part(self, soup, source, warnings):
+        """The Markdown of a page, or of one part of it, and its first <h1> (None without one)."""
+        preserved = {}
         special = (PreformattedString, RubyTextString, RubyParenthesisString)
         for text in soup.find_all(string=lambda text: isinstance(text, special)):
             # Comments and Word's "<![if ...]>" are not text; get_text() would skip the other kinds.
@@ -583,8 +681,10 @@ class LocalHtmlConverter:
                     node.decompose()
             if hidden:
                 warnings.append("Hidden HTML elements were skipped.")
-        heading = next((" ".join(node.get_text().split()) for node in soup("h1") if node.find_parent("pre") is None), "")
+        heading = next((" ".join(node.get_text().split()) for node in soup("h1") if node.find_parent("pre") is None), None)
+        progress.report(0, 1)
         tidy_text(soup)
+        progress.report(0, 1)
         marks = [node for node in soup.find_all("a", href=re.compile("^#"))
                  if node.get_text(strip=True) in {"¶", "#", "§"} and node.find_parent(HEADINGS + ["dt", "caption", "figcaption"])]
         for node in marks:
@@ -602,7 +702,7 @@ class LocalHtmlConverter:
         protect_code(soup, preserved)
         if name_remote_media(soup):
             warnings.append(REMOTE_PICTURE)
-        total = 0
+        progress.report(0, 1)
         root = source.resolve().parent
         for node in soup.find_all("img"):
             address = str(node.get("src", ""))
@@ -621,8 +721,8 @@ class LocalHtmlConverter:
                     or not (candidate := candidate.resolve()).is_relative_to(root) or not candidate.is_file():
                 warnings.append("Local HTML image is missing, unsupported, or outside the document folder.")
                 continue
-            total += candidate.stat().st_size
-            if total > self.options.max_uncompressed_bytes or (total * 4 + 2) // 3 > self.options.max_output_bytes:
+            self._media += candidate.stat().st_size
+            if self._media > self.options.max_uncompressed_bytes or (self._media * 4 + 2) // 3 > self.options.max_output_bytes:
                 raise UnsupportedSource(TOO_LARGE)
             node["src"] = encode_image_data_uri(candidate)
         for node in soup.find_all("a", href=True):
@@ -650,8 +750,10 @@ class LocalHtmlConverter:
                 warnings.append("Complex table preserved as HTML to retain cell spans and nesting.")
             else:
                 tidy_table(soup, node)
+        progress.report(0, 1)
         escape_syntax(soup)
         escape_targets(soup)
+        progress.report(0, 1)
         escape_line_starts(soup)
         try:
             markdown = MarkdownWriter(keep_data_uris=True, bullets="-").convert_soup(soup)
@@ -660,6 +762,4 @@ class LocalHtmlConverter:
             warnings.append("The page nests too deeply; its text was kept without headings, lists or tables.")
         # Finished code and tables are still behind tokens here.
         markdown = re.sub(r"\n(?:[ \t]*\n){2,}", "\n\n", re.sub(r"(?<=[^\s|]) {2,}(?=\S)", " ", markdown)).strip()
-        if title and (not heading or heading not in title):
-            markdown = f"# {escape_inline(title)}\n\n" + markdown
-        return ConversionResult(source, source.suffix[1:], restore(markdown, preserved), tuple(dict.fromkeys(warnings)))
+        return restore(markdown, preserved), heading

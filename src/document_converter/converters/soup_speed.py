@@ -3,10 +3,12 @@
 Most of the time of a conversion through HTML went into these searches. Importing this module
 puts the short loops below in front of the originals, which still answer every other search.
 """
+from bs4.builder._htmlparser import BeautifulSoupHTMLParser
 from bs4.element import PageElement, ResultSet, Tag
 
 _find, _find_all = Tag.find, Tag.find_all
 _find_parent, _find_parents = PageElement.find_parent, PageElement.find_parents
+_end_tag = BeautifulSoupHTMLParser.handle_endtag
 
 
 def _names(name):
@@ -79,6 +81,14 @@ def index(self, element):
     raise ValueError("Tag.index: element not in tag")
 
 
-Tag.index = index
-Tag.find, Tag.find_all, Tag.__call__ = find, find_all, find_all
+def handle_endtag(self, tag, check_already_closed=True):
+    """Only an end tag such as </br> can repeat one of the thousands of <br> the parser has closed itself."""
+    if tag in (self.soup.builder.empty_element_tags or (tag,)):
+        _end_tag(self, tag, check_already_closed)
+    else:
+        self.soup.handle_endtag(tag)
+
+
+BeautifulSoupHTMLParser.handle_endtag = handle_endtag
+Tag.find, Tag.find_all, Tag.__call__, Tag.index = find, find_all, find_all, index
 PageElement.find_parent, PageElement.find_parents = find_parent, find_parents

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from time import monotonic
 
 from .offline import install_network_guard
 from ..core import progress
@@ -115,9 +116,12 @@ def convert(request_path):
     # Temporary files of the parsers stay inside the folder that the parent removes.
     tempfile.tempdir = str(root)
     os.environ.update(TMP=str(root), TEMP=str(root), TMPDIR=str(root))
-    steps = count(1)
+    steps, latest = count(1), [None, 0.0]
 
     def tell(done, total):
+        if latest[0] == (done, total) and monotonic() - latest[1] < 1:
+            return  # only a sign of life, and each one costs a file
+        latest[:] = (done, total), monotonic()
         with suppress(OSError):  # a virus scanner may hold the file; the next report gets through
             (root / "progress.txt").write_text(f"{done} {total} {next(steps)} .", encoding="ascii")
 

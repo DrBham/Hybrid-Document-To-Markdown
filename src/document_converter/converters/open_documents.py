@@ -13,10 +13,11 @@ from zipfile import ZipFile
 from bs4 import BeautifulSoup
 from lxml import etree
 
+from ..core import progress
 from ..core.models import UnsupportedSource
 from ..embedded_media.converter import MIME_TYPES
 from ..embedded_media.pictures import as_png
-from .local_html_converter import picture_link, url_scheme
+from .local_html_converter import PART, picture_link, url_scheme
 
 
 def _parse(data):
@@ -24,9 +25,9 @@ def _parse(data):
     return etree.fromstring(data, etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, collect_ids=False))
 
 
-def _page(title, blocks, folder):
+def _page(title, blocks, folder, between=""):
     path = folder / "document.html"
-    path.write_text(f"<html><head><title>{escape(title)}</title></head><body>{''.join(blocks)}</body></html>",
+    path.write_text(f"<html><head><title>{escape(title)}</title></head><body>{between.join(blocks)}</body></html>",
                     encoding="utf-8")
     return path
 
@@ -83,7 +84,7 @@ def epub_to_html(source, folder, options):
         present = [part for part in dict.fromkeys(chapters) if part in names]
         if len(present) < len(set(chapters)):
             warnings.append(f"{len(set(chapters)) - len(present)} chapter(s) listed in the book are missing from the file.")
-        for part in present:
+        for number, part in enumerate(present, 1):
             soup = BeautifulSoup(archive.read(part), "lxml")  # twice as fast on long chapters
             owner = posixpath.dirname(part)
             for node in soup.find_all(["img", "image"]):
@@ -97,8 +98,9 @@ def epub_to_html(source, folder, options):
                     link.unwrap()  # chapter files no longer exist in the single output
             body = soup.body or soup
             blocks.append(body.decode_contents())
+            progress.report(number, 2 * len(present))  # the other half is writing the Markdown
         title = package.findtext(".//{*}metadata/{*}title") or ""
         authors = [node.text.strip() for node in package.iterfind(".//{*}metadata/{*}creator") if node.text and node.text.strip()]
         if authors:
             blocks.insert(0, f"<p>{escape(', '.join(authors))}</p>")
-        return _page(title, blocks, folder), warnings + media.warnings()
+        return _page(title, blocks, folder, PART), warnings + media.warnings()
