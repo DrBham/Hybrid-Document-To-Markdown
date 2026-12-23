@@ -111,7 +111,7 @@ QPushButton#formatButton {{
     border: 0;
     color: {C["muted_foreground"]};
     font-size: 8px;
-    min-height: 38px;
+    min-height: 32px;
     padding: 0 8px;
     text-align: left;
 }}

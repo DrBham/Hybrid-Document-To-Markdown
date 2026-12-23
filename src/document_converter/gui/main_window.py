@@ -108,6 +108,8 @@ FORMAT_OPTIONS = (
     ("Notebook (.ipynb)", (".ipynb",)),
     ("Picture or scan (.png)", (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".gif")),
 )
+FORMAT_NAMES = ", ".join(extensions[0][1:].upper() for _, extensions in FORMAT_OPTIONS[:-1]) + ", or PNG"
+
 
 class DropZone(PixelCard):
     """Accessible drag-and-drop card with a file-picker alternative."""
@@ -313,6 +315,7 @@ class ConversionWorker(QObject):
     finished = Signal(object)
     failed = Signal(str)
     file_done = Signal(object)
+    file_progress = Signal(object, int, int)
 
     def __init__(self, service: BatchConverter, paths: tuple[Path, ...]):
         super().__init__()
@@ -322,7 +325,8 @@ class ConversionWorker(QObject):
     @Slot()
     def run(self) -> None:
         try:
-            result = self._service.convert(self._paths, on_outcome=self.file_done.emit)
+            result = self._service.convert(
+                self._paths, on_outcome=self.file_done.emit, on_progress=self.file_progress.emit)
         except Exception as exc:
             self.failed.emit(f"{type(exc).__name__}: {exc}")
         else:
@@ -464,7 +468,7 @@ class MainWindow(QMainWindow):
         card.setFixedWidth(172)
         layout = QVBoxLayout(card)
         layout.setContentsMargins(12, 14, 12, 14)
-        layout.setSpacing(4)
+        layout.setSpacing(0)
         title = QLabel("Formats")
         title.setObjectName("sectionTitle")
         layout.addWidget(title)
@@ -643,7 +647,7 @@ class MainWindow(QMainWindow):
         footer.addWidget(self.copy_button)
 
         self.media_helper = QLabel(
-            "Images are embedded automatically as Base64. No AI model is required."
+            "Images are embedded automatically as Base64. Scans are read on this computer; nothing is uploaded."
         )
         self.media_helper.setObjectName("mediaHelper")
         self.media_helper.setAccessibleName(
@@ -763,8 +767,7 @@ class MainWindow(QMainWindow):
         ]
         if not supported:
             self._show_error(
-                "No supported local files were dropped. Use TXT, DOCX, PDF, PPTX, "
-                "XLSX, CSV, HTML, JSON, XML, ODT, ODS, ODP, or EPUB."
+                f"No supported local files were dropped. Use {FORMAT_NAMES}."
             )
             return
 
@@ -819,8 +822,7 @@ class MainWindow(QMainWindow):
                 )
             else:
                 self._show_error(
-                    "No supported files were added. Choose an existing TXT, DOCX, PDF, "
-                    "PPTX, XLSX, CSV, HTML, JSON, XML, ODT, ODS, ODP, or EPUB file."
+                    f"No supported files were added. Choose an existing {FORMAT_NAMES} file."
                 )
             return
 
@@ -919,6 +921,7 @@ class MainWindow(QMainWindow):
         for item in self._items.values():
             set_status(item, "Pending")
             item.setToolTip(3, "")
+            item.setData(4, Qt.ItemDataRole.UserRole, None)
         set_status(self._items[self._path_key(self._files[0])], "Converting")
 
         self._set_busy(True)
@@ -937,6 +940,7 @@ class MainWindow(QMainWindow):
         self._worker.finished.connect(self._conversion_finished)
         self._worker.failed.connect(self._conversion_failed)
         self._worker.file_done.connect(self._file_converted)
+        self._worker.file_progress.connect(self._show_progress)
         self._worker.finished.connect(self._thread.quit)
         self._worker.failed.connect(self._thread.quit)
         self._worker.finished.connect(self._worker.deleteLater)
@@ -1010,6 +1014,16 @@ class MainWindow(QMainWindow):
         if waiting is not None:
             set_status(waiting, "Converting")
         self._update_actions()
+
+    @Slot(object, int, int)
+    def _show_progress(self, path: Path, done: int, total: int) -> None:
+        """Follow the pages, slides or sheets inside the file being converted."""
+        item = self._items.get(self._path_key(path))
+        if item is None or not total:
+            return
+        item.setData(4, Qt.ItemDataRole.UserRole, min(done / total, 1.0))
+        item.setData(4, Qt.ItemDataRole.AccessibleTextRole, f"{done} of {total}")
+        self.statusBar().showMessage(f"Converting {path.name} — part {done} of {total}")
 
     @Slot()
     def _advance_pulse(self) -> None:

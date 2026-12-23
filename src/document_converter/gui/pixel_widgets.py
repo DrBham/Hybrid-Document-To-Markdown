@@ -85,11 +85,23 @@ FILE_TYPES = {
                                      (7, 1, 2, 1, 1), (9, 2, 1, 3, 1), (10, 5, 1, 2, 1), (9, 7, 1, 3, 1), (7, 10, 2, 1, 1),
                                      (5, 4, 2, 1, 1), (5, 7, 2, 1, 1)]),
     ".xml": ("#4A5A6B", "#E4EAF0", _ANGLES + [(4, 4, 1, 1, 1), (6, 4, 1, 1, 1), (5, 5, 1, 2, 1), (4, 7, 1, 1, 1), (6, 7, 1, 1, 1)]),
+    ".rtf": ("#7D5A44", "#F6EAE0", [(2, 1, 8, 10, 1), (5, 2, 2, 1, 0), (4, 3, 1, 5, 0), (7, 3, 1, 5, 0), (5, 5, 2, 1, 0),
+                                    (3, 9, 6, 1, 0)]),
+    ".eml": ("#5A5F9E", "#E9EAF8", [(1, 2, 10, 8, 1), (2, 3, 1, 1, 0), (3, 4, 1, 1, 0), (4, 5, 1, 1, 0), (5, 6, 2, 1, 0),
+                                    (7, 5, 1, 1, 0), (8, 4, 1, 1, 0), (9, 3, 1, 1, 0)]),
+    ".ipynb": ("#4F463C", "#F2B27A", [(3, 1, 8, 10, 1), (1, 2, 2, 1, 1), (1, 5, 2, 1, 1), (1, 8, 2, 1, 1), (5, 3, 1, 1, 0),
+                                      (6, 4, 1, 1, 0), (5, 5, 1, 1, 0), (7, 5, 3, 1, 0), (5, 8, 5, 1, 0)]),
+    ".png": ("#A2487A", "#FBE8F1", [(1, 1, 10, 10, 1), (2, 2, 8, 8, 0), (7, 3, 2, 2, 1), (4, 5, 1, 1, 1), (3, 6, 3, 1, 1),
+                                    (2, 7, 5, 1, 1), (8, 7, 1, 1, 1), (2, 8, 8, 2, 1)]),
 }
-FILE_TYPES[".xhtml"], FILE_TYPES[".tsv"] = FILE_TYPES[".html"], FILE_TYPES[".csv"]
 FILE_TYPES[".ods"] = ("#5E8F3A", "#ECF5E2", FILE_TYPES[".xlsx"][2])
 FILE_TYPES[".odp"] = ("#A8703E", "#F8EBDD", FILE_TYPES[".pptx"][2])
 FILE_TYPES.update({variant: FILE_TYPES[base] for variant, base in VARIANTS.items()})
+FILE_TYPES.update({variant: FILE_TYPES[base] for base, variants in {
+    ".docx": (".doc", ".dot"), ".pptx": (".ppt", ".pps", ".pot"), ".xlsx": (".xls", ".xlt", ".xlsb"),
+    ".csv": (".tsv",), ".html": (".xhtml", ".mht", ".mhtml"), ".epub": (".fb2",), ".eml": (".msg",),
+    ".png": (".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".gif"),
+}.items() for variant in variants})
 
 
 def file_type_icon(extension: str) -> QIcon:
@@ -127,8 +139,13 @@ class ProgressDelegate(QStyledItemDelegate):
         inner = bar.adjusted(2, 2, -2, -2)
         painter.fillRect(inner, QColor(COLORS["input"]))
         color = QColor(STATUS_COLORS.get(status, COLORS["muted_foreground"]))
-        if status == "Converting":
-            # A short run of segments marches across while the file is parsed.
+        done = index.data(Qt.ItemDataRole.UserRole)
+        if status == "Converting" and done:
+            # The finished pages stay lit and the next segment blinks.
+            filled = QRect(inner.topLeft(), QSize(int(inner.width() * done), inner.height()))
+            filled.setRight(min(inner.right(), filled.right() + 8 * (self.phase % 8 < 4)))
+        elif status == "Converting":
+            # A short run of segments marches across until the first page is done.
             span = inner.width() // 3
             start = inner.left() + (self.phase * 4) % max(1, inner.width() + span) - span
             segment = QRect(max(start, inner.left()), inner.top(), 0, inner.height())

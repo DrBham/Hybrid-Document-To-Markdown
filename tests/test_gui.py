@@ -93,12 +93,12 @@ def test_document_panels_show_scrollbars_only_when_needed(window):
     assert window.preview.lineWrapMode() == QPlainTextEdit.LineWrapMode.WidgetWidth
 
 
-def test_embedded_media_is_automatic_and_model_free(window):
+def test_embedded_media_is_automatic_and_local(window):
     assert not hasattr(window, "privacy_badge")
     helper = window.media_helper.text().lower()
     assert "base64" in helper
     assert "automatically" in helper
-    assert "no ai model" in helper
+    assert "nothing is uploaded" in helper
 
 
 def test_gui_uses_compact_user_facing_pdf_profile(window):
@@ -592,3 +592,48 @@ def test_copy_turns_on_when_a_converted_row_is_selected_mid_batch(window, tmp_pa
     window.file_tree.setCurrentItem(window.file_tree.topLevelItem(0))
 
     assert window.copy_button.isEnabled()
+
+
+def test_every_format_has_an_icon_and_a_browse_entry():
+    from document_converter.gui.main_window import FORMAT_OPTIONS
+    from document_converter.gui.pixel_widgets import FILE_TYPES
+
+    listed = [extension for _, extensions in FORMAT_OPTIONS for extension in extensions]
+    assert sorted(listed) == sorted(SUPPORTED_FORMATS)
+    assert set(FILE_TYPES) == set(SUPPORTED_FORMATS)
+
+
+def test_format_list_fits_the_smallest_window(window):
+    assert window.minimumSizeHint().height() <= window.minimumHeight()
+
+
+def test_the_row_follows_the_pages_of_a_long_file(app, tmp_path):
+    class Paged:
+        def convert(self, paths, on_outcome=None, on_progress=None):
+            on_progress(paths[0], 3, 12)
+            return _converted_batch(paths[0])
+
+        def cancel(self):
+            pass
+
+        def reset_cancellation(self):
+            pass
+
+    window = MainWindow(batch_converter=Paged())
+    try:
+        window.add_files(create_files(tmp_path, "book.txt"))
+        shown = []
+        window.statusBar().messageChanged.connect(shown.append)
+        window._start_conversion()
+        deadline = time.monotonic() + 10
+        while window._thread is not None and time.monotonic() < deadline:
+            app.processEvents()
+        assert "Converting book.txt — part 3 of 12" in shown
+        assert window.file_tree.topLevelItem(0).data(4, Qt.ItemDataRole.UserRole) == 0.25
+        window._start_conversion()
+        assert window.file_tree.topLevelItem(0).data(4, Qt.ItemDataRole.UserRole) is None
+        while window._thread is not None and time.monotonic() < deadline:
+            app.processEvents()
+    finally:
+        window.close()
+        window.deleteLater()
