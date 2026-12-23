@@ -1,11 +1,56 @@
-"""Portable ZIP export of Markdown and deduplicated embedded assets."""
+"""Export of Markdown with its pictures as files: in a folder beside it, or in one ZIP."""
 import base64
 import hashlib
 import re
 from pathlib import Path
+from urllib.parse import quote
 from zipfile import ZipFile, ZIP_DEFLATED
 
+from .machine import reachable
 from .markdown_exporter import new_file
+
+EXTENSIONS = {"png": "png", "jpeg": "jpg", "gif": "gif", "webp": "webp", "bmp": "bmp", "tiff": "tiff", "svg+xml": "svg"}
+_DEFINITION = re.compile(r"^\[(hybrid-media-[^\]\n]+)\]: (data:image/[^\n]+)\n?", re.M)
+
+
+def pictures_folder(output_path):
+    """Where the pictures of report.md go: report_files."""
+    return output_path.with_name(output_path.stem + "_files")
+
+
+def export_with_folder(markdown: str, output_path: Path, overwrite: bool = False) -> int:
+    """Write the Markdown, and its pictures as files that it links to; the number of pictures."""
+    folder, names, written = pictures_folder(output_path), {}, []
+
+    def name(uri):
+        kind = uri.split(";", 1)[0].lower().removeprefix("data:image/")
+        file = names.setdefault(uri, f"image{len(names) + 1}.{EXTENSIONS[kind]}")
+        return f"{quote(folder.name)}/{file}"  # a space or a bracket would end the link
+
+    # Pictures with a name at the end of the text become ordinary links: not every reader knows the other form.
+    known = dict(_DEFINITION.findall(markdown))
+    if known:
+        markdown = _DEFINITION.sub("", markdown).rstrip("\n") + "\n"
+        markdown = re.sub(r"\]\[(hybrid-media-[^\]\n]+)\]",
+                          lambda use: f"]({known[use[1]]})" if use[1] in known else use[0], markdown)
+    content = rewrite_image_uris(markdown, name)
+    created = bool(names) and not reachable(folder).exists()
+    try:
+        if names:
+            reachable(folder).mkdir(exist_ok=overwrite)
+        for uri, file in names.items():
+            with new_file(folder / file, overwrite) as picture:
+                picture.write(base64.b64decode(uri.split(",", 1)[1], validate=True))
+            written.append(file)
+        with new_file(output_path, overwrite) as file:
+            file.write(content.encode("utf-8"))
+    except OSError:
+        if created:  # no half of a document stays behind
+            for file in written:
+                reachable(folder / file).unlink(missing_ok=True)
+            reachable(folder).rmdir()
+        raise
+    return len(names)
 
 
 def rewrite_image_uris(markdown, replace_uri):
@@ -53,13 +98,11 @@ class AssetPackageExporter:
         if output_path.suffix.lower() != ".zip":
             raise ValueError("Asset package must have a .zip extension")
         assets = {}
-        extensions = {"png": "png", "jpeg": "jpg", "gif": "gif", "webp": "webp",
-                      "bmp": "bmp", "tiff": "tiff", "svg+xml": "svg"}
         def replace(uri):
             media, payload = uri.split(";base64,", 1)
             kind = media.lower().removeprefix("data:image/")
             data = base64.b64decode(payload, validate=True)
-            name = f"assets/{hashlib.sha256(data).hexdigest()}.{extensions[kind]}"
+            name = f"assets/{hashlib.sha256(data).hexdigest()}.{EXTENSIONS[kind]}"
             assets[name] = data
             return name
         content = rewrite_image_uris(markdown, replace)

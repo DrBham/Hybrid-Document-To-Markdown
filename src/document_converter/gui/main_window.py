@@ -1,353 +1,94 @@
-"""Main PySide6 window for the document conversion workflow."""
+"""The main window: files come in, get converted, are read on the right and saved."""
 
 from __future__ import annotations
 
 import os
-import re
 from collections import Counter
 from collections.abc import Iterable
 from itertools import chain
 from pathlib import Path
 from time import monotonic
 
-from PySide6.QtCore import (
-    QEvent,
-    QRect,
-    QSize,
-    QTimer,
-    QMimeData,
-    QObject,
-    QSignalBlocker,
-    QStandardPaths,
-    Qt,
-    QThread,
-    QUrl,
-    Signal,
-    Slot,
-)
+from PySide6.QtCore import QItemSelectionModel, QMimeData, QSettings, QSignalBlocker, QSize, QStandardPaths, Qt, QThread, QTimer, QUrl, Slot
 from PySide6.QtGui import (
-    QAccessible,
-    QAccessibleAnnouncementEvent,
-    QCloseEvent,
-    QCursor,
-    QDesktopServices,
-    QDragEnterEvent,
-    QDragMoveEvent,
-    QDropEvent,
-    QFontDatabase,
-    QIcon,
-    QKeySequence,
-    QPainter,
-    QColor,
-    QShortcut,
+    QAccessible, QAccessibleAnnouncementEvent, QCloseEvent, QDesktopServices, QIcon, QKeySequence, QShortcut,
 )
 from PySide6.QtWidgets import (
-    QAbstractItemView,
-    QApplication,
-    QComboBox,
-    QFileDialog,
-    QFrame,
-    QHBoxLayout,
-    QHeaderView,
-    QButtonGroup,
-    QLabel,
-    QLineEdit,
-    QMainWindow,
-    QMessageBox,
-    QPlainTextEdit,
-    QPushButton,
-    QScrollArea,
-    QSizePolicy,
-    QSplitter,
-    QTabWidget,
-    QTreeWidgetItem,
-    QVBoxLayout,
-    QWidget,
+    QApplication, QFileDialog, QFrame, QHBoxLayout, QMainWindow, QScrollArea, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .. import __version__
 from ..core.models import BatchConversionResult, FileConversionOutcome
 from ..core.options import ConversionOptions
+from ..services.asset_package import export_with_folder, pictures_folder
 from ..services.batch_converter import BatchConverter
 from ..services.markdown_exporter import MarkdownExporter
-from .intake import LISTED, MISSING, documents_in, summary
-from .pixel_widgets import (
-    MarkdownHighlighter,
-    PixelBackground,
-    PixelCard,
-    ProgressDelegate,
-    QueueTree,
-    Toast,
-    file_type_icon,
-    pixel_icon,
-    add_press_shadow,
-    set_status,
-)
-from .theme import APP_LOGO_PATH, APP_STYLESHEET, COLORS, load_theme_fonts
-from .wording import breakable, count, plain_error, tip, was_cancelled
+from . import pictures as art
+from . import questions, wording
+from .batch import ConversionWorker, export_targets
+from .footer import Footer
+from .intake import LISTED, MISSING, documents_in, file_filters, summary
+from .log import LogPanel
+from .result import ResultPanel
+from .rows import DONE, REASON, STATE, TOTAL, WORD
+from .strip import Strip
+from .theme import APP_LOGO_PATH, APP_STYLESHEET, load_theme_fonts
+from .wording import count, tip, was_cancelled
 
-# Base64 payloads are kept intact on Copy/Save but shortened on screen: one
-# image is a single line tens of thousands of characters wide.
-_DATA_URI = re.compile(r"(data:[\w.+-]+/[\w.+-]+;base64,)([A-Za-z0-9+/=]{120,})")
-
-
-def compact_embedded_media(markdown: str) -> tuple[str, int]:
-    """The Markdown as it is shown, and its number of embedded pictures."""
-    def shorten(match: re.Match) -> str:
-        size_kib = len(match.group(2)) * 3 / 4 / 1024
-        return f"{match.group(1)}{match.group(2)[:24]}… [embedded image, {size_kib:.1f} KB — saved in full]"
-
-    return _DATA_URI.subn(shorten, markdown)
-
-
-FORMATS = (
-    ("Text document (.txt)", (".txt",)),
-    ("Word document (.docx)", (".docx", ".docm", ".dotx", ".dotm", ".doc", ".dot")),
-    ("PDF document (.pdf)", (".pdf",)),
-    ("PowerPoint (.pptx)", (".pptx", ".pptm", ".ppsx", ".ppsm", ".potx", ".potm", ".ppt", ".pps", ".pot")),
-    ("Excel workbook (.xlsx)", (".xlsx", ".xlsm", ".xltx", ".xltm", ".xlsb", ".xls", ".xlt")),
-    ("CSV data (.csv)", (".csv", ".tsv")),
-    ("HTML document (.html)", (".html", ".htm", ".xhtml", ".mht", ".mhtml")),
-    ("JSON data (.json)", (".json",)),
-    ("XML document (.xml)", (".xml",)),
-    ("OpenDocument text (.odt)", (".odt",)),
-    ("OpenDocument sheet (.ods)", (".ods",)),
-    ("OpenDocument slides (.odp)", (".odp",)),
-    ("EPUB book (.epub)", (".epub", ".fb2")),
-    ("Rich text (.rtf)", (".rtf",)),
-    ("Email message (.eml)", (".eml", ".msg")),
-    ("Notebook (.ipynb)", (".ipynb",)),
-)
 TITLE = f"Hybrid Document to Markdown {__version__}"
-FORMAT_OPTIONS = (("All supported documents", tuple(extension for _, group in FORMATS for extension in group)), *FORMATS)
 PREFERRED_SIZE = QSize(1280, 820)
-SIDEBAR_SIZE = QSize(1190, 688)  # smallest window with the format list; 1366 x 768 screens have it
-PREVIEW_CHARACTERS, PREVIEW_LINES = 200_000, 5_000  # more would freeze the window of an old computer
-NO_MEMORY = "There is not enough free memory for this large result. Close other programs, then select the file again."
+ROOMY = QSize(1180, 620)  # below it the small layout: less space around things, letters and keys keep their size
 MOST_FILES = 10_000  # in one list; whoever drops a whole disk did not mean it
+SIZE = Qt.ItemDataRole.UserRole + 1
+LATER = "Not while files convert. Press Cancel, or wait until they are done."
+NO_MEMORY = "There is not enough free memory for this large result. Close other programs, then select the file again."
+GONE = "The result is gone from the temporary folder. Convert this file again."
 
 
-class DropZone(PixelCard):
-    """Strip that takes files and folders, dropped or chosen."""
-
-    paths_dropped = Signal(list)
-    browse_requested = Signal()
-    folder_requested = Signal()
-
-    def __init__(self, parent: QWidget | None = None):
-        super().__init__(parent)
-        self.setObjectName("dropZone")
-        self.setContentsMargins(0, 0, 0, 0)
-        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
-        self.setAcceptDrops(True)
-        self.setAccessibleName("Document drop zone")
-        self.setMinimumHeight(62)
-
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(18, 8, 12, 8)
-        layout.setSpacing(12)
-
-        # The format sidebar drives this selector, the single source of truth for the
-        # browse filter and the batch type. It shows only where the sidebar does not fit.
-        self.format_selector = QComboBox()
-        self.format_selector.setAccessibleName("Document file type")
-        self.format_selector.setToolTip(
-            "Limits what the file picker shows; dropped files are detected automatically"
-        )
-        for label, extensions in FORMAT_OPTIONS:
-            self.format_selector.addItem(label, extensions)
-        self.format_selector.hide()
-
-        self.browse_button = QPushButton("Choose files")
-        self.browse_button.setIcon(pixel_icon("drop", COLORS["foreground"]))
-        self.browse_button.setAccessibleName("Choose document files")
-        self.browse_button.setToolTip("Choose one or more documents (Ctrl+O)")
-        self.browse_button.clicked.connect(self.browse_requested)
-        self.folder_button = QPushButton("Folder")
-        self.folder_button.setIcon(pixel_icon("folder", COLORS["foreground"]))
-        self.folder_button.setAccessibleName("Choose a folder with documents")
-        self.folder_button.setToolTip("Add every document in a folder and its subfolders (Ctrl+Shift+O)")
-        self.folder_button.clicked.connect(self.folder_requested)
-
-        self.drop_hint = QLabel("Drop files or folders here, or")
-        self.drop_hint.setObjectName("dropHint")
-        self.setAccessibleDescription("Drop documents or folders here, or use the buttons to choose them.")
-
-        layout.addStretch()
-        layout.addWidget(self.drop_hint)
-        layout.addWidget(self.format_selector)
-        layout.addWidget(self.browse_button)
-        layout.addWidget(self.folder_button)
-        layout.addStretch()
-
-        # Native Explorer events are delivered to the child below the cursor
-        # (label, selector, or button), not necessarily to this QFrame.  Make
-        # every surface inside the drop strip forward those events here while
-        # keeping the rest of the application outside the drop target.
-        for widget in self.findChildren(QWidget):
-            widget.setAcceptDrops(True)
-            widget.installEventFilter(self)
-
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        event_type = event.type()
-        if event_type == QEvent.Type.DragEnter:
-            self.dragEnterEvent(event)
-            return True
-        if event_type == QEvent.Type.DragMove:
-            self.dragMoveEvent(event)
-            return True
-        if event_type == QEvent.Type.DragLeave:
-            self.dragLeaveEvent(event)
-            return True
-        if event_type == QEvent.Type.Drop:
-            self.dropEvent(event)
-            return True
-        return super().eventFilter(watched, event)
-
-    def selected_extensions(self) -> tuple[str, ...]:
-        data = self.format_selector.currentData()
-        return tuple(data) if data else ()
-
-    def file_dialog_filters(self) -> list[str]:
-        """One entry for each format, for the list in the file picker."""
-        return [f"{label.rsplit(' (', 1)[0]} ({' '.join(f'*{extension}' for extension in extensions)})"
-                for label, extensions in FORMAT_OPTIONS]
-
-    def reset_format(self) -> None:
-        self.format_selector.setCurrentIndex(0)
-
-    def surface_color(self) -> str:
-        if self.property("dragActive"):
-            return COLORS["drop_active"]
-        return COLORS["drop_hover"] if self.underMouse() else COLORS["drop_idle"]
-
-    def paintEvent(self, event) -> None:  # noqa: N802 - Qt override
-        """Dashed 3 px pixel border: a drop target, not another card."""
-        painter = QPainter(self)
-        body = self.rect()
-        painter.fillRect(body, QColor(self.surface_color()))
-        color = QColor(COLORS["primary" if self.property("dragActive") or self.underMouse() else "primary_dark"])
-        for x in range(body.left(), body.right() + 1, 10):
-            painter.fillRect(QRect(x, body.top(), 6, 3), color)
-            painter.fillRect(QRect(x, body.bottom() - 2, 6, 3), color)
-        for y in range(body.top(), body.bottom() + 1, 10):
-            painter.fillRect(QRect(body.left(), y, 3, 6), color)
-            painter.fillRect(QRect(body.right() - 2, y, 3, 6), color)
-        painter.end()
-
-    def event(self, event: QEvent) -> bool:
-        if event.type() in (QEvent.Type.HoverEnter, QEvent.Type.HoverLeave):
-            self.update()
-        return super().event(event)
-
-    def _set_drag_active(self, active: bool) -> None:
-        self.setProperty("dragActive", active)
-        self.update()
-
-    @staticmethod
-    def _local_paths(mime_data: QMimeData) -> list[str]:
-        """Return decoded local files from Explorer-style URL payloads."""
-        if not mime_data.hasUrls():
-            return []
-        return [
-            url.toLocalFile()
-            for url in mime_data.urls()
-            if url.isLocalFile() and url.toLocalFile()
-        ]
-
-    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        paths = map(Path, self._local_paths(event.mimeData()))
-        if any(path.is_dir() or next(documents_in([path], Counter()), None) for path in paths):
-            event.acceptProposedAction()
-            self._set_drag_active(True)
-        else:
-            event.ignore()
-
-    def dragMoveEvent(self, event: QDragMoveEvent) -> None:
-        # Comes with every movement of the mouse, so it does not look at the files again.
-        if self.property("dragActive"):
-            event.acceptProposedAction()
-        else:
-            event.ignore()
-
-    def dragLeaveEvent(self, event) -> None:
-        self._set_drag_active(False)
-        super().dragLeaveEvent(event)
-
-    def dropEvent(self, event: QDropEvent) -> None:
-        self._set_drag_active(False)
-        paths = self._local_paths(event.mimeData())
-        if paths:
-            self.paths_dropped.emit(paths)
-            event.acceptProposedAction()
-        else:
-            event.ignore()
+def size_text(size: int) -> str:
+    if size < 1024:
+        return f"{size} B"
+    if size < 1024 * 1024:
+        return f"{size / 1024:,.1f} KB"
+    return f"{size / (1024 * 1024):,.1f} MB"
 
 
-class ConversionWorker(QObject):
-    """Run a batch conversion outside the GUI thread."""
-
-    finished = Signal(object)
-    failed = Signal(str)
-    file_started = Signal(object)
-    file_done = Signal(object)
-    file_progress = Signal(object, int, int)
-
-    def __init__(self, service: BatchConverter, paths: tuple[Path, ...]):
-        super().__init__()
-        self._service = service
-        self._paths = paths
-
-    @Slot()
-    def run(self) -> None:
-        try:
-            result = self._service.convert(
-                self._paths, on_outcome=self.file_done.emit, on_progress=self.file_progress.emit,
-                on_start=self.file_started.emit)
-        except Exception as exc:
-            self.failed.emit(f"{type(exc).__name__}: {exc}")
-        else:
-            self.finished.emit(result)
+def local_paths(mime: QMimeData) -> list[str]:
+    return [url.toLocalFile() for url in mime.urls() if url.isLocalFile() and url.toLocalFile()]
 
 
 class MainWindow(QMainWindow):
     """Coordinate file selection, conversion, preview, and export."""
 
-    def __init__(
-        self,
-        batch_converter: BatchConverter | None = None,
-        exporter: MarkdownExporter | None = None,
-    ):
+    def __init__(self, batch_converter: BatchConverter | None = None, exporter: MarkdownExporter | None = None):
         super().__init__()
-        self._batch_converter = (
-            batch_converter
-            if batch_converter is not None
-            else BatchConverter(
-                options=ConversionOptions(
-                    pdf_mode="images",
-                    metadata_mode="omit",
-                    encoding="auto",
-                    text_mode="readable",
-                )
-            )
-        )
+        self._batch_converter = batch_converter if batch_converter is not None else BatchConverter(
+            options=ConversionOptions(pdf_mode="images", metadata_mode="omit", encoding="auto", text_mode="readable"))
         self._exporter = exporter if exporter is not None else MarkdownExporter()
         self._files: list[Path] = []
         self._items: dict[str, QTreeWidgetItem] = {}
         self._outcomes: dict[str, FileConversionOutcome] = {}
         self._saved: dict[str, Path] = {}
-        self._icons: dict[str, QIcon] = {}  # one picture for each type, not one for each row
-        self._converting: set[str] = set()
+        self._pictures: dict[str, tuple[bool, int]] = {}  # of saved files: in a folder beside it, and how many
+        self._beside = QSettings().value("window/pictures") == "beside"
+        self._noted: dict[str, tuple[Path, int]] = {}  # the files with places worth a look, and how many
+        self._states: Counter = Counter()  # how many rows are in each state; counting them again takes too long
+        self._bytes = 0
+        self._running: dict[str, tuple[str, int, int]] = {}  # name, parts done, all parts
         self._batch: tuple[Path, ...] = ()
         self._incoming = None  # files that a running look through folders still brings
         self._left_out: Counter = Counter()
+        self._from = ""
         self._added = self._finished = 0
         self._started = 0.0
         self._prepared = False  # a parser process waits for the first file
         self._saving = self._stopping = self._closing = False
+        self._step = self._second = ""  # what the gold key and its neighbour do
         self._source_folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+        self._output = Path(self._source_folder or Path.home()) / "Markdown Output"
         self._thread: QThread | None = None
         self._worker: ConversionWorker | None = None
+        self.said = ("", "")  # headline and sentence of the strip
 
         self.setWindowTitle(TITLE)
         if APP_LOGO_PATH.exists():
@@ -355,480 +96,209 @@ class MainWindow(QMainWindow):
         room = self.screen().availableSize() - QSize(16, 40)
         # A 1024 x 600 screen without title and task bar; with large scaling even less, and then it scrolls.
         self.setMinimumSize(QSize(1000, 530).boundedTo(room))
-        self.resize(PREFERRED_SIZE.boundedTo(room))
         load_theme_fonts()
+        self.setFont(art.font())
         self.setStyleSheet(APP_STYLESHEET)
-        self._build_ui()
-        self._configure_interaction_cursors()
-        self._connect_signals()
-        self._update_actions()
-        self.drop_zone.browse_button.setFocus()
+        self.setAcceptDrops(True)
+        self._build()
+        self._connect()
+        self.footer.set_beside(self._beside)
+        self._show_output_folder(self._output)
+        self._show_selected()
+        self._update()
+        self._tell()
+        self.resize(PREFERRED_SIZE.boundedTo(room))
+        self.log.invitation.files_key.setFocus(Qt.FocusReason.MouseFocusReason)
 
-    def _build_ui(self) -> None:
-        root = PixelBackground()
+    # ---- the parts
+
+    def _build(self) -> None:
+        root = QWidget()
         root.setObjectName("appRoot")
+        root.setMinimumSize(1000, 530)  # a smaller screen scrolls
         scroll = QScrollArea()
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidgetResizable(True)
         scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         scroll.setWidget(root)
         self.setCentralWidget(scroll)
+        self.strip = Strip()
+        self.log = LogPanel()
+        self.list = self.log.list
+        self.result = ResultPanel(self._markdown)
+        self.footer = Footer()
+        self._columns = QHBoxLayout()
+        self._columns.addWidget(self.log)
+        self._columns.addWidget(self.result)
+        self._page = QVBoxLayout(root)
+        self._page.setSpacing(0)
+        self._top = QHBoxLayout()
+        self._top.addWidget(self.strip)
+        self._page.addLayout(self._top)
+        self._page.addLayout(self._columns, stretch=1)
+        self._page.addWidget(self.footer)
+        self.compact: bool | None = None
+        self._fit()
 
-        page = QVBoxLayout(root)
-        page.setContentsMargins(20, 10, 20, 8)
-        page.setSpacing(14)
-        self.header = self._build_header()
-        page.addWidget(self.header)
-
-        self.error_bar = QFrame()
-        self.error_bar.setObjectName("errorBar")
-        bar = QHBoxLayout(self.error_bar)
-        bar.setContentsMargins(14, 4, 10, 6)
-        bar.setSpacing(12)
-        self.error_banner = QLabel()
-        self.error_banner.setObjectName("errorBanner")
-        self.error_banner.setTextFormat(Qt.TextFormat.PlainText)
-        self.error_banner.setWordWrap(True)
-        self.error_banner.setAccessibleName("Problem")
-        self.failed_button = QPushButton("Show failed")
-        self.failed_button.setToolTip("Go to the next file that failed and read why")
-        self.failed_button.clicked.connect(self._show_next_failure)
-        self.dismiss_button = QPushButton("Close")
-        self.dismiss_button.setAccessibleName("Close this message")
-        self.dismiss_button.setToolTip("Close this message (Esc)")
-        self.dismiss_button.clicked.connect(self._hide_error)
-        bar.addWidget(self.error_banner, stretch=1)
-        bar.addWidget(self.failed_button)
-        bar.addWidget(self.dismiss_button)
-        self.error_bar.hide()
-        page.addWidget(self.error_bar)
-
-        body = QHBoxLayout()
-        body.setSpacing(16)
-        self.format_sidebar = self._build_format_sidebar()
-        body.addWidget(self.format_sidebar)
-        splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.setChildrenCollapsible(False)
-        splitter.addWidget(self._build_queue_card())
-        splitter.addWidget(self._build_preview_panel())
-        splitter.setStretchFactor(0, 5)
-        splitter.setStretchFactor(1, 4)
-        splitter.setSizes([640, 400])
-        body.addWidget(splitter, stretch=1)
-        page.addLayout(body, stretch=1)
-
-        self.statusBar().showMessage("Ready. Files are converted on this computer; nothing is uploaded.")
-        # Over the queue, where it never hides the output folder or Save.
-        self.toast = Toast(self.file_tree)
-
-        self._pulse = QTimer(self)
-        self._pulse.setInterval(90)
-        self._pulse.timeout.connect(self._advance_pulse)
-
-        self._intake = QTimer(self)
-        self._intake.setSingleShot(True)
+        self._intake = QTimer(self, singleShot=True)
         self._intake.timeout.connect(self._take_incoming)
 
-        # A child timer dies with the window; a pending static singleShot
-        # holding a Python callback crashed the process on exit.
-        self._copy_reset = QTimer(self)
-        self._copy_reset.setSingleShot(True)
-        self._copy_reset.setInterval(1500)
-        self._copy_reset.timeout.connect(self._restore_copy_button)
-
-    def _build_header(self) -> QWidget:
-        header = PixelCard()
-        header.setObjectName("headerCard")
-        layout = QHBoxLayout(header)
-        layout.setContentsMargins(22, 10, 18, 12)
-        layout.setSpacing(0)
-
-        title_stack = QVBoxLayout()
-        title_stack.setSpacing(4)
-        title = QLabel("Hybrid Document to Markdown")
-        title.setObjectName("appTitle")
-        self.subtitle = QLabel(
-            "Convert local documents, review the Markdown, then save it."
-        )
-        self.subtitle.setObjectName("mutedText")
-        title_stack.addWidget(title)
-        title_stack.addWidget(self.subtitle)
-        layout.addLayout(title_stack)
-        layout.addStretch()
-
-        self.stat_labels: dict[str, QLabel] = {}
-        for key, caption, color in (
-            ("files", "files", COLORS["foreground"]),
-            ("converted", "converted", COLORS["success_text"]),
-            ("warnings", "warnings", COLORS["warning_chip"]),
-            ("saved", "saved", COLORS["success"]),
-        ):
-            block = QWidget()
-            block.setObjectName("statBlock")
-            stack = QVBoxLayout(block)
-            stack.setContentsMargins(16, 0, 16, 0)
-            stack.setSpacing(2)
-            number = QLabel("0")
-            number.setObjectName("statNumber")
-            number.setStyleSheet(f"color: {color};")
-            number.setAlignment(Qt.AlignmentFlag.AlignRight)
-            label = QLabel(caption)
-            label.setObjectName("mutedText")
-            label.setAlignment(Qt.AlignmentFlag.AlignRight)
-            stack.addWidget(number)
-            stack.addWidget(label)
-            block.setAccessibleName(f"{caption}: 0")
-            self.stat_labels[key] = number
-            layout.addWidget(block)
-        return header
-
-    def _build_format_sidebar(self) -> QWidget:
-        card = PixelCard()
-        card.setFixedWidth(172)
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(12, 14, 12, 14)
-        layout.setSpacing(0)
-        title = QLabel("Formats")
-        title.setObjectName("sectionTitle")
-        layout.addWidget(title)
-        layout.addSpacing(6)
-
-        self.format_buttons = QButtonGroup(self)
-        self.format_buttons.setExclusive(True)
-        for index, (label, extensions) in enumerate(FORMAT_OPTIONS):
-            button = QPushButton()
-            button.setObjectName("formatButton")
-            button.setCheckable(True)
-            button.setIcon(file_type_icon(extensions[0]) if index else pixel_icon("copy", COLORS["primary"]))
-            button.setIconSize(QSize(28, 28))
-            # An error banner takes its height from these rows on a small screen.
-            button.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
-            button.setToolTip(f"Show only these in the file picker: {', '.join(extensions)}" if index
-                              else "Show every supported document in the file picker")
-            button.setAccessibleName(label)
-            self.format_buttons.addButton(button, index)
-            layout.addWidget(button)
-        self.format_buttons.button(0).setChecked(True)
-        layout.addStretch()
-        return card
-
-    def _build_queue_card(self) -> QWidget:
-        card = PixelCard()
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(18, 14, 18, 16)
-        layout.setSpacing(10)
-
-        title_row = QHBoxLayout()
-        title = QLabel("Quest log")
-        title.setObjectName("sectionTitle")
-        self.summary_label = QLabel("0 files selected")
-        self.summary_label.setObjectName("summaryLabel")
-        title_row.addWidget(title)
-        title_row.addSpacing(10)
-        title_row.addWidget(self.summary_label)
-        title_row.addStretch()
-        layout.addLayout(title_row)
-
-        self.drop_zone = DropZone()
-        layout.addWidget(self.drop_zone)
-
-        self.file_tree = QueueTree()
-        self.file_tree.setAccessibleName("Selected document list")
-        self.file_tree.setHeaderLabels(["File", "Type", "Size", "Status", "Progress"])
-        self.file_tree.setRootIsDecorated(False)
-        self.file_tree.setUniformRowHeights(True)
-        self.file_tree.setIconSize(QSize(28, 28))
-        self.file_tree.setSelectionMode(
-            QAbstractItemView.SelectionMode.ExtendedSelection
-        )
-        self.file_tree.setMinimumHeight(180)
-        self.file_tree.setHorizontalScrollMode(
-            QAbstractItemView.ScrollMode.ScrollPerPixel
-        )
-        self.file_tree.setVerticalScrollMode(
-            QAbstractItemView.ScrollMode.ScrollPerPixel
-        )
-        self.file_tree.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAsNeeded
-        )
-        self.file_tree.setVerticalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAsNeeded
-        )
-        self._progress_delegate = ProgressDelegate(self.file_tree)
-        self.file_tree.setItemDelegateForColumn(4, self._progress_delegate)
-        header = self.file_tree.header()
-        # The name column absorbs spare width so the status tag stays readable;
-        # the full path remains in the name tooltip.
-        header.setStretchLastSection(False)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        # Fixed widths for "1,023.9 KB" and "Converted with warnings", the widest texts there are:
-        # measuring every row again at each change froze a list of 2,000 files.
-        for column, width in ((2, 100), (3, 206), (4, 96)):
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
-            header.resizeSection(column, width)
-        header.setMinimumSectionSize(72)
-        # The row icon already shows the type; the column stays for the data model.
-        self.file_tree.setColumnHidden(1, True)
-        layout.addWidget(self.file_tree, stretch=1)
-
-        action_row = QHBoxLayout()
-        action_row.setSpacing(10)
-        self.remove_button = QPushButton("Remove")
-        self.remove_button.setIcon(pixel_icon("trash", COLORS["foreground"]))
-        self.remove_button.setToolTip("Remove the selected files from the list (Delete); the documents stay where they are")
-        self.clear_button = QPushButton("Clear all")
-        self.clear_button.setIcon(pixel_icon("clear", COLORS["foreground"]))
-        self.clear_button.setToolTip("Empty the list; the documents stay where they are")
-        self.cancel_button = QPushButton("Cancel")
-        self.cancel_button.setToolTip("Stop now; finished files are kept, and Convert goes on with the rest")
-        self.cancel_button.clicked.connect(self._cancel_pressed)
-        self.cancel_button.hide()
-        self.convert_button = QPushButton("Convert files")
-        self.convert_button.setObjectName("primaryButton")
-        self.convert_button.setIcon(pixel_icon("convert", COLORS["ink"]))
-        self.convert_button.setToolTip("Convert the files in the list on this computer (Ctrl+Enter)")
-        action_row.addWidget(self.remove_button)
-        action_row.addWidget(self.clear_button)
-        action_row.addStretch()
-        action_row.addWidget(self.cancel_button)
-        action_row.addWidget(self.convert_button)
-        layout.addLayout(action_row)
-        return card
-
-    def _build_preview_panel(self) -> QWidget:
-        card = PixelCard()
-        card.setMinimumWidth(400)
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(18, 14, 18, 16)
-        layout.setSpacing(10)
-
-        self.preview_file = QLabel("Result")
-        self.preview_file.setObjectName("previewFile")
-        self.preview_file.setWordWrap(True)
-        self.preview_file.setMinimumWidth(0)
-        self.preview_file.setSizePolicy(
-            QSizePolicy.Policy.Ignored,
-            QSizePolicy.Policy.Preferred,
-        )
-        self.preview_file.setTextInteractionFlags(
-            Qt.TextInteractionFlag.TextSelectableByMouse
-        )
-
-        self.copy_button = QPushButton("Copy")
-        self.copy_button.setIcon(pixel_icon("copy", COLORS["foreground"]))
-        self.copy_button.setAccessibleName("Copy Markdown preview")
-        self.copy_button.setToolTip("Copy the whole Markdown of this file")
-
-        self.preview = QPlainTextEdit()
-        self.preview.setReadOnly(True)
-        self.preview.setPlaceholderText(
-            "The Markdown appears here.\n\n"
-            "1. Add documents or a folder.\n2. Press Convert files.\n"
-            "3. Select a file in the list to read its result, then save."
-        )
-        self.preview.setAccessibleName("Markdown preview")
-        # Wrapping is visual only; the saved Markdown keeps its own line breaks.
-        self.preview.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
-        self.preview.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAsNeeded
-        )
-        self.preview.setVerticalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAsNeeded
-        )
-        self.preview.setFont(
-            QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
-        )
-        self._highlighter = MarkdownHighlighter(self.preview.document())
-
-        self.warnings_view = QPlainTextEdit()
-        self.warnings_view.setReadOnly(True)
-        self.warnings_view.setAccessibleName("Conversion warnings")
-        self.details_view = QPlainTextEdit()
-        self.details_view.setReadOnly(True)
-        self.details_view.setAccessibleName("Conversion details")
-
-        for view in (self.preview, self.warnings_view, self.details_view):
-            view.setMinimumHeight(48)
-            view.setTextInteractionFlags(
-                Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
-        self.preview_tabs = QTabWidget()
-        self.preview_tabs.setDocumentMode(True)
-        self.preview_tabs.addTab(self.preview, "Markdown")
-        self.preview_tabs.addTab(self.warnings_view, "Warnings")
-        self.preview_tabs.addTab(self.details_view, "Details")
-
-        self.preview_summary = QLabel("Nothing converted yet")
-        self.preview_summary.setObjectName("summaryLabel")
-        self.preview_summary.setWordWrap(True)
-        self.warnings_button = QPushButton()
-        self.warnings_button.setObjectName("warningChip")
-        self.warnings_button.setAccessibleName("Show conversion warnings")
-        self.warnings_button.setToolTip(
-            "The file converted; these notes point to parts worth a quick check"
-        )
-        self.warnings_button.clicked.connect(self._show_warnings)
-        self.warnings_button.hide()
-        self._preview_warnings: tuple[str, ...] = ()
-        # Beside the texts, not in a row of their own: a small screen needs that height for the Markdown.
-        name_row = QHBoxLayout()
-        name_row.addWidget(self.preview_file, stretch=1)
-        name_row.addWidget(self.copy_button, alignment=Qt.AlignmentFlag.AlignTop)
-        facts_row = QHBoxLayout()
-        facts_row.addWidget(self.preview_summary, stretch=1)
-        facts_row.addWidget(self.warnings_button)
-
-        self.media_helper = QLabel(
-            "Pictures are stored automatically inside the Markdown file (as Base64). Everything stays on this computer; nothing is uploaded."
-        )
-        self.media_helper.setObjectName("mediaHelper")
-        self.media_helper.setAccessibleName(
-            "Automatic single-file image embedding information"
-        )
-        self.media_helper.setWordWrap(True)
-        output_row = QHBoxLayout()
-        self.output_path = QLineEdit(self._default_output_directory())
-        self.output_path.setReadOnly(True)
-        self.output_path.setAccessibleName("Markdown output directory")
-        self.choose_output_button = QPushButton("Change")
-        self.choose_output_button.setIcon(pixel_icon("folder", COLORS["foreground"]))
-        self.choose_output_button.setToolTip("Choose where Markdown files are saved")
-        self.choose_output_button.setAccessibleName("Change the output folder")
-        output_row.addWidget(self.output_path, stretch=1)
-        output_row.addWidget(self.choose_output_button)
-
-        self.export_button = QPushButton("Save Markdown")
-        self.export_button.setObjectName("accentButton")
-        self.export_button.setIcon(pixel_icon("save", COLORS["ink"]))
-        self.export_button.setAccessibleName("Save converted Markdown files")
-        self.export_button.setToolTip(
-            "Save every converted file as Markdown in the folder above (Ctrl+S)"
-        )
-        self.open_folder_button = QPushButton("Open folder")
-        self.open_folder_button.setIcon(pixel_icon("folder", COLORS["foreground"]))
-        self.open_folder_button.setToolTip("Show the saved files in Windows Explorer")
-        self.open_folder_button.hide()
-        save_row = QHBoxLayout()
-        save_row.addWidget(self.export_button, stretch=1)
-        save_row.addWidget(self.open_folder_button)
-
-        layout.addLayout(name_row)
-        layout.addLayout(facts_row)
-        layout.addWidget(self.preview_tabs, stretch=1)
-        layout.addWidget(self.media_helper)
-        layout.addLayout(output_row)
-        layout.addLayout(save_row)
-        self._show_output_folder(self._default_output_directory())
-        return card
-
-    def _connect_signals(self) -> None:
-        self.drop_zone.browse_requested.connect(self._choose_files)
-        self.drop_zone.folder_requested.connect(self._choose_folder)
-        self.drop_zone.paths_dropped.connect(self.add_files)
-        self.remove_button.clicked.connect(self._remove_selected)
-        self.clear_button.clicked.connect(self._clear_files)
-        self.choose_output_button.clicked.connect(self._choose_output_directory)
-        self.convert_button.clicked.connect(self._start_conversion)
-        self.export_button.clicked.connect(self._export_successful)
-        self.copy_button.clicked.connect(self._copy_preview)
-        self.file_tree.itemSelectionChanged.connect(self._show_selected_preview)
-        self.file_tree.itemActivated.connect(self._read_result)
-        self.open_folder_button.clicked.connect(self._open_output_folder)
+    def _connect(self) -> None:
+        log, footer = self.log, self.footer
+        for key in (log.files_key, log.invitation.files_key):
+            key.clicked.connect(lambda: self._choose_files())
+        for key in (log.folder_key, log.invitation.folder_key):
+            key.clicked.connect(self._choose_folder)
+        for part in (log, log.invitation):
+            part.kind_chosen.connect(self._choose_files)
+        log.remove_key.clicked.connect(self._remove_selected)
+        log.clear_key.clicked.connect(self._clear_files)
+        log.failed_key.clicked.connect(self._show_next_failure)
+        self.list.itemSelectionChanged.connect(self._selection_changed)
+        self.list.itemActivated.connect(self._read_result)
+        self.list.word_clicked.connect(self._word_clicked)
+        self.strip.failed_clicked.connect(self._show_next_failure)
+        self.strip.check_clicked.connect(self._show_next_check)
+        self.result.show_file.connect(self._show_file)
+        self.result.retry.connect(lambda path: self._convert([Path(path)]))
+        self.result.remove.connect(self._remove_selected)
+        self.result.said.connect(self._copy_said)
+        footer.change.clicked.connect(self._choose_output_directory)
+        footer.beside_changed.connect(self._choose_place)
+        footer.next.clicked.connect(lambda: self._do(self._step))
+        footer.second.clicked.connect(lambda: self._do(self._second))
         for keys, action in (("Ctrl+O", self._choose_files), ("Ctrl+Shift+O", self._choose_folder),
-                             ("Ctrl+Return", self._start_conversion), ("Ctrl+Enter", self._start_conversion),
-                             ("Ctrl+S", self._export_successful), ("Esc", self._hide_error)):
+                             ("Ctrl+Return", self._next), ("Ctrl+Enter", self._next),
+                             ("Ctrl+S", self._save_all), ("F5", self._retry_failed)):
             QShortcut(QKeySequence(keys), self, activated=action)
-        QShortcut(QKeySequence("Delete"), self.file_tree, activated=self._remove_selected,
+        QShortcut(QKeySequence("Delete"), self.list, activated=self._remove_selected,
                   context=Qt.ShortcutContext.WidgetShortcut)
-        self.format_buttons.idClicked.connect(self.drop_zone.format_selector.setCurrentIndex)
-        self.drop_zone.format_selector.currentIndexChanged.connect(self._sync_format_buttons)
 
-    @Slot(int)
-    def _sync_format_buttons(self, index: int) -> None:
-        # The combo box emits -1 while it is being destroyed with the window.
-        if index < 0:
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self) -> None:
+        """The small layout in a small window; the list and the pane take all other room."""
+        compact = self.width() < ROOMY.width() or self.height() < ROOMY.height()
+        room = max(self.width(), 900) - (24 if compact else 44)  # without edges and gap
+        left = round(room * (0.55 if compact else 0.57) / 2) * 2  # even, for the pictures have pixels of 2 x 2
+        self._columns.setStretch(0, left)
+        self._columns.setStretch(1, room - left)
+        if compact == self.compact:
             return
-        self.format_buttons.button(index).setChecked(True)
-        self._update_actions()
+        self.compact = compact
+        edge, gap = (8, 8) if compact else (16, 12)
+        self._page.setContentsMargins(edge - 2, edge, edge, 6 if compact else 10)  # keys bring room for their ring
+        self._top.setContentsMargins(2, 0, 0, 0)
+        self._columns.setContentsMargins(2, gap, 0, 6 if compact else 10)
+        self._columns.setSpacing(gap)
+        for part in (self.strip, self.log, self.list, self.result, self.footer):
+            part.set_compact(compact)
+        if self.said[0]:
+            self._update()
+            self._tell()
 
-    def _configure_interaction_cursors(self) -> None:
-        pointer = QCursor(Qt.CursorShape.PointingHandCursor)
-        for button in self.findChildren(QPushButton):
-            button.setCursor(pointer)
-            button.setAutoDefault(True)  # Enter presses the focused button, not only Space
-            if button.objectName() != "formatButton":
-                add_press_shadow(button, 2 if button is self.warnings_button else 4)
-        for combo_box in self.findChildren(QComboBox):
-            combo_box.setCursor(pointer)
-        self.file_tree.viewport().setCursor(pointer)
+    # ---- words
 
-    def _path_key(self, path: Path) -> str:
-        """One key for each file as Windows tells files apart; ``casefold`` would take ß for ss."""
-        key = os.path.normcase(path)
-        return key if key in self._items else os.path.normcase(path.resolve())
+    def _say(self, words: tuple[str, str], bad: bool = False, ribbon: bool = False) -> None:
+        """Headline and sentence of the strip; a screen reader speaks them."""
+        self.said = words
+        self.strip.say(*words, ribbon=ribbon, bad=bad)
+        if QAccessible.isActive() and not self._running:  # not every page of a long file
+            QAccessible.updateAccessibility(QAccessibleAnnouncementEvent(self, ". ".join(words)))
 
-    def _say(self, message: str) -> None:
-        """Show a message until the next one, and let a screen reader speak it."""
-        self.statusBar().showMessage(message)
-        if QAccessible.isActive():
-            QAccessible.updateAccessibility(QAccessibleAnnouncementEvent(self, message))
+    def _complain(self, sentence: str) -> None:
+        """A problem that belongs to no row, under the headline that was there."""
+        self._say((self._story()[0][0], sentence), bad=True)
+
+    @Slot(str)
+    def _copy_said(self, words: str) -> None:
+        if words != "Copied.":
+            self._complain(words)
+        elif QAccessible.isActive():
+            QAccessible.updateAccessibility(QAccessibleAnnouncementEvent(self, words))
+
+    def _tell(self) -> None:
+        words, bad, ribbon = self._story()
+        self._say(words, bad, ribbon)
+
+    def _story(self) -> tuple[tuple[str, str], bool, bool]:
+        """What the state of the list says: headline and sentence, whether it is bad news, and the ribbon."""
+        states, letters = self._states, 35 if self.compact else 49 if self.width() >= 1360 else 47
+        if self._thread is not None:
+            if self._stopping:
+                return wording.stopping(), False, False
+            return wording.converting(list(self._running.values()), len(self._batch), letters), False, False
+        if not self._files:
+            return wording.empty(), False, False
+        if states["waiting"]:
+            return wording.ready(self._in_state("waiting")), False, False
+        failed = [(path.name, self._outcomes[self._path_key(path)].error or "") for path in self._in_state("failed")]
+        unsaved = states["converted"] + states["check"] + states["not_saved"]
+        if failed or unsaved:
+            return wording.done(unsaved + states["saved"], states["check"], failed, letters), bool(failed), False
+        folder = next(reversed(self._saved.values())).parent if self._saved else self._output
+        pictures = sum(number for beside, number in self._pictures.values() if beside)
+        return wording.saved(states["saved"], folder, pictures, letters), False, True
 
     def _ask(self, title: str, text: str, *answers: str, enter: int = 0) -> int:
         """The number of the answer; Enter means the one at ``enter``, Esc the last one."""
-        box = QMessageBox(QMessageBox.Icon.Question, title, breakable(text), parent=self)
-        box.setTextFormat(Qt.TextFormat.PlainText)
-        buttons = [box.addButton(answer, QMessageBox.ButtonRole.ActionRole) for answer in answers]
-        box.setDefaultButton(buttons[enter])
-        box.setEscapeButton(buttons[-1])
-        box.exec()
-        return buttons.index(box.clickedButton()) if box.clickedButton() in buttons else len(buttons) - 1
+        return questions.ask(self, title, text, *answers, enter=enter)
 
-    @staticmethod
-    def _format_size(size: int) -> str:
-        if size < 1024:
-            return f"{size} B"
-        if size < 1024 * 1024:
-            return f"{size / 1024:,.1f} KB"
-        return f"{size / (1024 * 1024):,.1f} MB"
-
-    @staticmethod
-    def _default_output_directory() -> str:
-        documents = QStandardPaths.writableLocation(
-            QStandardPaths.StandardLocation.DocumentsLocation
-        )
-        base = Path(documents) if documents else Path.home()
-        return str(base / "Markdown Output")
+    # ---- files come in
 
     @Slot()
-    def _choose_files(self) -> None:
-        filters = self.drop_zone.file_dialog_filters()
+    @Slot(int)
+    def _choose_files(self, kind: int = 0) -> None:
+        filters = file_filters()
         paths, _ = QFileDialog.getOpenFileNames(
-            self,
-            "Choose documents",
-            self._source_folder,
-            ";;".join(filters),
-            filters[self.drop_zone.format_selector.currentIndex()],
-            QFileDialog.Option.HideNameFilterDetails,
-        )
+            self, "Add files", self._source_folder, ";;".join(filters), filters[kind],
+            QFileDialog.Option.HideNameFilterDetails)
         if paths:
             self._source_folder = str(Path(paths[0]).parent)
             self.add_files(paths)
 
     @Slot()
     def _choose_folder(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Choose a folder with documents", self._source_folder)
+        folder = QFileDialog.getExistingDirectory(self, "Add a folder with documents", self._source_folder)
         if folder:
             self._source_folder = folder
             self.add_files([folder])
 
-    @Slot(list)
+    def dragEnterEvent(self, event) -> None:  # noqa: N802 - Qt override
+        paths = map(Path, local_paths(event.mimeData()))
+        if any(path.is_dir() or next(documents_in([path], Counter()), None) for path in paths):
+            event.acceptProposedAction()
+            self.log.set_dragging(True)
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802 - Qt override
+        event.acceptProposedAction()
+
+    def dragLeaveEvent(self, event) -> None:  # noqa: N802 - Qt override
+        self.log.set_dragging(False)
+
+    def dropEvent(self, event) -> None:  # noqa: N802 - Qt override
+        self.log.set_dragging(False)
+        paths = local_paths(event.mimeData())
+        if paths:
+            event.acceptProposedAction()
+            self.add_files(paths)
+        else:
+            event.ignore()
+
     def add_files(self, raw_paths: Iterable[str | Path]) -> None:
         """Add documents and those inside folders; the rest of a large folder follows bit by bit."""
-        found = documents_in([Path(path) for path in raw_paths], self._left_out)
+        paths = [Path(path) for path in raw_paths]
+        found = documents_in(paths, self._left_out)
         if self._incoming is not None:
-            self._incoming = chain(self._incoming, found)
+            self._incoming, self._from = chain(self._incoming, found), ""
             return
         self._left_out.clear()
         self._added = 0
+        self._from = paths[0].name if len(paths) == 1 and paths[0].is_dir() else ""
         self._incoming = found
         self._take_incoming()
 
@@ -847,7 +317,8 @@ class MainWindow(QMainWindow):
         self._append_rows(found)
         full = self._incoming is not None and len(self._files) >= MOST_FILES
         if self._incoming is not None and not full:
-            self.statusBar().showMessage(f"Looking for documents… {count(self._added, 'file')} so far. Clear all stops it.")
+            if self._thread is None:
+                self._say(wording.looking(self._added))
             self._intake.start()
             return
         self._incoming = None
@@ -862,90 +333,165 @@ class MainWindow(QMainWindow):
             except OSError:
                 self._left_out[MISSING] += 1
                 continue
-            key, suffix = os.path.normcase(resolved), resolved.suffix.lower()
+            key = os.path.normcase(resolved)
             if key in self._items:
                 self._left_out[LISTED] += 1
                 continue
-            if suffix not in self._icons:
-                self._icons[suffix] = file_type_icon(suffix)
-            item = QTreeWidgetItem([resolved.name, suffix[1:].upper(), self._format_size(size), "Pending"])
-            set_status(item, "Pending")
-            item.setIcon(0, self._icons[suffix])
+            item = QTreeWidgetItem([resolved.name])
             item.setData(0, Qt.ItemDataRole.UserRole, str(resolved))
-            item.setToolTip(0, tip(str(resolved)))
+            item.setData(0, SIZE, size)
+            self._set_state(item, "waiting", "Waiting")
             items.append(item)
             self._files.append(resolved)
             self._items[key] = item
+            self._bytes += size
         if not items:
             return
-        self.file_tree.addTopLevelItems(items)
+        first = not self.list.topLevelItemCount()
+        self.list.addTopLevelItems(items)
+        self.list.mark_new(items)
+        if first:
+            self._show_selected()
+        self.strip.added()
         self._added += len(items)
         if not self._prepared and self._thread is None:
             self._prepared = True
             self._batch_converter.prepare(self._files[-len(items)].suffix)
-        self._update_actions()
+        self._update()
 
     def _report_added(self, full: bool) -> None:
         left_out = summary(self._left_out)
-        if self._added:
-            self._hide_error()
-            message = f"Added {count(self._added, 'file')}." + (f" {left_out}." if left_out else "")
-            if full:
-                message += f" The list is full: it takes {MOST_FILES:,} files."
-            self._say(message)
-        elif full:
-            self._show_error(f"The list is full: it takes {MOST_FILES:,} files. Convert and save these, then clear the list.")
+        if self._thread is not None:  # they wait for the next Convert; the strip goes on with the files at work
+            return
+        if full:
+            self._say(wording.list_full(len(self._files)))
+        elif self._added and (left_out or self._from):
+            added = f"Added {count(self._added, 'file')}" + (f" from {self._from}" if self._from else "")
+            self._say(wording.ready(self._in_state("waiting"), added, left_out))
+        elif self._added:
+            self._tell()
         elif set(+self._left_out) == {LISTED}:
-            self._say("Those files are already in the list.")
+            self._say((self._story()[0][0], "Those files are already in the list."))
         else:
-            self._show_error(
-                f"No document was added. {left_out + '. ' if left_out else ''}The app reads Word, Excel, PowerPoint, PDF, "
-                "OpenDocument, web, e-mail, e-book, text and picture files."
-            )
+            self._say(wording.nothing_added(left_out), bad=True)
 
-    @Slot()
-    def _read_result(self) -> None:
-        """Enter on a row goes on to its text."""
-        self.preview_tabs.currentWidget().setFocus()
+    # ---- rows
 
-    def _shown_item(self) -> QTreeWidgetItem | None:
-        """The selected row whose result is on the right."""
-        current = self.file_tree.currentItem()
-        if current is not None and current.isSelected():
-            return current
-        return next(iter(self.file_tree.selectedItems()), None)
+    def _path_key(self, path: Path) -> str:
+        """One key for each file as Windows tells files apart; ``casefold`` would take ß for ss."""
+        key = os.path.normcase(path)
+        return key if key in self._items else os.path.normcase(path.resolve())
 
     @staticmethod
     def _item_path(item: QTreeWidgetItem) -> Path:
         return Path(item.data(0, Qt.ItemDataRole.UserRole))
 
+    def _in_state(self, *states: str) -> list[Path]:
+        return [path for path, item in zip(self._files, self._items.values()) if item.data(0, STATE) in states]
+
+    def _set_state(self, item: QTreeWidgetItem, state: str, word: str, reason: str = "", hint: str = "") -> None:
+        before = item.data(0, STATE)
+        if before:
+            self._states[before] -= 1
+        self._states[state] += 1
+        for role, value in ((WORD, word), (REASON, reason), (DONE, 0), (TOTAL, 0), (STATE, state)):
+            if item.data(0, role) != value:
+                item.setData(0, role, value)
+        item.setData(0, Qt.ItemDataRole.AccessibleTextRole, ", ".join(filter(None, (item.text(0), word, reason))))
+        item.setToolTip(0, tip("\n".join(filter(None, (item.data(0, Qt.ItemDataRole.UserRole), hint or reason)))))
+
+    def _show_state(self, key: str) -> None:
+        """The row of a file whose outcome is known."""
+        item, outcome = self._items[key], self._outcomes.get(key)
+        if outcome is None:
+            self._set_state(item, "waiting", "Waiting")
+        elif not outcome.succeeded:
+            reason = wording.failure(outcome.error, item.text(0))
+            self._set_state(item, "failed", "Failed", reason.row, wording.plain_error(outcome.error, item.text(0)))
+        else:
+            notes = outcome.result.warnings
+            places = f"{len(notes):,} to check" if notes else ""
+            hint = "\n".join(("Worth a look, these are not errors:", *notes)) if notes else ""
+            if key in self._saved:
+                self._set_state(item, "saved", f"Saved, {places}" if places else "Saved", hint=f"{self._saved[key]}\n{hint}".strip())
+            else:
+                self._set_state(item, "check" if notes else "converted", places or "Converted", hint=hint)
+
+    def _shown_item(self) -> QTreeWidgetItem | None:
+        """The selected row whose result is on the right."""
+        current = self.list.currentItem()
+        if current is not None and current.isSelected():
+            return current
+        return next(iter(self.list.selectedItems()), None)
+
+    @Slot()
+    def _selection_changed(self) -> None:
+        self._show_selected()
+        self._update_foot()
+
+    @Slot()
+    def _read_result(self) -> None:
+        """Enter on a row goes on to its text."""
+        self.result.setFocus()
+
+    @Slot(object)
+    def _word_clicked(self, item: QTreeWidgetItem) -> None:
+        self._select(item, "check" if item.data(0, STATE) in ("check", "saved") else "happened")
+
+    @Slot(str)
+    def _show_file(self, path: str) -> None:
+        item = self._items.get(self._path_key(Path(path)))
+        if item is not None:
+            self._select(item, "check")
+
+    def _make_current(self, item: QTreeWidgetItem) -> None:
+        """Select this row only, also while Ctrl or Shift is down for a short cut."""
+        self.list.setCurrentItem(item, 0, QItemSelectionModel.SelectionFlag.ClearAndSelect | QItemSelectionModel.SelectionFlag.Rows)
+
+    def _select(self, item: QTreeWidgetItem, tab: str) -> None:
+        self._make_current(item)
+        self.list.scrollToItem(item)
+        self.result.open_tab(tab)
+
+    def _show_next(self, tab: str, *states: str) -> None:
+        """Select the next row in one of the states, starting again at the top after the last one."""
+        rows = [row for row, item in enumerate(self._items.values()) if item.data(0, STATE) in states]
+        if rows:
+            shown = self._shown_item()
+            now = self.list.indexOfTopLevelItem(shown) if shown is not None else -1
+            self._select(self.list.topLevelItem(next((row for row in rows if row > now), rows[0])), tab)
+
+    @Slot()
+    def _show_next_failure(self) -> None:
+        self._show_next("happened", "failed", "not_saved")
+
+    @Slot()
+    def _show_next_check(self) -> None:
+        self._show_next("check", "check")
+
     @Slot()
     def _remove_selected(self) -> None:
-        selected = self.file_tree.selectedItems()
+        selected = self.list.selectedItems()
         if not selected or self._busy():
             return
-        keys = {self._path_key(self._item_path(item)) for item in selected}
-        row = min(self.file_tree.indexOfTopLevelItem(item) for item in selected)
-        with QSignalBlocker(self.file_tree):  # or each removed row would show the result of the next one
-            for key in keys:
-                del self._items[key]
-                self._outcomes.pop(key, None)
-                self._saved.pop(key, None)
+        row = min(self.list.indexOfTopLevelItem(item) for item in selected)
+        with QSignalBlocker(self.list):  # or each removed row would show the result of the next one
+            for item in selected:
+                key = self._path_key(self._item_path(item))
+                self._states[item.data(0, STATE)] -= 1
+                self._bytes -= item.data(0, SIZE) or 0
+                for known in (self._items, self._outcomes, self._saved, self._pictures, self._noted):
+                    known.pop(key, None)
             # All out and the others in again: taking thousands of rows one by one froze the window.
-            self.file_tree.invisibleRootItem().takeChildren()
-            self.file_tree.addTopLevelItems(list(self._items.values()))
-            self._files = [path for path in self._files if os.path.normcase(path) not in keys]
-            self.file_tree.clearSelection()
+            self.list.invisibleRootItem().takeChildren()
+            self.list.addTopLevelItems(list(self._items.values()))
+            self._files = [path for path in self._files if os.path.normcase(path) in self._items]
+            self.list.clearSelection()
             if self._files:
-                self.file_tree.setCurrentItem(self.file_tree.topLevelItem(min(row, len(self._files) - 1)))
-        if self._files:
-            self._show_selected_preview()
-        else:
-            self._reset_preview()
-        if not self._failed_rows() and not self.failed_button.isHidden():
-            self._hide_error()  # it was about files that are gone
-        self._say(f"Removed {count(len(keys), 'file')} from the list.")
-        self._update_actions()
+                self._make_current(self.list.topLevelItem(min(row, len(self._files) - 1)))
+        self._show_selected()
+        self._update()
+        self._tell()
 
     @Slot()
     def _clear_files(self) -> None:
@@ -954,79 +500,101 @@ class MainWindow(QMainWindow):
         unsaved = self._unsaved()
         if unsaved and self._ask(
             "Clear the list?",
-            f"{count(unsaved, 'converted file')} not saved yet. The results are lost when you clear the list; "
+            f"{count(unsaved, 'converted file')} {'is' if unsaved == 1 else 'are'} not saved yet. The results are lost when you clear the list; "
             "the documents stay where they are.",
             "Clear the list", "Go back", enter=1,
         ):
             return
         self._incoming = None
-        with QSignalBlocker(self.file_tree):
-            self.file_tree.clear()
-        self._files.clear()
-        self._items.clear()
-        self._outcomes.clear()
-        self._saved.clear()
+        with QSignalBlocker(self.list):
+            self.list.clear()
+        for known in (self._files, self._items, self._outcomes, self._saved, self._pictures, self._noted, self._states):
+            known.clear()
+        self._bytes = 0
         self._prepared = False
-        self.drop_zone.reset_format()
-        self._hide_error()
-        self._reset_preview()
-        self._say("The list is empty.")
-        self._update_actions()
+        self._show_selected()
+        self._update()
+        self._tell()
 
     def _unsaved(self) -> int:
-        return sum(outcome.succeeded and key not in self._saved for key, outcome in self._outcomes.items())
+        return sum(self._states[state] for state in ("converted", "check", "not_saved"))
+
+    # ---- the result on the right
 
     @Slot()
-    def _choose_output_directory(self) -> None:
-        directory = QFileDialog.getExistingDirectory(
-            self,
-            "Choose Markdown output folder",
-            self.output_path.text(),
-        )
-        if directory:
-            self._show_output_folder(str(Path(directory)))
+    def _show_selected(self) -> None:
+        item = self._shown_item()
+        self._offer_checks()
+        if item is None:
+            self.result.show_result(None, None, "empty" if not self._files else "none" if self._outcomes else "waiting")
+            return
+        path = self._item_path(item)
+        key = self._path_key(path)
+        outcome = self._outcomes.get(key)
+        self.result.show_result(path, outcome, item.data(0, STATE), self._facts(path, item))
+        if outcome is not None and self._outcomes.get(key) is not outcome:  # its text has left the disk
+            self.result.show_result(path, self._outcomes[key], item.data(0, STATE), self._facts(path, item))
 
-    def _show_output_folder(self, folder: str) -> None:
-        self.output_path.setText(folder)
-        self.output_path.setCursorPosition(0)
-        self.output_path.setToolTip(tip(folder))
+    def _offer_checks(self) -> None:
+        """All files with notes, in the order of the list, beginning after the shown one."""
+        item = self._shown_item()
+        now = self.list.indexOfTopLevelItem(item) if item is not None else -1
+        noted = [(row > now, *self._noted[key]) for row, key in enumerate(self._items) if key in self._noted]
+        self.result.set_to_check({path: notes for after in (True, False) for late, path, notes in noted if late is after})
 
-    @Slot()
-    def _open_output_folder(self) -> None:
-        """The folder of the selected file, or of the last one; another folder may be chosen by now."""
-        shown = self._shown_item()
-        key = self._path_key(self._item_path(shown)) if shown is not None else None
-        folder = self._saved.get(key, next(reversed(self._saved.values()))).parent
-        if not folder.is_dir() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
-            self._show_error(f"The folder {folder} could not be opened. Choose another one with Change, then save again.")
+    def _facts(self, path: Path, item: QTreeWidgetItem) -> list[tuple[str, str]]:
+        key = self._path_key(path)
+        output, (beside, pictures) = self._saved.get(key), self._pictures.get(key, (False, 0))
+        facts = [("Source", str(path)), ("Size", size_text(item.data(0, SIZE) or 0)), ("Status", item.data(0, WORD) or "Converting"),
+                 ("Output", str(output or "not saved yet"))]
+        if output and beside and pictures:
+            facts.append(("Beside it", f"{pictures_folder(output).name} with {count(pictures, 'picture')}"))
+        return facts + ([("Not saved", item.data(0, REASON))] if item.data(0, STATE) == "not_saved" else [])
+
+    def _markdown(self, outcome: FileConversionOutcome) -> str | None:
+        """The result; None when Windows or a cleaner has emptied the temporary folder."""
+        try:
+            return outcome.result.markdown
+        except OSError:
+            key = self._path_key(outcome.source_path)
+            self._outcomes[key] = FileConversionOutcome(outcome.source_path, error=GONE)
+            self._saved.pop(key, None)
+            self._noted.pop(key, None)
+            self._show_state(key)
+            self._update()
+            self._tell()
+            return None
+        except MemoryError:  # the result itself is still there
+            self._complain(NO_MEMORY)
+            return None
+
+    # ---- converting
 
     def _busy(self) -> bool:
         return self._saving or self._thread is not None
 
-    def _unfinished(self) -> list[Path]:
-        """The files without a result: new ones, failed ones and those that were stopped."""
-        without = {key for key in self._items if not (key in self._outcomes and self._outcomes[key].succeeded)}
-        return [path for path in self._files if self._path_key(path) in without]
+    @Slot()
+    def _retry_failed(self) -> None:
+        self._convert(self._in_state("failed"))
 
     @Slot()
     def _start_conversion(self) -> None:
-        if not self._files or self._busy():
-            return
+        """What waits; without that, what failed."""
+        self._convert(self._in_state("waiting") or self._in_state("failed"))
 
-        self._hide_error()
-        self._batch = tuple(self._unfinished() or self._files)
-        self._finished = 0
-        self._stopping = False
+    def _convert(self, paths: Iterable[Path]) -> None:
+        if self._busy():
+            return
+        self._batch = tuple(path for path in paths if self._path_key(path) in self._items)
+        if not self._batch:
+            return
+        self._finished, self._stopping = 0, False
+        self._running.clear()
         for path in self._batch:
             key = self._path_key(path)
-            self._outcomes.pop(key, None)
-            self._saved.pop(key, None)
-            item = self._items[key]
-            set_status(item, "Pending")
-            item.setToolTip(3, "")
-            item.setData(4, Qt.ItemDataRole.UserRole, None)
-            item.setData(4, Qt.ItemDataRole.AccessibleTextRole, None)
-        self._say(f"Converting {count(len(self._batch), 'file')} on this computer…")
+            for known in (self._outcomes, self._saved, self._pictures, self._noted):
+                known.pop(key, None)
+            self._show_state(key)
 
         self._thread = QThread(self)
         self._batch_converter.reset_cancellation()
@@ -1043,14 +611,120 @@ class MainWindow(QMainWindow):
         self._worker.finished.connect(self._worker.deleteLater)
         self._worker.failed.connect(self._worker.deleteLater)
         self._thread.finished.connect(self._thread_finished)
-        self._pulse.start()
         self._started = monotonic()
-        # The button goes grey: a second press of the same key must not reach Cancel.
-        self.file_tree.setFocus()
-        self._show_selected_preview()
-        self._update_actions()
-        self._fit_window()
+        # The key goes away: a second press of the same key must not reach Cancel.
+        self.list.setFocus()
+        self.strip.set_busy(True)
+        self._show_selected()
+        self._update()
+        self._tell()
         self._thread.start()
+
+    @Slot(object)
+    def _file_started(self, path: Path) -> None:
+        key = self._path_key(path)
+        if key in self._items:
+            self._running[key] = (path.name, 0, 0)
+            self._set_state(self._items[key], "writing", "")
+            self.strip.started()
+            if self._items[key] is self._shown_item():
+                self._show_selected()
+            self._update()
+            self._tell()
+
+    @Slot(object, int, int)
+    def _show_progress(self, path: Path, done: int, total: int) -> None:
+        """Follow the pages, slides or sheets inside the file being converted."""
+        key = self._path_key(path)
+        item = self._items.get(key)
+        if item is None or not total or item.data(0, STATE) != "writing":
+            return
+        self._running[key] = (path.name, done, total)
+        item.setData(0, TOTAL, total)
+        item.setData(0, DONE, min(done, total))
+        if item is self._shown_item():
+            self.result.set_progress(done, total)
+        self._show_batch()
+        if not self._stopping:
+            self._tell()
+
+    @Slot(object)
+    def _file_converted(self, outcome: FileConversionOutcome) -> None:
+        """Show each file's result while the rest of the batch runs."""
+        key = self._path_key(outcome.source_path)
+        if key not in self._items:
+            return
+        self._running.pop(key, None)
+        self._take_outcome(key, outcome)
+        self._finished += 1
+        if key in self._outcomes:
+            self.strip.finished(outcome.succeeded)
+            self.list.stamp(self._items[key])
+        if len(self._batch) > 1:
+            self.setWindowTitle(f"{self._finished:,} of {len(self._batch):,} · {TITLE}")
+        if self._items[key] is self._shown_item():
+            self._show_selected()
+        self._update()
+        if self._thread is not None:
+            self._tell()
+
+    def _take_outcome(self, key: str, outcome: FileConversionOutcome) -> None:
+        if was_cancelled(outcome.error):  # it waits again: Convert goes on with it
+            self._outcomes.pop(key, None)
+        else:
+            self._outcomes[key] = outcome
+            if outcome.succeeded and outcome.result.warnings:
+                self._noted[key] = outcome.source_path, len(outcome.result.warnings)
+        self._show_state(key)
+
+    @Slot(object)
+    def _conversion_finished(self, batch: BatchConversionResult) -> None:
+        for outcome in batch.outcomes:
+            key = self._path_key(outcome.source_path)
+            if key in self._items and self._outcomes.get(key) is not outcome:
+                self._take_outcome(key, outcome)
+        self._after_batch()
+
+    @Slot(str)
+    def _conversion_failed(self, message: str) -> None:
+        for path in self._batch or self._files:
+            key = self._path_key(path)
+            if key in self._items and key not in self._outcomes:  # what file_done reported stays
+                self._take_outcome(key, FileConversionOutcome(path, error=message))
+        self._after_batch()
+
+    def _after_batch(self) -> None:
+        shown = self._shown_item()
+        if shown is None or self._path_key(self._item_path(shown)) not in self._outcomes:
+            order = sorted(self._batch, key=lambda path: self._path_key(path) not in self._noted) or self._files
+            finished = [key for key in map(self._path_key, order) if key in self._outcomes]
+            first = next((key for key in finished if self._outcomes[key].succeeded), next(iter(finished), None))
+            if first is not None:
+                self._make_current(self._items[first])
+        self._show_selected()
+        self._update()
+        if self._thread is None:
+            self._tell()
+        QApplication.alert(self)  # blinks in the task bar when another window is in front
+
+    @Slot()
+    def _thread_finished(self) -> None:
+        if self._thread is not None:
+            self._thread.deleteLater()
+        self._thread = self._worker = None
+        self._running.clear()
+        self._prepared = False  # the batch ended its parser processes
+        self.setWindowTitle(TITLE)
+        self.strip.set_busy(False)
+        self._update()
+        waiting = self._states["waiting"]
+        if self._stopping and waiting:
+            self._say(wording.stopped(self._unsaved() + self._states["saved"], waiting))
+        else:
+            self._tell()
+        self._stopping = False
+        if self._closing:
+            self.close()
 
     @Slot()
     def _cancel_pressed(self) -> None:
@@ -1062,305 +736,82 @@ class MainWindow(QMainWindow):
         self._stopping = True
         if self._thread is not None:
             self._batch_converter.cancel()
-        self._update_actions()
+            self._tell()
+        self._update()
 
-    @Slot(object)
-    def _conversion_finished(self, batch: BatchConversionResult) -> None:
-        for outcome in batch.outcomes:
-            key = self._path_key(outcome.source_path)
-            if key in self._items and self._outcomes.get(key) is not outcome:
-                self._outcomes[key] = outcome
-                self._show_outcome_status(outcome)
-
-        succeeded = len(batch.successful)
-        stopped = sum(was_cancelled(outcome.error) for outcome in batch.outcomes)
-        failures = [outcome for outcome in batch.failed if not was_cancelled(outcome.error)]
-        if len(failures) == 1:
-            self._show_error(
-                f"{failures[0].source_path.name} could not be converted. {plain_error(failures[0].error)}", failed=True)
-        elif failures:
-            self._show_error(
-                f"{len(failures):,} of {count(len(batch.outcomes), 'file')} could not be converted. "
-                "Press Show failed to see which and why.", failed=True)
-
-        shown = self._shown_item()
-        if shown is None or self._path_key(self._item_path(shown)) not in self._outcomes:
-            first = next(iter(batch.successful or failures), None)
-            if first is not None:
-                self.file_tree.setCurrentItem(self._items[self._path_key(first.source_path)])
-        self._show_selected_preview()
-
-        parts = [f"{number:,} {word}" for number, word in
-                 ((succeeded, "converted"), (len(failures), "failed"), (stopped, "stopped")) if number]
-        self._say(("Stopped: " if stopped else "Finished: ") + ", ".join(parts) + ".")
-        if succeeded:
-            self.toast.show_message(f"Converted {count(succeeded, 'file')} — ready to save")
-        QApplication.alert(self)  # blinks in the task bar when another window is in front
-        self._update_actions()
-
-    def _show_outcome_status(self, outcome: FileConversionOutcome) -> None:
-        item = self._items[self._path_key(outcome.source_path)]
-        if outcome.succeeded:
-            set_status(item, "Converted with warnings" if outcome.result.warnings else "Converted")
-            item.setToolTip(3, tip(
-                "Converted. Notes worth a quick check (not errors):\n"
-                + "\n".join(outcome.result.warnings)
-            ) if outcome.result.warnings else "")
-        else:
-            set_status(item, "Cancelled" if was_cancelled(outcome.error) else "Failed")
-            item.setToolTip(3, tip(plain_error(outcome.error)))
-
-    @Slot(object)
-    def _file_converted(self, outcome: FileConversionOutcome) -> None:
-        """Show each file's result while the rest of the batch runs."""
-        key = self._path_key(outcome.source_path)
-        if key not in self._items:
-            return
-        self._converting.discard(key)
-        self._outcomes[key] = outcome
-        self._show_outcome_status(outcome)
-        self._finished += 1
-        if len(self._batch) > 1:
-            self.setWindowTitle(f"{self._finished:,} of {len(self._batch):,} · {TITLE}")
-        if self._items[key] is self._shown_item():
-            self._show_selected_preview()
-        self._update_actions()
-
-    @Slot(object)
-    def _file_started(self, path: Path) -> None:
-        key = self._path_key(path)
-        if key in self._items:
-            self._converting.add(key)
-            set_status(self._items[key], "Converting")
-            self._show_step(path)
-
-    @Slot(object, int, int)
-    def _show_progress(self, path: Path, done: int, total: int) -> None:
-        """Follow the pages, slides or sheets inside the file being converted."""
-        item = self._items.get(self._path_key(path))
-        if item is None or not total:
-            return
-        item.setData(4, Qt.ItemDataRole.UserRole, min(done / total, 1.0))
-        item.setData(4, Qt.ItemDataRole.AccessibleTextRole, f"{done} of {total}")
-        self._show_step(path, f" — part {done} of {total}")
-
-    def _show_step(self, path: Path, part: str = "") -> None:
-        batch = f"{self._finished:,} of {len(self._batch):,} done · " if len(self._batch) > 1 else ""
-        self.statusBar().showMessage(f"{batch}Converting {path.name}{part}")
+    # ---- saving
 
     @Slot()
-    def _advance_pulse(self) -> None:
-        self._progress_delegate.phase += 1
-        for key in self._converting:  # only the cells that move
-            self.file_tree.viewport().update(self.file_tree.visualRect(self.file_tree.indexFromItem(self._items[key], 4)))
+    def _choose_output_directory(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Choose the folder for the Markdown files", str(self._output))
+        if folder and not self._saving:
+            self._show_output_folder(Path(folder))
+            self._update()
 
-    @Slot(str)
-    def _conversion_failed(self, message: str) -> None:
-        for path in self._batch or self._files:
-            key = self._path_key(path)
-            if key not in self._outcomes:  # what file_done reported stays
-                self._outcomes[key] = FileConversionOutcome(path, error=message)
-                self._show_outcome_status(self._outcomes[key])
-        self._show_error(
-            f"The conversion stopped: {plain_error(message)} Finished files are kept; try the others again.", failed=True)
-        self._say("The conversion stopped because of an error.")
+    @Slot(bool)
+    def _choose_place(self, beside: bool) -> None:
+        """Pictures inside the Markdown file, or in a folder beside it."""
+        if not self._saving:
+            self._beside = beside
+            QSettings().setValue("window/pictures", "beside" if beside else "inside")
+            self.footer.set_beside(beside)
+            self._update()
 
-    @Slot()
-    def _thread_finished(self) -> None:
-        if self._thread is not None:
-            self._thread.deleteLater()
-        self._thread = None
-        self._worker = None
-        self._pulse.stop()
-        self._converting.clear()
-        self._prepared = False  # the batch ended its parser processes
-        self.setWindowTitle(TITLE)
-        self._update_actions()
-        self._fit_window()
-        if self._closing:
-            self.close()
+    def _elsewhere(self, key: str) -> bool:
+        """Whether a saved file is in another folder, or has its pictures in another place, than chosen now."""
+        beside, number = self._pictures.get(key, (False, 0))
+        return self._saved[key].parent != self._output or bool(number) and beside is not self._beside
 
-    def _failed_rows(self) -> list[int]:
-        return [row for row in range(len(self._files))
-                if self.file_tree.topLevelItem(row).text(3) in ("Failed", "Save failed")]
+    def _taken(self, target: Path) -> bool:
+        return target.exists() or self._beside and pictures_folder(target).exists()
+
+    def _show_output_folder(self, folder: Path) -> None:
+        self._output = Path(folder)
+        home = Path.home()
+        inside = self._output.is_relative_to(home) and self._output != home
+        self.footer.path.setText(str(self._output.relative_to(home) if inside else self._output))
+        self.footer.path.setToolTip(tip(str(self._output)))
 
     @Slot()
-    def _show_next_failure(self) -> None:
-        """Select the next failed row, starting again at the top after the last one."""
-        failed = self._failed_rows()
-        if not failed:
+    def _open_output_folder(self) -> None:
+        """The folder of the selected file, or of the last one; another folder may be chosen by now."""
+        if not self._saved:
             return
         shown = self._shown_item()
-        now = self.file_tree.indexOfTopLevelItem(shown) if shown is not None else -1
-        item = self.file_tree.topLevelItem(next((row for row in failed if row > now), failed[0]))
-        self.file_tree.setCurrentItem(item)
-        self.file_tree.scrollToItem(item)
-        self.preview_tabs.setCurrentWidget(self.preview)
+        key = self._path_key(self._item_path(shown)) if shown is not None else None
+        folder = self._saved.get(key, next(reversed(self._saved.values()))).parent
+        if not folder.is_dir() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+            self._complain(f"The folder {folder.name or folder} could not be opened. Choose another one, then save again.")
 
     @Slot()
-    def _show_selected_preview(self) -> None:
-        item = self._shown_item()
-        if item is None:
-            return
-        path = self._item_path(item)
-        outcome = self._outcomes.get(self._path_key(path))
-        if outcome is not None:
-            self._display_outcome(outcome)
-        else:
-            self._set_preview_filename(path)
-            self.preview.clear()
-            self.preview_summary.setText("Converting…" if item.text(3) == "Converting" else "Not converted yet")
-            self._set_preview_warnings(())
-            self._set_preview_details(path)
-        self.copy_button.setEnabled(bool(self.preview.toPlainText()))
-
-    def _markdown(self, outcome: FileConversionOutcome) -> str | None:
-        """The result; None when Windows or a cleaner has emptied the temporary folder."""
-        try:
-            return outcome.result.markdown
-        except OSError:
-            key = self._path_key(outcome.source_path)
-            self._outcomes[key] = FileConversionOutcome(
-                outcome.source_path, error="The result is gone from the temporary folder. Convert this file again.")
-            self._show_outcome_status(self._outcomes[key])
-            self._update_actions()
-            return None
-        except MemoryError:  # the result itself is still there
-            self._show_error(NO_MEMORY)
-            return None
-
-    def _display_outcome(self, outcome: FileConversionOutcome) -> None:
-        self._set_preview_filename(outcome.source_path)
-        markdown = self._markdown(outcome) if outcome.succeeded else None  # read once: a large one comes from the disk
-        if markdown is not None:
-            whole, pictures = compact_embedded_media(markdown)
-            shown = whole[:PREVIEW_CHARACTERS]
-            if shown.count("\n") > PREVIEW_LINES:
-                shown = "\n".join(shown.split("\n", PREVIEW_LINES)[:PREVIEW_LINES])
-            self.preview.setPlainText(shown)
-            lines, characters = markdown.count("\n") + 1, len(markdown)
-            facts = [
-                ("Lines", f"{lines:,}"),
-                ("Characters", f"{characters:,}"),
-                ("Pictures", f"{pictures:,} inside the Markdown"),
-                ("Warnings", str(len(outcome.result.warnings))),
-            ]
-            self.preview_summary.setText(
-                f"{count(lines, 'line')} · {count(characters, 'character')}" if markdown.strip()
-                else "Converted, but the document holds no text")
-            if len(shown) < len(whole):
-                self.preview_summary.setText("Preview shortened: this is the beginning. Copy and Save take everything.")
-            item = self._items.get(self._path_key(outcome.source_path))
-            if item is not None and item.text(3) == "Save failed":
-                self.preview_summary.setText(breakable(f"Not saved. {item.data(3, Qt.ItemDataRole.UserRole)}"))
-            self._set_preview_warnings(outcome.result.warnings)
-        else:
-            error = self._outcomes.get(self._path_key(outcome.source_path), outcome).error or NO_MEMORY
-            self.preview.setPlainText(plain_error(error))
-            self.preview_summary.setText("Not finished" if was_cancelled(error) else "Not shown" if error is NO_MEMORY else "Not converted")
-            self._set_preview_warnings(())
-            facts = [("Error", error or "")]
-        self._set_preview_details(outcome.source_path, facts)
-
-    def _set_preview_details(self, path: Path, facts=()) -> None:
-        key = self._path_key(path)
-        item = self._items.get(key)
-        rows = [
-            ("Source", str(path)),
-            ("Size", item.text(2) if item else ""),
-            ("Status", item.text(3) if item else ""),
-            ("Output", str(self._saved.get(key, "not saved yet"))),
-        ]
-        rows += facts
-        self.details_view.setPlainText("\n".join(f"{name:<11} {value}" for name, value in rows))
-
-    def _set_preview_warnings(self, warnings: tuple[str, ...]) -> None:
-        self._preview_warnings = tuple(warnings)
-        count = len(self._preview_warnings)
-        self.warnings_button.setText(f"{count} warning{'s' if count != 1 else ''}")
-        self.warnings_button.setVisible(bool(count))
-        self.preview_tabs.setTabText(1, f"Warnings · {count}" if count else "Warnings")
-        self.warnings_view.setPlainText(
-            "The file was converted and can be saved. These notes point to parts "
-            "worth a quick check; they are not errors.\n\n"
-            + "\n".join(f"• {warning}" for warning in self._preview_warnings)
-            if count else "No warnings for this file."
-        )
-
-    @Slot()
-    def _show_warnings(self) -> None:
-        self.preview_tabs.setCurrentWidget(self.warnings_view)
-
-    def _set_preview_filename(self, path: Path) -> None:
-        """Show a long unspaced filename without clipping the preview header."""
-        self.preview_file.setText(breakable(path.name))
-        self.preview_file.setToolTip(tip(str(path)))
-        self.preview_file.setAccessibleName(f"Preview file: {path.name}")
-
-    @Slot()
-    def _copy_preview(self) -> None:
-        text, item = self.preview.toPlainText(), self._shown_item()
-        outcome = self._outcomes.get(self._path_key(self._item_path(item))) if item else None
-        if outcome and outcome.succeeded:
-            text = self._markdown(outcome)
-        if not text:
-            return
-        clipboard = QApplication.clipboard()
-        clipboard.setText(text)
-        if not clipboard.ownsClipboard() and clipboard.text() != text:
-            self._show_error("Another program is using the clipboard, so nothing was copied. Try again in a moment.")
-            return
-        self._say("Copied.")
-        self._flash_copy_button()
-
-    def _flash_copy_button(self) -> None:
-        """Briefly confirm the copy on the button itself."""
-        self._style_copy_button("Copied!", "copiedButton")
-        self._copy_reset.start()
-
-    @Slot()
-    def _restore_copy_button(self) -> None:
-        self._style_copy_button("Copy", "")
-
-    def _style_copy_button(self, text: str, object_name: str) -> None:
-        self.copy_button.setText(text)
-        self.copy_button.setObjectName(object_name)
-        self.copy_button.style().unpolish(self.copy_button)
-        self.copy_button.style().polish(self.copy_button)
-
-    @Slot()
-    def _export_successful(self) -> None:
+    def _save_all(self) -> None:
         if self._busy():
             return
         converted = [outcome for outcome in map(self._outcomes.get, map(self._path_key, self._files))
                      if outcome is not None and outcome.succeeded]
         if not converted:
             return
-
-        output_directory = Path(self.output_path.text())
+        folder = self._output
         try:
-            output_directory.mkdir(parents=True, exist_ok=True)
+            folder.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            self._show_error(
-                f"The folder {output_directory} cannot be used: {exc.strerror or exc}. Choose another one with Change, "
-                "then save again."
-            )
+            self._complain(wording.save_failure(exc, folder)[1])
             return
 
-        targets = self._build_export_targets(converted, output_directory)
+        targets = export_targets((outcome.source_path for outcome in converted), folder, self._saved)
         waiting = [outcome for outcome in converted  # what is new, and what was deleted since
-                   if self._saved.get(key := self._path_key(outcome.source_path)) != targets[key] or not targets[key].exists()]
+                   if (key := self._path_key(outcome.source_path)) not in self._saved or self._elsewhere(key)
+                   or not targets[key].exists()]
         if not waiting:  # a second click on Save must not end in a question about replacing files
-            self._say(f"Already saved in {output_directory}.")
-            self.toast.show_message("Already saved — Open folder shows the files")
+            self._say((self._story()[0][0], f"Already saved in {folder.name or folder}."))
             return
-        existing = {key for key in (self._path_key(outcome.source_path) for outcome in waiting) if targets[key].exists()}
+        existing = {key for key in (self._path_key(outcome.source_path) for outcome in waiting) if self._taken(targets[key])}
         overwrite = False
         if existing:
             names = [targets[key].name for key in targets if key in existing]
             answer = self._ask(
                 "Files with these names exist",
-                f"{count(len(existing), 'file')} in {output_directory} would be replaced: "
+                f"{count(len(existing), 'file')} in {folder} would be replaced: "
                 f"{', '.join(names[:3])}{' and others' if len(names) > 3 else ''}.",
                 "Replace", "Save only new names", "Cancel", enter=1,
             )
@@ -1369,25 +820,24 @@ class MainWindow(QMainWindow):
             overwrite = answer == 0
 
         self._saving, self._stopping = True, False
-        self._update_actions()
+        self._update()
         try:
             saved, failures = self._save(waiting, targets, existing, overwrite)
         finally:
-            self._saving = False
-        if failures:
-            self._show_error(
-                f"{count(len(failures), 'file')} could not be saved in {output_directory}. {failures[0]}",
-                failed=True,
-            )
-        else:
-            self._hide_error()
-        rest = len(waiting) - saved - len(failures)
-        self._say(f"Saved {count(saved, 'file')} in {output_directory}."
-                  + (f" {rest:,} not saved." if rest else "") + (f" {len(failures):,} failed." if failures else ""))
+            self._saving = self._stopping = False
         if saved:
-            self.toast.show_message(f"Saved {count(saved, 'file')} — Open folder shows them")
-        self._show_selected_preview()
-        self._update_actions()
+            self.strip.saved(saved)
+        self._show_selected()
+        self._update()
+        rest = len(waiting) - saved - len(failures)
+        if failures:
+            self._say(wording.not_saved(saved, len(failures), failures[0]), bad=True)
+        elif saved and rest:
+            self._say((f"{saved:,} saved, {rest:,} not saved", "The others are still here. Press Save to go on with them."))
+        elif saved or not rest:
+            self._tell()
+        elif existing and not overwrite:
+            self._say((self._story()[0][0], "Nothing was saved: files with these names exist. Choose another folder."))
         if self._closing:
             self.close()
 
@@ -1401,155 +851,110 @@ class MainWindow(QMainWindow):
             markdown = self._markdown(outcome) if overwrite or key not in existing else None
             if markdown is None:
                 continue
-            item = self._items[key]
             try:
-                self._exporter.export(markdown, targets[key], overwrite=key in existing)
+                if self._beside:
+                    pictures = export_with_folder(markdown, targets[key], overwrite=key in existing)
+                else:
+                    self._exporter.export(markdown, targets[key], overwrite=key in existing)
+                    pictures = markdown.count("data:image/")
             except OSError as exc:
-                failures.append(f"{exc.strerror}. Check that the folder has room and that you may write there, or choose "
-                                "another one with Change." if exc.strerror else str(exc))
-                set_status(item, "Save failed")
-                item.setData(3, Qt.ItemDataRole.UserRole, failures[-1])
-                item.setToolTip(3, tip(f"{targets[key]}: {failures[-1]}"))
+                # The exporter puts plain words into a new error; the reason itself is behind it.
+                cause = exc.__cause__ if isinstance(exc.__cause__, OSError) else exc
+                row, sentence = wording.save_failure(cause, targets[key].parent)
+                failures.append(sentence)
+                self._saved.pop(key, None)
+                self._set_state(self._items[key], "not_saved", "Not saved", row, f"{targets[key]}: {exc.strerror or exc}")
             else:
                 saved += 1
-                self._saved[key] = targets[key]
-                set_status(item, "Saved")
-                item.setToolTip(3, tip(str(targets[key])))
+                self._saved[key], self._pictures[key] = targets[key], (self._beside, pictures)
+                self._show_state(key)
             if monotonic() - shown > 0.1:
-                self.statusBar().showMessage(f"Saving… {saved:,} of {len(waiting):,}")
+                self.footer.show_progress(saved, len(waiting), f"{saved:,} of {len(waiting):,} saved")
                 QApplication.processEvents()
                 shown = monotonic()
         return saved, failures
 
-    def _build_export_targets(
-        self,
-        outcomes: Iterable[FileConversionOutcome],
-        output_directory: Path,
-    ) -> dict[str, Path]:
-        """One name for each file: "report.md", "report (pdf).md" beside another type, else "report (2).md"."""
-        outcomes = list(outcomes)
-        types: dict[str, set[str]] = {}
-        targets: dict[str, Path] = {}
-        for outcome in outcomes:
-            source, key = outcome.source_path, self._path_key(outcome.source_path)
-            types.setdefault(source.stem.lower(), set()).add(source.suffix.lower())
-            if key in self._saved and self._saved[key].parent == output_directory:
-                targets[key] = self._saved[key]  # its name is taken, by itself
-        reserved = {target.name.lower() for target in targets.values()}
-
-        for outcome in outcomes:
-            source, key = outcome.source_path, self._path_key(outcome.source_path)
-            if key in targets:
-                continue
-            name, number = source.stem, 1
-            if name.lower() + ".md" in reserved and len(types[source.stem.lower()]) > 1:
-                name = f"{source.stem} ({source.suffix.lower()[1:]})"
-            stem = name
-            while name.lower() + ".md" in reserved:
-                number += 1
-                name = f"{stem} ({number})"
-            reserved.add(name.lower() + ".md")
-            targets[key] = output_directory / f"{name}.md"
-
-        return targets
-
-    def _update_actions(self) -> None:
-        busy, converting = self._busy(), self._thread is not None
-        types = Counter(path.suffix.lower() for path in self._files)
-        label = count(len(self._files), "file") if self._files else "No files yet"
-        if len(types) == 1:
-            label += f" · {next(iter(types))[1:].upper()}"
-        elif types:
-            label += " · " + ", ".join(f"{suffix[1:].upper()} {number:,}" for suffix, number in types.most_common(3))
-            label += ", …" if len(types) > 3 else ""
-        self.summary_label.setText(label)
-
-        converted = [outcome for outcome in self._outcomes.values() if outcome.succeeded]
-        failed = sum(not outcome.succeeded and not was_cancelled(outcome.error) for outcome in self._outcomes.values())
-        rest = len(self._files) - len(converted)
-        if not converted and not failed:
-            action = "Convert files"
-        elif not rest:
-            action = "Convert again"
-        else:
-            action = f"Try {rest:,} again" if rest == failed else f"Convert {rest:,} more"
-        self.convert_button.setText("Converting…" if converting else action)
-        self.convert_button.setEnabled(bool(self._files) and not busy)
-        self.cancel_button.setVisible(busy)
-        self.cancel_button.setEnabled(not self._stopping)
-        self.cancel_button.setText("Stopping…" if busy and self._stopping else "Cancel")
-        self.export_button.setVisible(bool(converted) and not busy)
-        self.export_button.setEnabled(bool(converted) and not busy)
-        self.open_folder_button.setVisible(bool(self._saved))
-        for button in (self.remove_button, self.clear_button):
-            button.setVisible(not busy)  # Cancel takes their place
-            button.setEnabled(bool(self._files))
-        self.choose_output_button.setEnabled(not self._saving)
-        self.copy_button.setEnabled(bool(self.preview.toPlainText()))
-        self._update_stats(types, converted)
-
-    def _update_stats(self, types: Counter, converted: list[FileConversionOutcome]) -> None:
-        values = {
-            "files": len(self._files),
-            "converted": len(converted),
-            "warnings": sum(len(outcome.result.warnings) for outcome in converted),
-            "saved": len(self._saved),
-        }
-        for key, value in values.items():
-            label = self.stat_labels[key]
-            label.setText(f"{value:,}")
-            label.parentWidget().setAccessibleName(f"{key}: {value}")
-        for index, (label, extensions) in enumerate(FORMAT_OPTIONS):
-            name = extensions[0].lstrip(".").upper() if index else "ALL"
-            number = sum(types[extension] for extension in extensions)
-            button = self.format_buttons.button(index)
-            button.setText(f"{name}  {number:,}" if number else name)
-            button.setAccessibleName(f"{label}, {number} in the list" if number else label)
-
-    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override
-        super().resizeEvent(event)
-        if hasattr(self, "toast"):
-            self._fit_window()
-            if self.toast.isVisible():
-                self.toast.reposition()
-
-    def _fit_window(self) -> None:
-        """In a small window a selector replaces the format list, and an error the title."""
-        roomy = self.width() >= SIDEBAR_SIZE.width() and self.height() >= SIDEBAR_SIZE.height()
-        self.header.setVisible(self.error_bar.isHidden() or roomy and self.height() >= 760)
-        self.format_sidebar.setVisible(roomy)
-        self.drop_zone.drop_hint.setVisible(roomy)
-        # The file picker has the same list, so a very narrow window does without.
-        self.drop_zone.format_selector.setVisible(not roomy and self.width() >= 1024)
-        self.media_helper.setVisible(roomy)
-        self.subtitle.setVisible(roomy)
-        self.drop_zone.browse_button.setText("Choose files" if roomy else "Files")
-        self.file_tree.setColumnHidden(2, not roomy)  # the names need the room
-        self.file_tree.setColumnHidden(4, not roomy and self._thread is None)
-
-    def _reset_preview(self) -> None:
-        self.preview.clear()
-        self.preview_file.setText("Result")
-        self.preview_file.setToolTip("")
-        self.preview_summary.setText("Nothing converted yet")
-        self._set_preview_warnings(())
-        self.details_view.clear()
-
-    def _show_error(self, message: str, failed: bool = False) -> None:
-        """Show a problem until it is closed or solved; ``failed`` offers the way to the failed rows."""
-        self.error_banner.setText(breakable(message))
-        self.failed_button.setVisible(failed)
-        self.error_bar.show()
-        self._fit_window()
-        self._say(message)
+    # ---- what can be done now
 
     @Slot()
-    def _hide_error(self) -> None:
-        self.error_banner.clear()
-        self.error_bar.hide()
-        self._fit_window()
+    def _next(self) -> None:
+        """Ctrl+Enter presses the gold key."""
+        if not self._busy():
+            self._do(self._step)
 
-    def closeEvent(self, event: QCloseEvent) -> None:
+    def _do(self, step: str) -> None:
+        action = {"convert": self._start_conversion, "save": self._save_all, "open": self._open_output_folder,
+                  "retry": self._retry_failed, "clear": self._clear_files, "cancel": self._cancel_pressed}.get(step)
+        if action:
+            action()
+
+    def _update(self) -> None:
+        """Bring every number and key in line with the state of the list."""
+        states, files = self._states, len(self._files)
+        waiting, unsaved, failed, saved = states["waiting"], self._unsaved(), states["failed"], states["saved"]
+        self.strip.count(files, waiting, unsaved, states["check"], failed + states["not_saved"], saved)
+        if self.log.invitation.isHidden() == (not files):
+            self.log.set_empty(not files)  # what had the keyboard is gone with it
+            (self.log.files_key if files else self.log.invitation.files_key).setFocus(Qt.FocusReason.MouseFocusReason)
+        self._update_foot()
+        self.result.set_busy(self._busy())
+
+        footer = self.footer
+        again = (f"Try {failed:,} again", "retry", "Convert the failed files once more (F5)") if failed else None
+        if self._busy():
+            self._step, self._second = "", "cancel"
+            footer.show_second(
+                "Stopping…" if self._stopping else "Cancel", "cross",
+                "Stop now. Finished files are kept, and the next step goes on with the rest.",
+                off="The app is letting go of the files it was reading. This takes a moment." if self._stopping else "")
+            if self._saving:
+                footer.show_progress(0, 1, "Saving")
+            else:
+                self._show_batch()
+        elif not files:
+            self._step, self._second = "", ""
+            footer.show_step("Convert", "pen", "", off="Add files first")
+            footer.show_second()
+        elif waiting:
+            self._step = "convert"
+            footer.show_step(f"Convert {count(waiting, 'file')}", "pen", "Convert the waiting files on this computer (Ctrl+Enter)")
+            self._show_other(("save", f"Save {unsaved:,}", "save", "Save the files that are converted (Ctrl+S)") if unsaved
+                             else again and ("retry", *again))
+        elif unsaved := unsaved + sum(map(self._elsewhere, self._saved)):
+            self._step = "save"
+            footer.show_step(f"Save {count(unsaved, 'file')}", "save",
+                             "Save every converted file as Markdown in the folder on the left (Ctrl+S)")
+            self._show_other(again and ("retry", *again))
+        elif saved:
+            self._step = "open"
+            footer.show_step("Open folder", "open", "Show the saved files in Windows Explorer (Ctrl+Enter)")
+            self._show_other(("retry", *again) if again else (
+                "clear", "New batch", "file", "Empty the list and start again; the documents stay where they are"))
+        else:
+            self._step = "retry"
+            footer.show_step(*again)
+            self._show_other(None)
+
+    def _show_other(self, other: tuple[str, str, str, str] | None) -> None:
+        self._second = other[0] if other else ""
+        self.footer.show_second(*(other[1:] if other else ()))
+
+    def _show_batch(self) -> None:
+        """Files that are done, and the part of those at work."""
+        parts = sum(done / total if total else 0 for _name, done, total in self._running.values())
+        self.footer.show_progress(self._finished + parts, len(self._batch), f"{self._finished:,} of {len(self._batch):,} done")
+
+    def _update_foot(self) -> None:
+        log, busy, selected = self.log, self._busy(), len(self.list.selectionModel().selectedRows())
+        stuck = bool(self._states["failed"] + self._states["not_saved"])
+        log.count.setText(f"{selected:,} of {len(self._files):,} selected" if selected > 1
+                          else f"{count(len(self._files), 'file')}, {size_text(self._bytes)}")
+        log.failed_key.setVisible(stuck)
+        log.count.setVisible(not (self.compact and stuck and selected < 2))
+        log.remove_key.set_off(LATER if busy else "" if selected else "Select a file in the list first.")
+        log.clear_key.set_off(LATER if busy else "")
+
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt override
         event.ignore()
         if self._busy():
             if self._closing:  # it closes by itself as soon as the work has stopped
@@ -1557,7 +962,7 @@ class MainWindow(QMainWindow):
             if self._thread is not None and self._ask(
                 "Files are still converting",
                 f"{self._finished:,} of {count(len(self._batch), 'file')} done. Stop the rest and close?",
-                "Stop and close", "Keep converting",
+                "Stop and close", "Keep converting", enter=1,
             ):
                 return
             if self._busy():  # it may have finished while the question was open
@@ -1569,11 +974,11 @@ class MainWindow(QMainWindow):
         if unsaved:
             answer = self._ask(
                 "Save before closing?",
-                f"{count(unsaved, 'converted file')} not saved yet. Save in {self.output_path.text()}?",
+                f"{count(unsaved, 'converted file')} {'is' if unsaved == 1 else 'are'} not saved yet. Save in {self._output}?",
                 "Save and close", "Close without saving", "Go back",
             )
             if answer == 0:
-                self._export_successful()
+                self._save_all()
             if answer == 2 or answer == 0 and self._unsaved():
                 return
         self._incoming = None

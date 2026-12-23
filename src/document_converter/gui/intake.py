@@ -9,7 +9,38 @@ from ..core.validator import SUPPORTED_FORMATS
 from .wording import count
 
 MISSING, LISTED = "not found", "already in the list"
+# What the window calls the kinds, with the picture of each and the extensions it stands for.
+_KINDS = (
+    ("docx", "Word", (".docx", ".docm", ".dotx", ".dotm", ".doc", ".dot")),
+    ("pdf", "PDF", (".pdf",)),
+    ("pptx", "PowerPoint", (".pptx", ".pptm", ".ppsx", ".ppsm", ".potx", ".potm", ".ppt", ".pps", ".pot")),
+    ("xlsx", "Excel", (".xlsx", ".xlsm", ".xltx", ".xltm", ".xlsb", ".xls", ".xlt")),
+    ("html", "Web page", (".html", ".htm", ".xhtml", ".mht", ".mhtml")),
+    ("eml", "E-mail", (".eml", ".msg")),
+    ("epub", "E-book", (".epub", ".fb2")),
+    ("png", "Picture or scan", (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".gif")),
+    ("ipynb", "Notebook", (".ipynb",)),
+    ("txt", "Text", (".txt",)),
+    ("rtf", "Rich text", (".rtf",)),
+    ("csv", "CSV table", (".csv", ".tsv")),
+    ("odt", "OpenDocument text", (".odt",)),
+    ("ods", "OpenDocument sheet", (".ods",)),
+    ("odp", "OpenDocument slides", (".odp",)),
+    ("json", "JSON", (".json",)),
+    ("xml", "XML", (".xml",)),
+)
+KINDS = tuple((picture, name, readable) for picture, name, extensions in _KINDS
+              if (readable := tuple(extension for extension in extensions if extension in SUPPORTED_FORMATS)))
+KIND_OF = {extension: picture for picture, _name, extensions in _KINDS for extension in extensions}
+
 OFFICE_LOCK, HIDDEN, LOCKED = "temporary Office file", "hidden folder", "folder without access"
+
+
+def file_filters() -> list[str]:
+    """One entry for all documents and one for each kind, for the list in the file picker."""
+    kinds = [("All supported files", tuple(extension for *_, extensions in KINDS for extension in extensions)),
+             *((name, extensions) for _picture, name, extensions in KINDS)]
+    return [f"{name} ({' '.join(f'*{extension}' for extension in extensions)})" for name, extensions in kinds]
 
 
 def documents_in(paths: Iterable[Path], left_out: Counter) -> Iterator[Path | None]:

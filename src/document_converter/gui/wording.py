@@ -1,21 +1,33 @@
-"""Plain words for counts and for the technical errors of a conversion."""
+"""Every sentence of the window: what the strip says, why a file failed, and small helpers for text."""
 
 import re
+from collections.abc import Iterable, Sequence
 from html import escape
+from pathlib import Path
+from typing import NamedTuple
 
-_ERROR_NAME = re.compile(r"(\w*(?:Error|Exception|UnsupportedSource|TimedOut|Cancelled|BadZipFile)): ")
-_REASONS = {
-    "FileNotFoundError": "The file is not there any more: it was moved, renamed or deleted. "
-                         "Remove it from the list and add it again.",
-    "PermissionError": "Windows does not let the app read this file. Close it in other programs, "
-                       "or copy it to another folder, then try again.",
-    "MemoryError": "This file needs more memory than the app may use. Close other programs and try again, "
-                   "or split the file into smaller parts.",
-    "ConversionTimedOut": "The app stopped this file because it made no progress for a long time. "
-                          "Open it in its own program, save a new copy, then convert that copy.",
+NAME_LETTERS = 47  # letters in a line of the strip at 1280; 49 at 1366, 35 in the small layout
+KINDS = {
+    "PDF": (".pdf",),
+    "Word": (".docx", ".docm", ".dotx", ".dotm", ".doc", ".dot"),
+    "Excel": (".xlsx", ".xlsm", ".xltx", ".xltm", ".xlsb", ".xls", ".xlt"),
+    "PowerPoint": (".pptx", ".pptm", ".ppsx", ".ppsm", ".potx", ".potm", ".ppt", ".pps", ".pot"),
+    "Web pages": (".html", ".htm", ".xhtml", ".mht", ".mhtml"),
+    "E-mail": (".eml", ".msg"),
+    "E-books": (".epub", ".fb2"),
+    "Pictures": (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp"),
+    "Notebooks": (".ipynb",),
+    "Text": (".txt",),
+    "Rich text": (".rtf",),
+    "Tables (CSV)": (".csv", ".tsv"),
+    "OpenDocument": (".odt", ".ods", ".odp"),
+    "Data": (".json", ".xml"),
 }
-_UNREADABLE = ("This file could not be read; it may be damaged. Open it in its own program, "
-               "save a new copy, then convert that copy.")
+_KIND = {ending: kind for kind, endings in KINDS.items() for ending in endings}
+_UNIT = {"PDF": "page", "PowerPoint": "slide", "Excel": "sheet"} | {".odp": "slide", ".ods": "sheet"}
+
+
+# ---- small helpers
 
 
 def count(number: int, noun: str) -> str:
@@ -37,19 +49,232 @@ def tip(text: str) -> str:
     return f"<qt>{'<br>'.join(escape(breakable(line)) for line in lines)}</qt>"
 
 
+def one_line(name: str) -> str:
+    """A file name as one line: Windows allows line and direction marks that would tear or turn a sentence."""
+    return "".join(char if char.isprintable() else "\ufffd" for char in name)
+
+
+def middle(text: str, letters: int) -> str:
+    """The text with its middle left out when it is too long: the end of a file name says what it is."""
+    text = one_line(text)
+    if len(text) <= letters:
+        return text
+    end = min(10, letters // 2)
+    return f"{text[:max(1, letters - end - 1)]}…{text[-end:] if end > 0 else ''}"
+
+
+def unit(name: str) -> str:
+    """What the progress of this file counts: page, slide, sheet, or part."""
+    ending = Path(name).suffix.lower()
+    return _UNIT.get(ending) or _UNIT.get(_KIND.get(ending, ""), "part")
+
+
+def step(name: str, done: int, total: int) -> str:
+    """ "Page 24 of 48" for the part that is read now, or "Reading the file" when there is nothing to count."""
+    return f"{unit(name).capitalize()} {min(total, done + 1):,} of {total:,}" if total else "Reading the file"
+
+
+def kinds(paths: Iterable[str | Path]) -> str:
+    """ "PDF, Word, Excel and 4 other kinds", the most frequent first."""
+    tally: dict[str, int] = {}
+    for path in paths:
+        kind = _KIND.get(Path(path).suffix.lower(), "Other files")
+        tally[kind] = tally.get(kind, 0) + 1
+    names = sorted(tally, key=lambda name: -tally[name])
+    if len(names) > 4:
+        return f"{', '.join(names[:3])} and {len(names) - 3} other kinds"
+    return " and ".join(filter(None, [", ".join(names[:-1]), names[-1] if names else ""]))
+
+
+# ---- what the strip says: headline, sentence
+
+
+def empty(note: str = "") -> tuple[str, str]:
+    return "Documents to Markdown", note or "Add files, convert them, save the text. Nothing leaves this computer."
+
+
+def nothing_added(left_out: str = "") -> tuple[str, str]:
+    """Files were chosen or dropped, and none of them is a document."""
+    reads = "The app reads Word, PDF, Excel, PowerPoint, web, e-mail, e-book, text and picture files."
+    return "No document was added", f"{left_out}." if left_out else reads
+
+
+def looking(found: int) -> tuple[str, str]:
+    return "Looking for files", f"{count(found, 'document')} so far. Clear all stops it."
+
+
+def ready(paths: Sequence[str | Path], added: str = "", left_out: str = "") -> tuple[str, str]:
+    """Files wait. added: "Added 6 files from Thesis."; left_out: what intake.summary() says."""
+    news = " ".join(part if part.endswith(".") else f"{part}." for part in (added, left_out) if part)
+    return f"{count(len(paths), 'file')} to convert", news or f"{kinds(paths)}.\nReady to convert."
+
+
+def list_full(files: int) -> tuple[str, str]:
+    return f"{count(files, 'file')} to convert", "The list is full. Convert and save these, then clear it."
+
+
+def converting(running: list[tuple[str, int, int]], total: int, letters: int = NAME_LETTERS) -> tuple[str, str]:
+    """One line for each file at work: its name, the parts done and all its parts (0 when nobody knows)."""
+    lines = []
+    for name, done, parts in running[:2]:
+        tail = f", {unit(name) + ' ' if letters >= 40 else ''}{min(parts, done + 1):,} of {parts:,}" if parts else ", reading"
+        lines.append(middle(name, letters - len(tail)) + tail)
+    return f"Converting {count(total, 'file')}", "\n".join(lines)
+
+
+def stopping() -> tuple[str, str]:
+    return "Stopping", "Files that are done stay done."
+
+
+def stopped(done: int, waiting: int) -> tuple[str, str]:
+    converted = f"{count(done, 'file')} {'is' if done == 1 else 'are'} converted. " if done else ""
+    return "Stopped", f"{converted}{waiting:,} still {'waits' if waiting == 1 else 'wait'} and can be converted later."
+
+
+def done(converted: int, to_check: int, failed: list[tuple[str, str]], letters: int = NAME_LETTERS,
+         on_disk: bool = False) -> tuple[str, str]:
+    """A batch is over. failed: name and error of each file that failed; on_disk: all converted ones are saved."""
+    if failed:
+        headline = f"{converted:,} {'saved' if on_disk else 'converted'}, {len(failed):,} failed" if converted else f"{count(len(failed), 'file')} failed"
+        if len(failed) > 1:
+            return headline, f"{len(failed):,} files could not be read. The list says why and what to do."
+        name, error = failed[0]
+        if failure(error, name).password:
+            return headline, f"{middle(name, letters - 18)} needs a password. The list says what to do."
+        return headline, f"{middle(name, letters - 19)} could not be read. The list says why and what to do."
+    headline = f"{count(converted, 'file')} converted"
+    if to_check:
+        places = "1 file has a place" if to_check == 1 else f"{to_check:,} files have places"
+        return headline, f"{places} worth a look. Read on the right, or save them all now."
+    if converted == 1:
+        return headline, "Read it on the right, or save it now."
+    return headline, "Read them on the right, or save them all now."
+
+
+def saved(files: int, folder: str | Path, pictures: int = 0, letters: int = NAME_LETTERS) -> tuple[str, str]:
+    """Everything is on the disk. pictures: how many went into folders beside the files."""
+    what = count(files, "file") + (f" and {count(pictures, 'picture')}" if pictures else "")
+    return "Quest complete", f"{what} saved to {middle(Path(folder).name or str(folder), letters)}."
+
+
+def not_saved(saved: int, failed: int, reason: str) -> tuple[str, str]:
+    """Some files are still only here. reason: the long sentence of save_failure()."""
+    return f"{saved:,} saved, {failed:,} not saved" if saved else f"{count(failed, 'file')} not saved", reason
+
+
+# ---- why a file failed
+
+
+class Failure(NamedTuple):
+    row: str  # one short line in the list
+    title: str  # above the steps in the panel
+    steps: tuple[str, ...]  # what to do, two at most
+    password: bool = False
+
+
+_ERROR_NAME = re.compile(r"(\w*(?:Error|Exception|UnsupportedSource|TimedOut|Cancelled|BadZipFile)): ")
+_AGAIN = "Press Try again."
+_COPY = ("Open it in its own program and save a new copy.", "Add that copy.")
+_SMALLER = ("Split it into smaller files.", "Add those files.")
+_UNREADABLE = Failure("Could not be read. It may be damaged.", "This file could not be read", _COPY)
+_GONE = Failure("The file is not there any more.", "This file is gone", (
+    "It was moved, renamed or deleted. Remove it from the list.", "Add it again from where it is now."))
+_TOO_LARGE = Failure("Too large for the memory the app may use.", "This file is too large", (
+    "Close other programs, then press Try again.", "Still too large? Split the file into smaller parts."))
+_SLOW = Failure("Stopped: no progress for a long time.", "The app stopped this file", _COPY)
+_LOST = Failure("The result is gone. Convert this file again.", "This result is gone", (_AGAIN,))
+_TEMPORARY = "Windows must let the app write in the TEMP folder of your user."
+_STOPPED = Failure("Stopped before it was finished.", "This file was stopped", ("Press Try again to go on with it.",))
+_FAILURES: tuple[tuple[str, Failure], ...] = (  # a part of the error text, in lower case; the first that fits counts
+    ("result is gone", _LOST),
+    ("password-protected", Failure("Needs a password. Add a copy without one.", "This file needs a password", (
+        "Open it in its own program and save a copy without the password.", "Add that copy."), True)),
+    ("protected by drm", Failure("Protected by DRM. The app cannot read it.", "This book is protected", (
+        "Only the reading app of its shop can open it. Add a copy without DRM, if you have one.",))),
+    ("not there any more", _GONE), ("filenotfounderror", _GONE),
+    ("in onedrive", Failure("Windows could not read it. Check the drive.", "Windows could not read this file", (
+        "Is it in OneDrive, on a network or on a USB drive? Check the connection, then press Try again.",
+        "Still nothing? Copy it to this computer and add the copy."))),
+    ("the disk is full", Failure("The disk is full. Free some space first.", "The disk is full", (
+        "Free some space on the drive of your Windows user folder.", _AGAIN))),
+    ("cannot write temporary files", Failure("The app cannot write its temporary files.", "The app has no place to work", (
+        _TEMPORARY, _AGAIN))),
+    ("part of this app is missing", Failure("A part of this app is missing.", "A part of this app is missing", (
+        "Extract the downloaded zip again.", "Start the app from the new folder."))),
+    ("converter could not be started", Failure("The converter could not be started.", "The converter could not start", (
+        "Close other programs, and allow this app in the virus scanner.", _AGAIN))),
+    ("more memory than the app may use on", _TOO_LARGE), ("memoryerror", _TOO_LARGE),
+    ("nothing of this file was finished", _SLOW), ("conversiontimedout", _SLOW),
+    ("size limit", Failure("Larger than the app takes. Split it.", "This file is too large", _SMALLER)),
+    ("unpacks to more data", Failure("Unpacks to more data than the app takes.", "This file is too large", _SMALLER)),
+    ("more text than the app allows", Failure("Holds more text than the app takes. Split it.", "This file is too large", _SMALLER)),
+    ("answer of the converter was too large", Failure("Its Markdown is too large. Split the file.", "This file is too large", _SMALLER)),
+    ("missing or too large", Failure("Its Markdown is too large. Split the file.", "This file is too large", _SMALLER)),
+    ("powerpoint 4 or older", Failure("Saved by PowerPoint 4 or older.", "This presentation is too old", (
+        "Open it in a newer PowerPoint and save it as .pptx.", "Add that copy."))),
+    ("pre-release excel", Failure("Saved in an early test format of Excel.", "This workbook has an old format", (
+        "Open it in Excel and save it as Excel Workbook (.xlsx).", "Add that copy."))),
+    ("text in pictures", Failure("A picture. This version does not read it.", "This file is a picture", (
+        "This version of the app does not read the text in pictures. Remove it from the list.",))),
+    ("opendocument type", Failure("The app does not read this kind of file.", "The app does not read this kind", (
+        "Open it in LibreOffice and save it as a text document, spreadsheet or presentation.", "Add that copy."))),
+)
+_LIMIT = re.compile(r"has more than ([\d,]+) (table cells|cells|pages)")
+_BLOCKED = re.compile(r"cannot be opened\. Close it|PermissionError|Permission denied|WinError (?:5|32|33)\b", re.I)
+_USUAL = {"Excel": "Excel", "Word": "Word", "PowerPoint": "PowerPoint", "PDF": "the PDF reader"}
+
+
+def failure(error: str | None, name: str = "") -> Failure:
+    """The reason in plain words. An error nobody foresaw is "could not be read"; its text is in Details."""
+    text = error or ""
+    if was_cancelled(text):
+        return _STOPPED
+    if _BLOCKED.search(text):
+        name, kind = one_line(Path(name).name), _KIND.get(Path(name).suffix.lower(), "")
+        usual = f", usually {_USUAL[kind]}" if kind in _USUAL else ""
+        return Failure("Windows blocks this file. Close it in other programs.", "Windows blocks this file", (
+            f"Close {name or 'it'} in other programs{usual}.", "Press Try again. Still blocked? Copy it to another folder."))
+    if limit := _LIMIT.search(text):
+        return Failure(f"More than {limit[1]} {limit[2]}. Split it.", "This file is too large", _SMALLER)
+    plain = text.lower()
+    return next((reason for part, reason in _FAILURES if part in plain), _UNREADABLE)
+
+
 def was_cancelled(error: str | None) -> bool:
     return bool(error) and error.startswith(("Cancelled", "ConversionCancelled"))
 
 
-def plain_error(error: str | None) -> str:
-    """What happened and what to do next; the technical text stays under Details."""
-    text, name = error or "", ""
-    while name != "UnsupportedSource" and (match := _ERROR_NAME.match(text)):
-        name, text = match[1], text[match.end():]
-    if was_cancelled(error):
-        return "Stopped before it was finished. Convert again to go on with this file."
-    if name in _REASONS:
-        return _REASONS[name]
-    if not text or text.startswith(("Conversion failed", "Parser process", "Parser returned")):
-        return _UNREADABLE
-    return text
+def plain_error(error: str | None, name: str = "") -> str:
+    """What happened and what to do next in one paragraph, for a hint."""
+    reason = failure(error, name)
+    return " ".join((reason.row, *reason.steps))
+
+
+def save_failure(error: OSError, folder: str | Path) -> tuple[str, str]:
+    """Why a file was not saved: the line for the row, and the sentence for the strip."""
+    where = str(folder)
+    drive = where[:2] if where[1:2] == ":" else "the drive"
+    code = getattr(error, "winerror", None)
+    if error.errno in (28, 122) or code in (39, 112):
+        return (f"No room left on {drive}. Choose another folder, then save again.",
+                f"There is no room left on {drive}. Choose another folder, then save again.")
+    if isinstance(error, PermissionError):
+        text = "Windows does not allow writing there. Choose another folder."
+        return text, text.replace("folder.", "folder, then save again.")
+    if isinstance(error, FileNotFoundError):
+        return ("The folder is not there any more. Choose another one.",
+                "The folder is not there any more. Choose another one, then save again.")
+    return "The folder did not take it. Choose another folder.", "The folder did not take the files. Choose another one, then save again."
+
+
+# ---- questions and the result
+
+
+def unsaved(files: int) -> str:
+    """ "6 converted files are not saved yet." """
+    return f"{count(files, 'converted file')} {'is' if files == 1 else 'are'} not saved yet."
+
+
+def places(notes: int, name: str = "") -> str:
+    """ "Annual report 2025.pdf has 2 places worth a look." """
+    return f"{one_line(name) or 'This file'} has {count(notes, 'place')} worth a look."

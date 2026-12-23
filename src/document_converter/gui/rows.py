@@ -1,0 +1,256 @@
+"""The list of files: every row with its picture, name, seal and word, painted from the roles of its item."""
+
+from __future__ import annotations
+
+from pathlib import PurePath
+
+from PySide6.QtCore import QEvent, QModelIndex, QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPalette
+from PySide6.QtWidgets import QAbstractItemView, QFrame, QStyle, QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QWidget
+
+from . import pictures as art
+from .intake import KIND_OF
+from .motion import clock
+from .parts import FocusRing, ring
+
+STATE, WORD, REASON, DONE, TOTAL = (Qt.ItemDataRole.UserRole + 10 + n for n in range(5))
+
+COLOURS = {"waiting": art.MUTED, "writing": art.TEXT, "converted": art.GREEN, "check": art.ORANGE, "failed": art.RED, "not_saved": art.RED, "saved": art.TEXT}
+WORDS = {"waiting": "Waiting", "writing": "reading", "converted": "Converted", "check": "To check", "failed": "Failed", "not_saved": "Not saved", "saved": "Saved"}
+SEALS = {"waiting": "row_waiting", "converted": "row_converted", "check": "row_to_check", "failed": "row_failed", "not_saved": "row_failed", "saved": "row_saved"}
+LEADS = ("check", "failed", "not_saved")
+
+def kind_picture(name: str) -> str:
+    """The name of the picture for a kind of file."""
+    return "kind_" + KIND_OF.get(PurePath(name).suffix.lower(), "txt")
+
+
+class _Rows(QStyledItemDelegate):
+    def sizeHint(self, option, index: QModelIndex) -> QSize:
+        return QSize(100, 70 if index.data(REASON) else 40)
+
+    def paint(self, painter: QPainter, option, index: QModelIndex) -> None:
+        self.parent().paint_row(painter, option, index)
+
+
+class FileList(FocusRing, QTreeWidget):
+    """One column. The text of column 0 is the name of the file; the roles say the rest."""
+
+    word_clicked = Signal(object)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setColumnCount(1)
+        self.setHeaderHidden(True)
+        self.setRootIsDecorated(False)
+        self.setIndentation(0)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setItemDelegate(_Rows(self))
+        self.setUniformRowHeights(True)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerItem)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.setMouseTracking(True)
+        self.setAccessibleName("Files")
+        colours = self.palette()
+        colours.setColor(QPalette.ColorRole.Base, QColor(art.WELL))
+        self.setPalette(colours)
+        self._compact = False
+        self._writing: set[int] = set()
+        self._stamps: dict[int, int] = {}
+        self._new: dict[int, int] = {}
+        self._items: dict[int, QTreeWidgetItem] = {}
+        self._over: QTreeWidgetItem | None = None
+        self._pressed: QTreeWidgetItem | None = None
+        self._frame = self._queue = 0
+        self._dirty = QRect()
+
+    def set_compact(self, compact: bool) -> None:
+        self._compact = compact
+        self.viewport().update()
+
+    # motion
+
+    def stamp(self, item: QTreeWidgetItem) -> None:
+        """Press the seal of a finished row. Rows that are saved together follow one another, ten at most."""
+        saved = item.data(0, STATE) == "saved"
+        self._start(self._stamps, item, -min(10, self._queue) if saved else 0)
+        self._queue += saved
+
+    def mark_new(self, items) -> None:
+        """A gold edge at new rows for one second."""
+        for item in items:
+            self._start(self._new, item, 8)
+
+    def _start(self, moving: dict[int, int], item: QTreeWidgetItem, frame: int) -> None:
+        if clock().calm:
+            return
+        self._items[id(item)] = item
+        moving[id(item)] = frame
+        clock().run(self, self._step)
+
+    def dataChanged(self, first: QModelIndex, last: QModelIndex, roles=()) -> None:
+        super().dataChanged(first, last, roles)
+        if STATE in roles or REASON in roles:
+            item = self.itemFromIndex(first)
+            if item is None:
+                return
+            if item.data(0, STATE) == "writing":
+                self._items[id(item)] = item
+                self._writing.add(id(item))
+                clock().run(self, self._step)
+            else:
+                self._writing.discard(id(item))
+        if REASON in roles:  # one row gets higher or lower
+            if self.uniformRowHeights():
+                self.setUniformRowHeights(False)
+            self.scheduleDelayedItemsLayout()
+
+    def _step(self) -> bool:
+        self._frame += 1
+        self._queue = 0
+        for key in list(self._new):
+            self._new[key] -= 1
+            if self._new[key] <= 0:
+                del self._new[key]
+                self._show(key, whole=True)
+        for key in list(self._stamps):
+            self._stamps[key] += 1
+            if self._stamps[key] == 0:
+                self._show(key, whole=True)
+            elif self._stamps[key] > 3:
+                del self._stamps[key]
+            self._show(key)
+        for key in self._writing:
+            if not self._frame % 2 or not self._items[key].data(0, TOTAL):
+                self._show(key)
+        moving = self._writing | self._stamps.keys() | self._new.keys()
+        self._items = {key: item for key, item in self._items.items() if key in moving}
+        return bool(moving)
+
+    def _show(self, key: int, whole: bool = False) -> None:
+        item = self._items.get(key)
+        if item is None:
+            return
+        try:
+            rect = self.visualItemRect(item)
+        except RuntimeError:  # the row was removed meanwhile
+            self._writing.discard(key)
+            return
+        if not rect.isEmpty():
+            seal, word = self._columns(rect)
+            wide = 40 + (92 if self._items[key].data(0, STATE) == "writing" and not self._items[key].data(0, TOTAL) else 0)
+            self.viewport().update(rect if whole else QRect(seal, rect.y(), wide, 40))
+
+    def clear(self) -> None:
+        for moving in (self._writing, self._stamps, self._new, self._items):
+            moving.clear()
+        self._over = self._pressed = None
+        super().clear()
+        self.setUniformRowHeights(True)
+
+    # the picture
+
+    def paintEvent(self, event) -> None:
+        self._dirty = event.region().boundingRect()
+        super().paintEvent(event)
+
+    def _columns(self, row: QRect) -> tuple[int, int]:
+        word = row.right() + 1 - (156 if self._compact else 182)
+        return word - 40, word
+
+    def paint_row(self, painter: QPainter, option, index: QModelIndex) -> None:
+        row, item = option.rect, self.itemFromIndex(index)
+        key, state = id(item), index.data(STATE) or "waiting"
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        over = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        words = index.data(WORD) or WORDS.get(state, "")
+        if self._stamps.get(key, 0) < 0:  # its turn has not come: it still looks converted
+            state, words = ("check", words.removeprefix("Saved, ")) if "check" in words else ("converted", WORDS["converted"])
+        words = self._fitted(words)
+        painter.fillRect(row, QColor(art.HOVER if selected else art.ROW_HOVER if over else art.WELL))
+        if selected or key in self._new:
+            painter.fillRect(row.x(), row.y(), 4, row.height(), QColor(art.GOLD))
+        painter.fillRect(row.x(), row.bottom() - 1, row.width(), 2, QColor(art.ROW_LINE))
+        seal, word = self._columns(row)
+        left, top = row.x() + (46 if self._compact else 48), row.y()
+        if self._dirty.x() < seal:  # else only the quill moves, eight times a second
+            name = index.data(Qt.ItemDataRole.DisplayRole) or ""
+            art.show(painter, row.x() + 12, top + 6, art.picture(kind_picture(name)))
+            art.write(painter, left, top + 8, art.shorten(name, (seal - left - 4) // 10), art.STRONG if selected else art.TEXT)
+        art.show(painter, seal, top, art.picture(self._seal(key, state)))
+        if self._dirty.right() >= word:
+            self._paint_word(painter, index, state, words, word, top, item is self._over)
+        reason = index.data(REASON)
+        if reason:
+            letters = (row.width() - 60) // 10
+            art.write(painter, left, top + 36, reason if len(reason) <= letters else reason[:letters - 1] + "\u2026", art.RED)
+        if self.has_ring() and self.currentIndex() == index:
+            ring(painter, row)
+
+    def _fitted(self, words: str) -> str:
+        """Saved, 2 to check is too long for the small window: Saved, check 2."""
+        if self._compact and words.startswith("Saved, ") and words.endswith(" to check"):
+            return "Saved, check " + words[7:-9]
+        return words
+
+    def _seal(self, key: int, state: str) -> str:
+        if state == "writing":
+            return f"row_converting_{1 if clock().calm else self._frame // 2 % 2 + 1}"
+        frame = self._stamps.get(key, -1)
+        return SEALS.get(state, "row_waiting") + (f"_{frame + 1}" if frame >= 0 and state != "waiting" else "")
+
+    def _paint_word(self, painter: QPainter, index: QModelIndex, state: str, words: str, x: int, top: int, over: bool) -> None:
+        if state == "writing":
+            done, total = index.data(DONE) or 0, index.data(TOTAL) or 0
+            width = 30 if self._compact else 42
+            art.show(painter, x, top + 12, art.meter(done, total, width, 0 if clock().calm else self._frame))
+            art.write(painter, x + width * 2 + 8, top + 8, index.data(WORD) or (f"{done} of {total}" if total else "reading"), art.TEXT)
+            return
+        art.write(painter, x, top + 8, words, COLOURS.get(state, art.TEXT))
+        if over:
+            painter.fillRect(x, top + 31, len(words) * 10, 2, QColor(COLOURS.get(state, art.TEXT)))
+
+    # words that lead somewhere, and the keyboard
+
+    def keyPressEvent(self, event) -> None:
+        super().keyPressEvent(event)
+        self.viewport().update()
+
+    def focusInEvent(self, event) -> None:
+        super().focusInEvent(event)
+        self.viewport().update()
+
+    def _word_at(self, point: QPoint) -> QTreeWidgetItem | None:
+        item = self.itemAt(point)
+        if item is None or item.data(0, STATE) not in LEADS and not (item.data(0, STATE) == "saved" and "check" in (item.data(0, WORD) or "")):
+            return None
+        rect = self.visualItemRect(item)
+        words = self._fitted(item.data(0, WORD) or WORDS[item.data(0, STATE)])
+        return item if QRect(self._columns(rect)[1], rect.y(), len(words) * 10, 40).contains(point) else None
+
+    def _hover(self, item: QTreeWidgetItem | None) -> None:
+        if item is not self._over:
+            self._over = item
+            self.viewport().setCursor(Qt.CursorShape.PointingHandCursor if item else Qt.CursorShape.ArrowCursor)
+            self.viewport().update()
+
+    def mouseMoveEvent(self, event) -> None:
+        super().mouseMoveEvent(event)
+        self._hover(self._word_at(event.position().toPoint()))
+
+    def viewportEvent(self, event) -> bool:
+        if event.type() == QEvent.Type.Leave:
+            self._hover(None)
+        return super().viewportEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        plain = event.button() == Qt.MouseButton.LeftButton and not event.modifiers()
+        self._pressed = self._word_at(event.position().toPoint()) if plain else None
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        super().mouseReleaseEvent(event)
+        pressed, self._pressed = self._pressed, None
+        if pressed is not None and pressed is self._word_at(event.position().toPoint()):
+            self.word_clicked.emit(pressed)
