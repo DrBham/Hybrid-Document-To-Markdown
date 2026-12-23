@@ -108,7 +108,7 @@ def test_router_rejects_unregistered_converter(tmp_path):
         router.convert(test_file)
 
 
-def test_router_has_markitdown_defaults():
+def test_router_has_a_converter_for_every_format():
     router = ConverterRouter()
 
     assert set(router.converters) == SUPPORTED_FORMATS

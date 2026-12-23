@@ -1,4 +1,5 @@
 """Private child entry point; no GUI imports, networking, or final export writes."""
+from itertools import count
 import json
 import os
 from pathlib import Path
@@ -53,7 +54,8 @@ def main(request_path):
     request = json.loads(request_path.read_text(encoding="utf-8"))
     if request.get("memory_limit_bytes"):
         cap_memory(request["memory_limit_bytes"])
-    progress.listen(lambda done, total: (root / "progress.txt").write_text(f"{done} {total} .", encoding="ascii"))
+    steps = count(1)
+    progress.listen(lambda done, total: (root / "progress.txt").write_text(f"{done} {total} {next(steps)} .", encoding="ascii"))
     try:
         from ..core.options import ConversionOptions
         from ..core.router import ConverterRouter

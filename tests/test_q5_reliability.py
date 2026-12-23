@@ -98,7 +98,7 @@ def test_deadline_starts_again_with_every_finished_page(tmp_path, monkeypatch):
 import os, pathlib, sys, time
 folder = pathlib.Path(sys.argv[1]).parent
 for page in range(1, 6):
-    (folder / 'progress.txt').write_text(f'{page} 5 .')
+    (folder / 'progress.txt').write_text(f'{page} 5 {page} .')
     time.sleep(.8)
 os._exit(9)
 """)

@@ -91,18 +91,22 @@ def compact_embedded_media(markdown: str) -> str:
 
 FORMAT_OPTIONS = (
     ("Text document (.txt)", (".txt",)),
-    ("Word document (.docx)", (".docx", ".docm", ".dotx", ".dotm")),
+    ("Word document (.docx)", (".docx", ".docm", ".dotx", ".dotm", ".doc", ".dot")),
     ("PDF document (.pdf)", (".pdf",)),
-    ("PowerPoint (.pptx)", (".pptx", ".pptm", ".ppsx", ".ppsm", ".potx", ".potm")),
-    ("Excel workbook (.xlsx)", (".xlsx", ".xlsm", ".xltx", ".xltm")),
+    ("PowerPoint (.pptx)", (".pptx", ".pptm", ".ppsx", ".ppsm", ".potx", ".potm", ".ppt", ".pps", ".pot")),
+    ("Excel workbook (.xlsx)", (".xlsx", ".xlsm", ".xltx", ".xltm", ".xlsb", ".xls", ".xlt")),
     ("CSV data (.csv)", (".csv", ".tsv")),
-    ("HTML document (.html)", (".html", ".htm", ".xhtml")),
+    ("HTML document (.html)", (".html", ".htm", ".xhtml", ".mht", ".mhtml")),
     ("JSON data (.json)", (".json",)),
     ("XML document (.xml)", (".xml",)),
     ("OpenDocument text (.odt)", (".odt",)),
     ("OpenDocument sheet (.ods)", (".ods",)),
     ("OpenDocument slides (.odp)", (".odp",)),
-    ("EPUB book (.epub)", (".epub",)),
+    ("EPUB book (.epub)", (".epub", ".fb2")),
+    ("Rich text (.rtf)", (".rtf",)),
+    ("Email message (.eml)", (".eml", ".msg")),
+    ("Notebook (.ipynb)", (".ipynb",)),
+    ("Picture or scan (.png)", (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".gif")),
 )
 
 class DropZone(PixelCard):

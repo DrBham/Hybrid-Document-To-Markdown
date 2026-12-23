@@ -55,12 +55,12 @@ class ProcessConverter:
 
     @staticmethod
     def _progress(root):
-        """The worker's latest (done, total), or None before its first complete report."""
+        """The worker's latest (done, total, step), or None before its first complete report."""
         try:
-            done, total, end = (root / "progress.txt").read_text(encoding="ascii").split(" ")
+            done, total, step, end = (root / "progress.txt").read_text(encoding="ascii").split(" ")
         except (OSError, ValueError):  # not there yet, or half written
             return None
-        return (int(done), int(total)) if end == "." else None
+        return (int(done), int(total), int(step)) if end == "." else None
 
     def convert(self, source: Path, *, cancelled: Event | None = None, on_progress=None):
         """Convert one file; ``on_progress(done, total)`` follows its pages, slides or sheets."""
@@ -78,7 +78,7 @@ class ProcessConverter:
             env["PYTHONPATH"] = source_root + os.pathsep + env.get("PYTHONPATH", "")
             # Any parser-owned temporary files remain inside the parent's cleanup scope.
             env.update(TMP=str(root), TEMP=str(root), TMPDIR=str(root))
-            start, progress = monotonic(), ""
+            start, progress = monotonic(), ()
             process = subprocess.Popen(
                 self._command(request), env=env, stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -90,9 +90,9 @@ class ProcessConverter:
                         raise ConversionCancelled("Cancelled during conversion")
                     latest = self._progress(root)
                     if latest and latest != progress:
+                        if on_progress is not None and latest[:2] != progress[:2]:
+                            on_progress(*latest[:2])
                         start, progress = monotonic(), latest
-                        if on_progress is not None:
-                            on_progress(*latest)
                     if monotonic() - start >= self.timeout_seconds:
                         raise ConversionTimedOut(
                             f"Conversion made no progress for {self.timeout_seconds:g} seconds")

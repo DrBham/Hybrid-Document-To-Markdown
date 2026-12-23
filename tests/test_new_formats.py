@@ -4,6 +4,7 @@ from io import BytesIO
 from zipfile import ZipFile
 
 import pytest
+from compound_file import compound_file
 from docx import Document
 from openpyxl import Workbook
 from PIL import Image
@@ -133,8 +134,8 @@ def test_tsv_uses_tabs_even_when_commas_are_present(tmp_path):
 
 
 @pytest.mark.parametrize("name, data, message", [
-    ("a.docx", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + "EncryptedPackage".encode("utf-16-le"), "password-protected"),
-    ("a.xlsx", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + bytes(64), "legacy Office file"),
+    ("a.docx", compound_file({"EncryptedPackage": b"x", "EncryptionInfo": b"y" * 5000}), "password-protected"),
+    ("a.xlsx", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + bytes(64), "damaged or incomplete"),
     ("a.pptx", b"PK\x03\x04 cut short", "damaged or incomplete"),
     ("a.odt", b"not a zip", "damaged or incomplete"),
     ("a.pdf", b"%PDF-1.4 cut short", "damaged or incomplete"),
@@ -144,6 +145,48 @@ def test_unreadable_files_say_what_to_do(tmp_path, name, data, message):
     source.write_bytes(data)
     with pytest.raises(UnsupportedSource, match=message):
         convert(source)
+
+
+@pytest.mark.parametrize("name, data, kind", [
+    ("a.xls", b"\xef\xbb\xbf\r\n<table border=1><tr><th>City</th><th>People</th></tr><tr><td>Medan</td><td>2,4</td></tr></table>", ".html"),
+    ("a.xls", "City\tPeople\nMedan\t2,4\n".encode("utf-16"), ".tsv"),
+    ("a.xls", b"City,People\nMedan,\"2,4\"\n", ".csv"),
+    ("a.doc", b"PK", ".docx"),
+])
+def test_office_files_are_read_by_content_not_by_extension(tmp_path, name, data, kind):
+    source = tmp_path / name
+    if data == b"PK":
+        document = Document()
+        table = document.add_table(2, 2)
+        for cell, text in zip([*table.rows[0].cells, *table.rows[1].cells], ("City", "People", "Medan", "2,4")):
+            cell.text = text
+        document.save(source)
+    else:
+        source.write_bytes(data)
+    result = convert(source)
+    assert "| City | People |\n| --- | --- |\n| Medan | 2,4 |" in result.markdown
+    assert result.source_format == name[2:] and f"was read as {kind}" in result.warnings[0]
+
+
+def test_embedded_files_convert_up_to_a_depth_and_name_what_is_missing(monkeypatch):
+    from document_converter.converters import embedded
+    from document_converter.core import progress
+    options, steps = ConversionOptions(), []
+    markdown, warnings = embedded.part_markdown(b"a\tb\n1\t2\n", "Data.TSV", options)
+    assert "| a | b |" in markdown and not warnings
+    assert embedded.part_markdown(b"MZ", "setup.exe", options) == ("", ("setup.exe: files of this type are not converted.",))
+    assert "damaged" in embedded.part_markdown(b"no zip", "x.docx", options)[1][0]
+    monkeypatch.setattr(embedded, "_depth", embedded.MAX_DEPTH)
+    assert "nested" in embedded.part_markdown(b"a", "a.txt", options)[1][0]
+    progress.listen(lambda done, total: steps.append((done, total)))
+    try:
+        progress.report(1, 3)
+        with progress.inside_a_part():
+            progress.report(7, 9)  # still working, but the outer file is at 1 of 3
+        progress.report(2, 3)
+    finally:
+        progress.listen(None)
+    assert steps == [(1, 3), (1, 3), (2, 3)]
 
 
 @pytest.mark.parametrize("raw, number_format, shown", [

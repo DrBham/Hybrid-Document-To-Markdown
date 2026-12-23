@@ -34,6 +34,10 @@ These packages are direct dependencies listed in `requirements.in`. Versions ref
 | [Beautiful Soup](https://www.crummy.com/software/BeautifulSoup/) | 4.15.0 | HTML parsing | MIT | Retain copyright and license notice |
 | [lxml](https://lxml.de/) | 6.1.3 | XML parsing | BSD-3-Clause | Retain copyright, conditions, and disclaimer |
 | [pypdfium2](https://github.com/pypdfium2-team/pypdfium2) | 5.14.0 | PDF rendering and text (PDFium) | BSD-3-Clause / Apache-2.0 | Retain notices, including PDFium's |
+| [olefile](https://github.com/decalage2/olefile) | 0.47 | Container of Word, Excel and PowerPoint 97-2003 files and Outlook messages | BSD-2-Clause | Retain copyright, conditions, and disclaimer |
+| [xlrd](https://github.com/python-excel/xlrd) | 2.0.2 | XLS workbooks | BSD-3-Clause, with an older BSD-4-Clause part | Retain both licenses. This product includes software developed by David Giffin <david@giffin.org>. |
+| [ONNX Runtime](https://github.com/microsoft/onnxruntime) | 1.31.1 | Runs the text recognition (OCR) models | MIT | Retain copyright, license notice, and its ThirdPartyNotices |
+| [NumPy](https://numpy.org/) | 2.5.4 | Image arrays for OCR | BSD-3-Clause | Retain copyright, conditions, and disclaimer |
 | [XlsxWriter](https://github.com/jmcnamara/XlsxWriter) | 3.3.1 | Workbook support installed through `python-pptx` | BSD-2-Clause | Retain copyright, conditions, and disclaimer |
 
 > [!NOTE]

@@ -1,5 +1,6 @@
 from dataclasses import replace
 from pathlib import Path
+from shutil import copyfile
 from tempfile import TemporaryDirectory
 
 from .base_converter import BaseConverter
@@ -8,8 +9,56 @@ from .validator import SUPPORTED_FORMATS, validate_file
 from .options import ConversionOptions
 from .output_contract import finalize_result
 
-OPEN_DOCUMENTS = frozenset({".odt", ".ods", ".odp"})
-PACKAGES = SUPPORTED_FORMATS - {".txt", ".csv", ".tsv", ".json", ".xml", ".html", ".htm", ".xhtml", ".pdf"}
+PLAIN = frozenset({".txt", ".csv", ".tsv", ".json", ".html", ".htm", ".xhtml"})
+PICTURES = frozenset({".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".gif"})
+
+
+def _reader(kind):
+    """The function that rewrites this format as a page, workbook or PDF the parsers below read; None if they read it as it is.
+
+    read(source, folder, options) returns the path it wrote in ``folder``, notes for the user, and
+    optionally {token: Markdown} for finished Markdown whose token stands in the page.
+    """
+    if kind == ".epub":
+        from ..converters.open_documents import epub_to_html as read
+    elif kind in {".odt", ".ods", ".odp"}:
+        from ..converters.open_documents import odf_to_html as read
+    elif kind in {".doc", ".dot"}:
+        from ..converters.legacy_word import doc_to_html as read
+    elif kind in {".ppt", ".pps", ".pot"}:
+        from ..converters.legacy_powerpoint import ppt_to_html as read
+    elif kind in {".xls", ".xlt", ".xlsb"}:
+        from ..converters.legacy_excel import workbook_to_xlsx as read
+    elif kind == ".rtf":
+        from ..converters.rich_text import rtf_to_html as read
+    elif kind in {".eml", ".msg", ".mht", ".mhtml"}:
+        from ..converters.mail import mail_to_html as read
+    elif kind == ".ipynb":
+        from ..converters.notebook import notebook_to_html as read
+    elif kind == ".fb2":
+        from ..converters.fiction_book import fb2_to_html as read
+    elif kind in PICTURES:
+        from ..converters.pictures import picture_to_pdf as read
+    else:
+        read = None
+    return read
+
+
+def _check_pdf(source, options):
+    import pypdfium2
+    try:
+        document = pypdfium2.PdfDocument(str(source))
+    except pypdfium2.PdfiumError as exc:
+        raise UnsupportedSource(
+            "This PDF is password-protected. Save a copy without the password and convert again."
+            if "password" in str(exc).lower() else
+            "This PDF is damaged or incomplete. Try a fresh copy, or open it in a PDF reader and print it to a new PDF."
+        ) from exc
+    try:
+        if len(document) > options.max_pdf_pages:
+            raise UnsupportedSource(f"This PDF has more than {options.max_pdf_pages} pages. Split it into smaller files.")
+    finally:
+        document.close()
 
 
 class _LazyConverter:
@@ -17,47 +66,55 @@ class _LazyConverter:
 
     def __init__(self, extension, options):
         self.extension, self.options = extension, options
-        self.engine = None
 
     def convert(self, path):
-        if self.extension not in PACKAGES:
-            return self._parse(path, self.extension)
-        with TemporaryDirectory(prefix="hybrid-package-") as folder:
-            if self.extension == ".epub" or self.extension in OPEN_DOCUMENTS:
-                from ..converters.open_documents import epub_to_html, odf_to_html
-                build = epub_to_html if self.extension == ".epub" else odf_to_html
-                plain, notes = build(path, Path(folder), self.options)
-                self.options = replace(self.options, encoding="utf-8-sig")  # the page we just wrote
-            else:
-                from ..converters.office_package import plain_package
-                plain, notes = plain_package(path, Path(folder)), []
-            if plain == path:
-                return self._parse(path, self.extension)
-            result = self._parse(plain, plain.suffix)
-        return replace(result, source_path=path, source_format=path.suffix[1:], warnings=(*notes, *result.warnings))
+        if self.extension in PLAIN:
+            return self._parse(path, self.extension, self.options)
+        from ..converters.office_package import ZIPPED, check_archive, plain_package, real_format
+        kind, source, notes, parts, options = real_format(path, self.extension), path, [], {}, self.options
+        with TemporaryDirectory(prefix="hybrid-source-") as folder:
+            if kind != self.extension:
+                source = Path(folder) / ("source" + kind)
+                copyfile(path, source)
+                notes = [f"This {self.extension} file holds {kind} content and was read as {kind}."]
+            if kind in ZIPPED:
+                check_archive(source, options)
+            elif kind == ".pdf":
+                _check_pdf(source, options)
+            read = _reader(kind)
+            if read is not None:
+                source, more, *finished = read(source, Path(folder), options)
+                notes += more
+                parts = finished[0] if finished else {}
+                options = replace(options, encoding="utf-8-sig")  # the page we just wrote
+            elif kind in ZIPPED:
+                source = plain_package(source, Path(folder))
+            result = self._parse(source, source.suffix.lower(), options)
+        markdown = result.markdown
+        for token, text in parts.items():
+            markdown = markdown.replace(token, text)
+        return replace(result, source_path=path, source_format=self.extension[1:], markdown=markdown,
+                       warnings=(*notes, *result.warnings))
 
-    def _parse(self, path, extension):
-        if self.engine is None:
-            options = self.options
-            if extension in {".txt", ".csv", ".tsv", ".json", ".xml"}:
-                from ..converters.faithful_converter import FaithfulConverter
-                self.engine = FaithfulConverter(options)
-            elif extension in {".html", ".htm", ".xhtml"}:
-                from ..converters.local_html_converter import LocalHtmlConverter
-                self.engine = LocalHtmlConverter(options)
-            else:
-                from ..embedded_media.converter import EmbeddedMediaDocumentConverter
-                if extension == ".xlsx":
-                    from ..converters.faithful_converter import FaithfulConverter
-                    base = FaithfulConverter(options)
-                elif extension == ".pdf":
-                    from ..converters.layout_pdf import LayoutPdfConverter
-                    base = LayoutPdfConverter(options)
-                else:
-                    from ..converters.semantic_office import SemanticOfficeConverter
-                    base = SemanticOfficeConverter(options)
-                self.engine = EmbeddedMediaDocumentConverter(base, options=options)
-        return self.engine.convert(path)
+    @staticmethod
+    def _parse(path, extension, options):
+        if extension in {".txt", ".csv", ".tsv", ".json", ".xml"}:
+            from ..converters.faithful_converter import FaithfulConverter
+            return FaithfulConverter(options).convert(path)
+        if extension in {".html", ".htm", ".xhtml"}:
+            from ..converters.local_html_converter import LocalHtmlConverter
+            return LocalHtmlConverter(options).convert(path)
+        from ..embedded_media.converter import EmbeddedMediaDocumentConverter
+        if extension == ".xlsx":
+            from ..converters.faithful_converter import FaithfulConverter
+            base = FaithfulConverter(options)
+        elif extension == ".pdf":
+            from ..converters.layout_pdf import LayoutPdfConverter
+            base = LayoutPdfConverter(options)
+        else:
+            from ..converters.semantic_office import SemanticOfficeConverter
+            base = SemanticOfficeConverter(options)
+        return EmbeddedMediaDocumentConverter(base, options=options).convert(path)
 
 
 class ConverterRouter:
@@ -69,7 +126,6 @@ class ConverterRouter:
         *, options: ConversionOptions | None = None,
     ):
         self.options = options or ConversionOptions()
-        self._default_converters = converters is None
         if converters is None:
             converters = {
                 extension: _LazyConverter(extension, self.options)
@@ -82,25 +138,6 @@ class ConverterRouter:
         validate_file(file_path)
 
         extension = file_path.suffix.lower()
-        if self._default_converters and extension == ".pdf":
-            import pypdfium2
-            try:
-                document = pypdfium2.PdfDocument(str(file_path))
-            except pypdfium2.PdfiumError as exc:
-                raise UnsupportedSource(
-                    "This PDF is password-protected. Save a copy without the password and convert again."
-                    if "password" in str(exc).lower() else
-                    "This PDF is damaged or incomplete. Try a fresh copy, or open it in a PDF reader and print it to a new PDF."
-                ) from exc
-            try:
-                if len(document) > self.options.max_pdf_pages:
-                    raise UnsupportedSource(f"This PDF has more than {self.options.max_pdf_pages} pages. Split it into smaller files.")
-            finally:
-                document.close()
-        if self._default_converters and extension in PACKAGES:
-            from ..converters.office_package import check_archive
-            check_archive(file_path, self.options)
-
         if extension not in self.converters:
             raise ValueError(
                 f"No converter registered for: {extension}"

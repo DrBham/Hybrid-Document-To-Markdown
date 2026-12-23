@@ -65,8 +65,7 @@ def build() -> Path:
         # Data files loaded at runtime by parsers (CMaps, templates).
         "--collect-data", "pdfminer", "--collect-data", "pptx",
         "--collect-binaries", "pypdfium2_raw", "--collect-data", "pypdfium2_raw",
-        # openpyxl and Pillow import numpy only when it happens to be installed.
-        "--exclude-module", "tkinter", "--exclude-module", "pytest", "--exclude-module", "numpy",
+        "--exclude-module", "tkinter", "--exclude-module", "pytest",
     ]
     subprocess.run(command, check=True, cwd=ROOT)
     folder = DIST / NAME
