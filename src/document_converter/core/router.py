@@ -136,7 +136,12 @@ class _LazyConverter:
         elif kind in ZIPPED:
             source = plain_package(source, folder)
         result = self._parse(source, source.suffix.lower(), options)
-        return replace(result, markdown=put_back(result.markdown, parts), warnings=(*notes, *result.warnings))
+        if kind.startswith(".od"):  # the sheets and texts inside an OpenDocument file nest like in Word
+            from ..converters.embedded import put_parts
+            markdown = put_parts(result.markdown, parts)
+        else:
+            markdown = put_back(result.markdown, parts)
+        return replace(result, markdown=markdown, warnings=(*notes, *result.warnings))
 
     @staticmethod
     def _parse(path, extension, options):

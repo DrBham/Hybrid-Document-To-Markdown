@@ -106,7 +106,7 @@ class Strip(QWidget):
             self._ribbon = 0
         self._headline, self._sentence, self._bad = headline, sentence, bad
         self.setAccessibleName(f"{headline}. {sentence}".replace("\n", ", "))
-        self.update(self._words())
+        self.update(self._words().adjusted(-1, -3, 1, 1))  # the ribbon rises over the frame in a small window
 
     def count(self, files: int, waiting: int, converted: int, to_check: int, failed: int, saved: int) -> None:
         numbers = (files, waiting, converted, to_check, failed, saved)
@@ -169,7 +169,7 @@ class Strip(QWidget):
             self._repaint(self._desk.tick())
         if 0 < self._ribbon < 4:
             self._ribbon += 1
-            self.update(self._words())
+            self.update(self._words().adjusted(-1, -3, 1, 1))
         return self._desk.moving or 0 < self._ribbon < 4
 
     # the picture

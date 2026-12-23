@@ -6,6 +6,8 @@ puts the short loops below in front of the originals, which still answer every o
 from bs4.builder._htmlparser import BeautifulSoupHTMLParser
 from bs4.element import PageElement, ResultSet, Tag
 
+from ..core import progress
+
 _find, _find_all = Tag.find, Tag.find_all
 _find_parent, _find_parents = PageElement.find_parent, PageElement.find_parents
 _end_tag = BeautifulSoupHTMLParser.handle_endtag
@@ -83,6 +85,9 @@ def index(self, element):
 
 def handle_endtag(self, tag, check_already_closed=True):
     """Only an end tag such as </br> can repeat one of the thousands of <br> the parser has closed itself."""
+    self._ended = self.__dict__.get("_ended", 0) + 1
+    if self._ended % 5000 == 0:
+        progress.alive()
     if tag in (self.soup.builder.empty_element_tags or (tag,)):
         _end_tag(self, tag, check_already_closed)
     else:

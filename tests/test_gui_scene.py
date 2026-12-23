@@ -1,6 +1,8 @@
 """The painted parts of the window: scene, rows, keys, tabs and the clock that moves them."""
 
 import os
+import subprocess
+import sys
 
 import pytest
 
@@ -11,7 +13,7 @@ from PySide6.QtGui import QFocusEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QTreeWidgetItem, QWidget
 
-from document_converter.gui import pictures, rows
+from document_converter.gui import motion, pictures, rows
 from document_converter.gui.motion import clock
 from document_converter.gui.parts import Key, Meter, Panel, Tabs, Torch, Well
 from document_converter.gui.strip import Strip
@@ -123,6 +125,26 @@ def test_clock_runs_only_while_something_moves_and_is_in_sight(lively):
     strip.close()
 
 
+def test_choice_of_calm_is_remembered_and_starts_with_windows(monkeypatch):
+    kept = {}
+
+    class Settings:
+        def value(self, key):
+            return kept.get(key)
+
+        def setValue(self, key, value):
+            kept[key] = value
+
+    monkeypatch.setattr(motion, "QSettings", Settings)
+    monkeypatch.setattr(motion, "windows_animates", lambda: False)
+    first = motion.Clock()
+    assert first.calm
+    first.set_calm(False)
+    assert not motion.Clock().calm
+    kept["window/calm"] = "true"  # as the registry gives it back
+    assert motion.Clock().calm
+
+
 def test_strip_leads_to_failed_files_and_places_to_check():
     strip = shown(Strip(), 1248, 116)
     heard = []
@@ -179,6 +201,15 @@ def test_rows_stop_moving_when_they_are_done_or_gone(lively):
     del first, second
     lively._tick()
     assert not lively.running
+    tree.close()
+
+
+def test_clock_stops_when_the_row_at_work_is_taken_away(lively):
+    tree = shown(rows.FileList(), 656, 464)
+    item, = fill(tree, ("a.pdf", "writing"))
+    tree.takeTopLevelItem(0)
+    lively._tick()
+    assert not lively.running and not tree._writing
     tree.close()
 
 
@@ -288,3 +319,73 @@ def test_saved_rows_follow_one_another(lively):
         seen.append(tree.grab().toImage())
     assert not tree._stamps and all(one != other for one, other in zip(seen[:3], seen[1:4]))
     tree.close()
+
+
+def test_password_is_handed_on_once_and_not_kept():
+    tree = shown(rows.FileList(), 656, 464)
+    first, locked = fill(tree, ("a.pdf", "converted"), ("Contract.pdf", "failed"))
+    heard = []
+    tree.password_given.connect(lambda item, typed: heard.append((item.text(0), typed)))
+    tree.lock(locked)
+    tree.setCurrentItem(locked)
+    QTest.qWait(20)
+    line = tree.itemWidget(locked, 0)
+    assert tree.visualItemRect(locked).height() == 76 and line.y() > tree.visualItemRect(locked).y() + 30
+    QTest.keyClick(tree, Qt.Key.Key_Return)
+    assert line.field.hasFocus()
+    QTest.keyClick(line.field, Qt.Key.Key_Return)  # nothing typed, nothing sent
+    QTest.keyClicks(line.field, "geheim 1")
+    assert line.field.displayText() == "\u2022" * 8
+    QTest.keyClick(line.field, Qt.Key.Key_Return)
+    assert heard == [("Contract.pdf", "geheim 1")] and not line.field.text() and not line.field.isUndoAvailable()
+    tree.set_locks_off("Not while files convert.")
+    assert not line.field.isEnabled() and line.key.toolTip() == line.field.toolTip() == "Not while files convert."
+    tree.unlock(locked)
+    QTest.qWait(20)
+    assert tree.itemWidget(locked, 0) is None and tree.visualItemRect(locked).height() == 40
+    tree.close()
+
+
+BATCH_IN_PIECES = """
+from PIL import Image, ImageChops
+from PySide6.QtGui import QImage
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QWidget
+from document_converter.gui.motion import clock
+from document_converter.gui.strip import Strip
+from document_converter.gui.theme import load_theme_fonts
+
+app = QApplication([])
+load_theme_fonts()
+clock()._calm = False
+window = QWidget()
+window.setStyleSheet("background: #171614")
+window.resize(1600, 200)  # the offscreen screen hands out as many pixels as this, so the strip has to be smaller
+strip = Strip(window)
+strip.set_compact(True)
+strip.setGeometry(8, 8, 984, 96)
+window.show()
+QTest.qWaitForWindowExposed(window)
+clock()._timer.setInterval(10 ** 6)
+strip.count(3, 3, 0, 0, 0, 0)
+strip.added()
+steps = {4: lambda: strip.set_busy(True), 5: strip.started, 9: lambda: (strip.count(3, 0, 3, 0, 0, 0), strip.finished(True)),
+         15: lambda: (strip.count(3, 0, 0, 0, 0, 3), strip.saved(3), strip.say("Quest complete", "Saved.", ribbon=True))}
+for picture in range(30):
+    steps.get(picture, lambda: None)()
+    clock()._tick()
+    app.processEvents()
+    on_screen = window.screen().grabWindow(window.winId()).toImage()
+    assert on_screen.width() > 992 * window.devicePixelRatio()
+    pieces, whole = (image.convertToFormat(QImage.Format.Format_RGB888) for image in (on_screen, window.grab().toImage().copy(on_screen.rect())))
+    pieces, whole = (Image.frombuffer("RGB", image.size().toTuple(), bytes(image.constBits()), "raw", "RGB", image.bytesPerLine(), 1)
+                     for image in (pieces, whole))
+    assert max(high for _low, high in ImageChops.difference(pieces, whole).getextrema()) < 8, picture
+"""
+
+
+@pytest.mark.parametrize("scale", ["1.25", "1.5"])
+def test_pieces_of_the_scene_fit_together_at_every_scale(scale):
+    env = {**os.environ, "QT_SCALE_FACTOR": scale, "PYTHONPATH": os.pathsep.join(sys.path)}
+    done = subprocess.run([sys.executable, "-c", BATCH_IN_PIECES], env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr[-600:]

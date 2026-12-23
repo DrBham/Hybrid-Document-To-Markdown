@@ -29,6 +29,7 @@ LINE_HEIGHT = 48
 MAX_LINE_WIDTH = 3200
 MAX_LINES = 1500
 MIN_CONFIDENCE = 0.5
+SURE = 0.85  # printed text is seldom below
 
 THREADS = min(4, max(1, (os.cpu_count() or 1) - 1))  # one is left for the window
 _CJK = re.compile("[\u1100-\u11ff\u2e80-\u30ff\u3130-\u318f\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]")
@@ -599,6 +600,8 @@ def _mark_bold(lines):
         line.bold = line.stroke / line.size > (1.2 if line.size >= body else 1.4) * usual and len(line.glyphs) > 2
         if body < line.size < 1.4 * body and not line.bold:
             line.size = body  # a little larger is how a scan distorts; a heading is much larger, or bold
+        if line.confidence < SURE:  # a signature or a logo is no heading
+            line.bold, line.size = False, min(line.size, body)
     loud = [line for line in lines if line.bold or line.size > 1.15 * body]
     if 2 * len(loud) > len(lines):  # handwriting: its size says nothing
         for line in loud:

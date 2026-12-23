@@ -225,3 +225,13 @@ def test_recognition_needs_neither_numpy_nor_the_python_package(tmp_path):
             f"print(ocr.read(Image.open({str(tmp_path / 'page.png')!r})).lines[0].text, 'onnxruntime' in sys.modules)")
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env={**__import__("os").environ, "PYTHONPATH": "src"})
     assert done.stdout.strip().endswith("utama. False"), done.stderr
+
+
+def test_a_signature_is_no_heading():
+    from document_converter.converters.ocr import Line, _mark_bold
+    lines = [Line([(c, 9 * n, 9 * n + 8) for n, c in enumerate("Hormat kami,")], 40 * row, 12, 12, 2, 0.98) for row in range(8)]
+    title = Line([(c, 30 * n, 30 * n + 28) for n, c in enumerate("Laporan")], 500, 40, 40, 9, 0.97)
+    signature = Line([(c, 30 * n, 30 * n + 28) for n, c in enumerate("Pane ome")], 600, 40, 40, 9, 0.79)
+    _mark_bold([*lines, title, signature])
+    assert title.size == 40 and title.bold
+    assert signature.size == 12 and not signature.bold

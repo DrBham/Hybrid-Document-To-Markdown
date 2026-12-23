@@ -25,6 +25,12 @@ def report(done: int, total: int) -> None:
         _listener(*_latest)
 
 
+def alive() -> None:
+    """Repeat the last report from inside one long step; call it only where the work has moved on."""
+    if _listener is not None:
+        _listener(*_latest)
+
+
 @contextmanager
 def inside_a_part():
     """While a file inside the file converts, its steps keep the conversion alive but not the count moving."""

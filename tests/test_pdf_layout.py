@@ -1,5 +1,8 @@
 """PDF reading order: automatic column detection and paragraph rebuilding."""
+import re
+
 from document_converter.converters.layout_pdf import _Heading, _heading_levels, _heading_markdown
+from document_converter.converters.pdf_text import _annotation_markdown
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
 from tools.q5_corpus import make_pdf
@@ -292,3 +295,100 @@ def test_hyphen_vocabulary_ignores_random_page_tokens():
     from document_converter.converters.pdf_text import _HYPHEN, _finish
     # The hexadecimal token holds the word "deed", which would make "in-deed" look like a compound.
     assert _finish(f"in-{_HYPHEN}deed, in time\n\nHYBRIDPAGE00DEED00") == "indeed, in time\n\nHYBRIDPAGE00DEED00"
+
+
+WORDS = ("Lorem ipsum dolor", "sit amet elit sed", "do eiusmod temp", "ut labore et mag", "aliqua enim ad", "veniam quis nos")
+
+
+def test_three_narrow_columns_are_read_one_after_the_other(tmp_path):
+    # Narrow gutters, not in the middle of the page.
+    commands = [text(40, 740, "A heading across all three columns of the page", 16)]
+    for row in range(24):
+        for column in range(3):
+            commands.append(text(40 + column * 124, 700 - row * 12, f"{WORDS[(row + column) % 6]} {'ABC'[column]}{row:02}", 10))
+    source = tmp_path / "three.pdf"
+    make_pdf(source, ["\n".join(commands)])
+    markdown = convert(source).markdown
+    marks = re.findall(r"\b[ABC]\d\d\b", markdown)
+    assert marks == [f"{column}{row:02}" for column in "ABC" for row in range(24)]
+    assert "|" not in markdown
+
+
+def test_numbered_references_beside_text_keep_their_numbers(tmp_path):
+    commands = []
+    for row in range(30):
+        commands.append(text(40, 740 - row * 12, f"body line {row:02} of the first column runs on", 10))
+        number = f"[{row // 2 + 1}]" if row % 2 == 0 else ""
+        commands.append(text(300, 740 - row * 12, number, 10))
+        commands.append(text(322, 740 - row * 12, f"reference line {row:02} of a long list", 10))
+    source = tmp_path / "references.pdf"
+    make_pdf(source, ["\n".join(commands)])
+    markdown = convert(source).markdown
+    assert markdown.index("body line 29") < markdown.index("[1")
+    assert re.search(r"\[3\\?\] reference line 04", markdown)
+
+
+def test_tightly_set_words_without_spaces_are_kept_apart(tmp_path):
+    source = tmp_path / "tight.pdf"
+    words = "Seek out a mattress that makes you feel".split()
+    # Every word is placed on its own, one point after the one before.
+    widths = {c: w for c, w in zip("Sekoutamrshfyl", (667, 556, 500, 556, 556, 278, 556, 833, 333, 500, 556, 278, 500, 222))}
+    x, commands = 40.0, []
+    for word in words:
+        commands.append(text(round(x, 2), 700, word, 10))
+        x += sum(widths[c] for c in word) / 100 + 1.2
+    make_pdf(source, ["\n".join(commands)])
+    assert " ".join(words) in convert(source).markdown
+
+
+def test_page_set_sideways_is_read_like_an_upright_one(tmp_path):
+    def sideways(x, y, value, size=12):
+        return f"BT /F1 {size} Tf 0 1 -1 0 {x} {y} Tm ({value}) Tj ET"
+
+    commands = [sideways(60, 60, "Sideways title", 20)]
+    for row in range(5):
+        for column, value in enumerate(("Item", "Amount", "Total") if row == 0 else (f"part{row}", f"{row}1", f"{row}2")):
+            commands.append(sideways(120 + row * 18, 60 + column * 150, value))
+    source = tmp_path / "sideways.pdf"
+    make_pdf(source, ["\n".join(commands)])
+    result = convert(source)
+    assert "Sideways title" in result.markdown
+    assert "| part3 | 31 | 32 |" in result.markdown
+    assert any("Rotated text" in warning for warning in result.warnings)
+
+
+def test_watermark_is_kept_once_and_apart_from_the_text(tmp_path):
+    mark = "BT /F1 60 Tf 0.7 0.7 -0.7 0.7 150 250 Tm (DRAFT) Tj ET"
+    pages = ["\n".join([mark, *(text(40, 700 - row * 14, f"page {page} line {row} of the body text") for row in range(30))])
+             for page in range(4)]
+    source = tmp_path / "watermark.pdf"
+    make_pdf(source, pages)
+    result = convert(source)
+    assert result.markdown.count("DRAFT") == 1
+    assert all(f"page {page} line {row} of the body text" in result.markdown for page in range(4) for row in range(30))
+    assert any("repeated header/footer line" in warning for warning in result.warnings)
+
+
+def test_line_numbers_of_a_patent_stay_out_of_the_columns(tmp_path):
+    commands = []
+    for row in range(1, 41):
+        commands.append(text(40, 760 - row * 14, f"left {row:02} words of the first column", 10))
+        commands.append(text(320, 760 - row * 14, f"right {row:02} words of the second column", 10))
+        if row % 5 == 0:
+            commands.append(text(300, 760 - row * 14, str(row), 8))
+    source = tmp_path / "patent.pdf"
+    make_pdf(source, ["\n".join(commands)])
+    markdown = convert(source).markdown
+    assert "column right 05 words of the second column right 06" in markdown
+    assert markdown.rstrip().endswith("5 10 15 20 25 30 35 40")
+
+
+def test_link_over_sideways_text_is_labelled_in_reading_order():
+    class Page:
+        width, height = 600, 800
+        chars = [{"text": c, "upright": False, "matrix": (0, 1, -1, 0, 30, 100 + 6 * n), "size": 10, "adv": 6,
+                  "fontname": "Helvetica", "x0": 20, "x1": 30, "top": 694 - 6 * n, "bottom": 700 - 6 * n,
+                  "doctop": 694 - 6 * n} for n, c in enumerate("arXiv")]
+
+    annot = {"data": {"Subtype": "Link"}, "uri": "https://arxiv.org/", "x0": 15, "x1": 35, "top": 600, "bottom": 710}
+    assert "[arXiv](<https://arxiv.org/>)" in _annotation_markdown([annot], Page)

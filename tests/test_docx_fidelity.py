@@ -672,3 +672,10 @@ def test_reference_to_a_missing_note_does_not_stop_the_document(tmp_path):
     document = Document()
     document.add_paragraph("Text")._p.append(w_xml('<w:r><w:footnoteReference w:id="7"/></w:r>'))
     assert convert(document, tmp_path / "note.docx").markdown.strip() == "Text"
+
+
+def test_very_deep_tables_keep_their_text(tmp_path):
+    document = Document()
+    document.element.body.insert(0, w_xml("<w:tbl><w:tr><w:tc>" * 60 + "<w:p><w:r><w:t>Deep</w:t></w:r></w:p>"
+                                          + "</w:tc></w:tr></w:tbl><w:p/>" * 59 + "</w:tc></w:tr></w:tbl>"))
+    assert "Deep" in convert(document, tmp_path / "deep.docx").markdown

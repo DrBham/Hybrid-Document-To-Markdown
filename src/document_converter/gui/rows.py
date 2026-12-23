@@ -6,14 +6,18 @@ from pathlib import PurePath
 
 from PySide6.QtCore import QEvent, QModelIndex, QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPalette
-from PySide6.QtWidgets import QAbstractItemView, QFrame, QStyle, QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QWidget
+from PySide6.QtWidgets import (
+    QAbstractItemView, QFrame, QLineEdit, QStyle, QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QWidget,
+)
+
+from shiboken6 import isValid
 
 from . import pictures as art
 from .intake import KIND_OF
 from .motion import clock
-from .parts import FocusRing, ring
+from .parts import FocusRing, Key, ring
 
-STATE, WORD, REASON, DONE, TOTAL = (Qt.ItemDataRole.UserRole + 10 + n for n in range(5))
+STATE, WORD, REASON, DONE, TOTAL, LOCKED = (Qt.ItemDataRole.UserRole + 10 + n for n in range(6))
 
 COLOURS = {"waiting": art.MUTED, "writing": art.TEXT, "converted": art.GREEN, "check": art.ORANGE, "failed": art.RED, "not_saved": art.RED, "saved": art.TEXT}
 WORDS = {"waiting": "Waiting", "writing": "reading", "converted": "Converted", "check": "To check", "failed": "Failed", "not_saved": "Not saved", "saved": "Saved"}
@@ -25,9 +29,74 @@ def kind_picture(name: str) -> str:
     return "kind_" + KIND_OF.get(PurePath(name).suffix.lower(), "txt")
 
 
+class _Lock(QWidget):
+    """Second line of a file that needs a password. The password is handed on once and kept nowhere."""
+
+    entered = Signal(str)
+    left = Signal()
+
+    def __init__(self, name: str, parent: QWidget) -> None:
+        super().__init__(parent)
+        self._words = ""
+        self.field = QLineEdit(self)
+        self.field.setEchoMode(QLineEdit.EchoMode.Password)
+        self.field.setInputMethodHints(Qt.InputMethodHint.ImhSensitiveData | Qt.InputMethodHint.ImhNoPredictiveText)
+        self.field.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        self.field.setAccessibleName(f"Password for {name}")
+        self.field.setFont(art.font())
+        self.field.setStyleSheet(
+            f"QLineEdit {{ background: {art.INK}; color: {art.STRONG}; border: 2px solid {art.OFF}; padding: 0 6px 2px 6px;"
+            f" lineedit-password-character: 8226; selection-background-color: {art.HOVER}; }}"
+            f"QLineEdit:focus {{ border-color: {art.STRONG}; }}"
+            f"QLineEdit:disabled {{ color: {art.OFF}; border-color: {art.LINE}; }}")
+        self.key = Key("Unlock", "", "small", self)
+        self.field.returnPressed.connect(self._enter)
+        self.key.clicked.connect(self._enter)
+        self.set_off("")
+
+    def say(self, words: str) -> None:
+        self._words = words
+        self.field.setAccessibleDescription(words)
+        self.update()
+
+    def set_off(self, reason: str) -> None:
+        self.field.setEnabled(not reason)
+        self.field.setToolTip(reason or "Type the password and press Enter. It is not shown and not kept.")
+        self.key.set_off(reason)
+        if not reason:
+            self.key.setToolTip("Convert this file with the password")
+
+    def _enter(self) -> None:
+        typed = self.field.text()
+        self.field.clear()
+        if typed:
+            self.entered.emit(typed)
+        else:
+            self.field.setFocus()
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key.Key_Escape:
+            self.field.clear()
+            self.left.emit()
+        elif event.key() not in (Qt.Key.Key_Return, Qt.Key.Key_Enter):  # the field has used it
+            super().keyPressEvent(event)
+
+    def resizeEvent(self, event) -> None:
+        left = len("Needs a password") * 10 + 8
+        wide = min(264, self.width() - left - 6 - 84)
+        self.field.setGeometry(left, 1, wide, 32)
+        self.key.setGeometry(left + wide + 6, -2, 84, 38)
+
+    def paintEvent(self, event) -> None:
+        art.write(QPainter(self), 0, 5, self._words, art.RED)
+
+
 class _Rows(QStyledItemDelegate):
     def sizeHint(self, option, index: QModelIndex) -> QSize:
-        return QSize(100, 70 if index.data(REASON) else 40)
+        return QSize(100, 76 if index.data(LOCKED) else 70 if index.data(REASON) else 40)
+
+    def updateEditorGeometry(self, editor: QWidget, option, index: QModelIndex) -> None:
+        editor.setGeometry(self.parent().lock_area(option.rect))
 
     def paint(self, painter: QPainter, option, index: QModelIndex) -> None:
         self.parent().paint_row(painter, option, index)
@@ -37,6 +106,7 @@ class FileList(FocusRing, QTreeWidget):
     """One column. The text of column 0 is the name of the file; the roles say the rest."""
 
     word_clicked = Signal(object)
+    password_given = Signal(object, str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -68,6 +138,39 @@ class FileList(FocusRing, QTreeWidget):
     def set_compact(self, compact: bool) -> None:
         self._compact = compact
         self.viewport().update()
+
+    # files that need a password
+
+    def lock(self, item: QTreeWidgetItem, words: str = "Needs a password") -> None:
+        """Ask for the password in the second line of the row."""
+        line = self.itemWidget(item, 0)
+        if line is None:
+            item.setData(0, LOCKED, True)
+            line = _Lock(item.text(0), self.viewport())
+            line.entered.connect(lambda typed: self.password_given.emit(item, typed))
+            line.left.connect(self.setFocus)
+            self.setItemWidget(item, 0, line)
+        line.say(words)
+
+    def unlock(self, item: QTreeWidgetItem) -> None:
+        if self.itemWidget(item, 0) is not None:
+            self.removeItemWidget(item, 0)
+            item.setData(0, LOCKED, None)
+
+    def set_locks_off(self, reason: str) -> None:
+        """Switch every password field off and say why, or on again with an empty reason."""
+        for line in self.viewport().findChildren(_Lock):
+            line.set_off(reason)
+
+    def to_field(self, item: QTreeWidgetItem) -> None:
+        line = self.itemWidget(item, 0)
+        if line is not None:
+            self.scrollToItem(item)
+            line.field.setFocus()
+
+    def lock_area(self, row: QRect) -> QRect:
+        left = 46 if self._compact else 48
+        return QRect(row.x() + left, row.y() + 36, row.width() - left - 6, 34)
 
     # motion
 
@@ -101,7 +204,7 @@ class FileList(FocusRing, QTreeWidget):
                 clock().run(self, self._step)
             else:
                 self._writing.discard(id(item))
-        if REASON in roles:  # one row gets higher or lower
+        if REASON in roles or LOCKED in roles:  # one row gets higher or lower
             if self.uniformRowHeights():
                 self.setUniformRowHeights(False)
             self.scheduleDelayedItemsLayout()
@@ -109,6 +212,11 @@ class FileList(FocusRing, QTreeWidget):
     def _step(self) -> bool:
         self._frame += 1
         self._queue = 0
+        for key in [key for key, item in self._items.items() if not isValid(item) or item.treeWidget() is None]:
+            del self._items[key]  # the row is gone
+            self._writing.discard(key)
+            self._stamps.pop(key, None)
+            self._new.pop(key, None)
         for key in list(self._new):
             self._new[key] -= 1
             if self._new[key] <= 0:
@@ -132,14 +240,11 @@ class FileList(FocusRing, QTreeWidget):
         item = self._items.get(key)
         if item is None:
             return
-        try:
-            rect = self.visualItemRect(item)
-        except RuntimeError:  # the row was removed meanwhile
-            self._writing.discard(key)
-            return
+        rect = self.visualItemRect(item)
         if not rect.isEmpty():
-            seal, word = self._columns(rect)
-            wide = 40 + (92 if self._items[key].data(0, STATE) == "writing" and not self._items[key].data(0, TOTAL) else 0)
+            seal, _word = self._columns(rect)
+            wanders = item.data(0, STATE) == "writing" and not item.data(0, TOTAL)  # blocks of a file without a page count
+            wide = 40 + (92 if wanders else 0)
             self.viewport().update(rect if whole else QRect(seal, rect.y(), wide, 40))
 
     def clear(self) -> None:
@@ -214,6 +319,10 @@ class FileList(FocusRing, QTreeWidget):
     # words that lead somewhere, and the keyboard
 
     def keyPressEvent(self, event) -> None:
+        item = self.currentItem()
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not event.modifiers() and item and item.data(0, LOCKED):
+            self.to_field(item)
+            return
         super().keyPressEvent(event)
         self.viewport().update()
 

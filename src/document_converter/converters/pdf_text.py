@@ -208,6 +208,7 @@ def _annotation_markdown(annots, page):
     from pdfminer.pdftypes import resolve1
     from pdfminer.psparser import PSLiteral
     from pdfminer.utils import decode_text
+    from .pdf_regions import _sideways_lines
     from .pdf_words import text_words
 
     def text(value):
@@ -231,10 +232,15 @@ def _annotation_markdown(annots, page):
         uri = annot.get("uri")
         if kind == "Link" and uri and markdown_link("", str(uri)):
             if words is None:
-                words = text_words(page.chars)
+                words = [w for w in text_words(page.chars) if w["upright"]]
+                sideways = [c for c in page.chars if not c.get("upright", True)]
             anchor = " ".join(w["text"] for w in words
                               if annot["x0"] <= (w["x0"] + w["x1"]) / 2 <= annot["x1"]
                               and annot["top"] <= (w["top"] + w["bottom"]) / 2 <= annot["bottom"])
+            if not anchor and sideways:
+                anchor = " ".join(_sideways_lines(
+                    [c for c in sideways if annot["x0"] <= (c["x0"] + c["x1"]) / 2 <= annot["x1"]
+                     and annot["top"] <= (c["top"] + c["bottom"]) / 2 <= annot["bottom"]], page.width, page.height))
             links.append(markdown_link(anchor, str(uri)))
         elif kind == "Widget":
             parent = resolve1(data.get("Parent")) or {}

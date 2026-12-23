@@ -73,7 +73,7 @@ def _parse(data, recover=False):
     probe = data.replace(b"\x00", b"").upper()
     if b"<!DOCTYPE" in probe or b"<!ENTITY" in probe:
         raise ValueError("DTD/entity declarations are unsupported in Office XML")
-    parser = etree.XMLParser(resolve_entities=False, no_network=True, remove_blank_text=False, recover=recover)
+    parser = etree.XMLParser(resolve_entities=False, no_network=True, remove_blank_text=False, recover=recover, huge_tree=recover)
     return etree.fromstring(data, parser)
 
 
@@ -967,6 +967,16 @@ def _simplify_link_fields(root):
                 codes[0].text = f" HYPERLINK {target} "
 
 
+def _flatten_deep_tables(root):
+    """Keep the text of tables more than ten levels deep; mammoth would run out of stack."""
+    depths = {}
+    for table in root.iter(w("tbl")):
+        depths[table] = depths.get(next((parent for parent in table.iterancestors() if parent.tag == w("tbl")), None), 0) + 1
+    for table in [table for table, depth in depths.items() if depth == 11]:
+        _splice(table, [node for node in table.iter(w("p"))
+                        if next(parent for parent in node.iterancestors() if parent.tag in {w("p"), w("tbl")}).tag == w("tbl")])
+
+
 def _unwrap_mammoth_gaps(root):
     """Expose text that mammoth would drop: field results, dropdown choices, ruby, bidi wrappers."""
     for node in list(root.iter(w("fldSimple"), w("bdo"), w("dir"))):
@@ -1154,7 +1164,7 @@ def _place_tabs(root, items, styles):
         before = ""
         for index, node in enumerate(nodes):
             if node.tag != w("tab"):
-                before = "" if node.tag == w("br") else before + (node.text or "")
+                before = "" if node.tag == w("br") else (before + (node.text or ""))[-200:]
                 continue
             following = next((other for other in nodes[index + 1:index + 50] if other.tag == w("br") or (other.text or "").strip()), None)
             following = "" if following is None or following.tag == w("br") else following.text.strip()
@@ -1513,6 +1523,7 @@ def analyze_docx(data, include_hidden=False, objects=None):
         if objects is not None:
             _place_objects({name: part for name, part in parts.items() if name != "word/styles.xml"}, items, archive, names, objects)
         for name, part in parts.items():
+            _flatten_deep_tables(part)
             _unwrap_mammoth_gaps(part)  # after caption detection, which reads SEQ field instructions
             if name != "word/styles.xml":
                 _place_tabs(part, items, styles)

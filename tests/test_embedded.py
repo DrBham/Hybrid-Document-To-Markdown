@@ -140,6 +140,16 @@ def test_picture_files_and_parts_of_the_text(tmp_path):
                                "### photo.gif\n\n![photo.gif](data:image/gif;base64,R0lGODlh)\n")
 
 
+def test_graph_gives_its_numbers(tmp_path):
+    records = [(0x809, b"\x80\6\5\0" + b"\0" * 12), (4, struct.pack("<HHBHB", 0, 1, 0, 0, 2) + b"\0Q1"),
+               (4, struct.pack("<HHBHB", 1, 0, 0, 0, 4) + b"\0East"), (3, struct.pack("<HHBHd", 1, 1, 0, 0, 20.5))]
+    book = b"".join(struct.pack("<HH", kind, len(body)) + body for kind, body in records)
+    document = Document()
+    insert(document, document.add_paragraph(), compound_file({"Workbook": book}), "MSGraph.Chart.8")
+    result = convert(document, tmp_path / "a.docx")
+    assert result.markdown == "*Embedded chart:*\n\n### Chart\n\n|  | Q1 |\n| --- | --- |\n| East | 20.5 |"
+
+
 def test_objects_on_a_worksheet(tmp_path):
     plain, path = BytesIO(workbook("Main")), tmp_path / "a.xlsx"
     with ZipFile(plain) as archive, ZipFile(path, "w") as target:
@@ -194,9 +204,8 @@ def test_objects_in_opendocument(tmp_path):
     result = ConverterRouter(options=ConversionOptions(metadata_mode="omit")).convert(path)
     table = "| Item | Price |\n| --- | --- |\n| Pen Data | 2500 |"
     assert result.markdown == (
-        f"## Costs\n\n*Embedded Excel sheet:*\n\n### Data\n\n{table}\n\n*Embedded Excel sheet:*\n\n### Small\n\n| one | two |\n| --- | --- |\n\n"
-        "[Linked file: My Plan.ods]\n\n- Item [Embedded file: Excel sheet 3]\n\n---\n\n"
-        f"## Embedded files\n\n### Excel sheet 3\n\n#### Data\n\n{table}")
+        f"## Costs\n\n*Embedded Excel sheet:*\n\n### Data\n\n{table}\n\n*Embedded spreadsheet:*\n\n### Small\n\n| one | two |\n| --- | --- |\n\n"
+        f"[Linked file: My Plan.ods]\n\n- Item\n\n*Embedded Excel sheet:*\n\n### Data\n\n{table}")
 
 
 def test_damaged_xml_is_reported(tmp_path):

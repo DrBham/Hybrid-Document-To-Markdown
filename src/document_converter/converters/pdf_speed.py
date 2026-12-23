@@ -314,6 +314,12 @@ class _Device(PDFPageAggregatorWithMarkedContent):
     def __init__(self, page):
         super().__init__(page.pdf.rsrcmgr, pageno=page.page_number, laparams=page.pdf.laparams)
         self.page, self.fonts, self.spaces = page, {}, {}
+        self.paths = 0
+
+    def paint_path(self, gstate, stroke, fill, evenodd, path):
+        self.paths += 1
+        if self.paths <= 20_000:  # more than that is a drawing, not the rules of a table
+            super().paint_path(gstate, stroke, fill, evenodd, path)
 
     def tag_cur_item(self):
         if self.cur_item._objs and self.cur_item._objs[-1].__class__ is dict:

@@ -199,6 +199,22 @@ def _column_boxes(words, left, right, top, bottom, depth=0):
     return boxes
 
 
+def _line_numbers(words, width, height):
+    """The counters 5, 10, 15... that a patent prints between its two columns."""
+    stacks: dict[int, list] = {}
+    for w in words:
+        middle = (w["x0"] + w["x1"]) / 2
+        if w["text"].isdecimal() and len(w["text"]) < 4 and 0.35 * width < middle < 0.65 * width:
+            stacks.setdefault(round(w["x1"] / 8), []).append(w)
+    for key, stack in stacks.items():
+        stack = sorted(stack + stacks.get(key + 1, []), key=lambda w: w["top"])
+        steps = [int(b["text"]) - int(a["text"]) for a, b in zip(stack, stack[1:])]
+        if (len(stack) >= 6 and stack[-1]["bottom"] - stack[0]["top"] > 0.4 * height
+                and int(stack[0]["text"]) % 5 == 0 and all(step in (5, 10) for step in steps)):
+            return stack
+    return []
+
+
 def _is_text_columns(words, bbox):
     """Whether a suspected table is running text in columns: long stretches of close lines on every side."""
     x0, top, x1, bottom = bbox

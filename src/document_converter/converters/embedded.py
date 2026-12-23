@@ -22,7 +22,7 @@ MAX_DEPTH = 3
 MAX_OBJECTS = 50
 NOT_CONVERTED = "Embedded objects such as Excel sheets were not converted."
 KINDS = {"xls": "Excel sheet", "ods": "Excel sheet", "doc": "Word document", "odt": "Word document", "rtf": "Word document",
-         "ppt": "PowerPoint presentation", "odp": "PowerPoint presentation", "pdf": "PDF document"}
+         "ppt": "PowerPoint presentation", "odp": "PowerPoint presentation", "pdf": "PDF document", "htm": "chart"}
 # Their preview picture is all a reader sees of them.
 PICTURES = re.compile(r"Equation|MathType|Paint\.Picture|PBrush|MSPhotoEd|MSImager|MS_ClipArt", re.I)
 MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
@@ -87,8 +87,12 @@ def object_file(data: bytes):
                     return object_file(inside)
             for name, suffix in (("Workbook", ".xls"), ("Book", ".xls"), ("WordDocument", ".doc"), ("PowerPoint Document", ".ppt")):
                 if name in names:
-                    graph = suffix == ".xls" and container.openstream(name).read(8)[4:] in {b"\x80\6\5\0", b"\x80\5\5\0"}
-                    return None if graph else ("object" + suffix, data)
+                    book = container.openstream(name).read() if suffix == ".xls" else b""
+                    if book[4:8] in {b"\x80\6\5\0", b"\x80\5\5\0"}:  # Microsoft Graph
+                        from .legacy_powerpoint import _graph
+                        page = _graph(book)
+                        return ("object.html", b"<meta charset='utf-8'>" + page.encode()) if page else None
+                    return "object" + suffix, data
     except Exception:  # olefile and zipfile have no common error for damaged files
         pass
     return None
@@ -252,7 +256,7 @@ class Objects:
         if attached:
             self.files.append((name, token))
             return f"[Embedded file: {name}]", "", True
-        return f"Embedded {kind}:", token, not chart
+        return f"Embedded {kind}:", token, not chart and suffix != ".html"
 
     def chunk(self, data, name):
         """A token for a file whose content belongs to the document itself, or ""."""
@@ -274,15 +278,19 @@ class Objects:
         return files and "## Embedded files" + files
 
     def place(self, markdown):
-        """Put the parts where their tokens stand, with headings below the one they stand under."""
-        output, end, level = [], 0, 0
-        for match in TOKEN.finditer(markdown):
-            if match[0] in self.parts:
-                before = markdown[end:match.start()]
-                level = ([len(heading[1]) for heading in _headings(before)] or [level])[-1]
-                output += [before, _below(self.parts[match[0]], 0 if match[0] in self.chunks else level)]
-                end = match.end()
-        return "".join(output) + markdown[end:]
+        return put_parts(markdown, self.parts, self.chunks)
+
+
+def put_parts(markdown, parts, chunks=()):
+    """Put the parts where their tokens stand, with headings below the one they stand under."""
+    output, end, level = [], 0, 0
+    for match in TOKEN.finditer(markdown):
+        if match[0] in parts:
+            before = markdown[end:match.start()]
+            level = ([len(heading[1]) for heading in _headings(before)] or [level])[-1]
+            output += [before, _below(parts[match[0]], 0 if match[0] in chunks else level)]
+            end = match.end()
+    return "".join(output) + markdown[end:]
 
 
 def _picture(data, name):

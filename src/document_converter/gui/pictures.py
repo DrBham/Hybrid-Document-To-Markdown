@@ -78,10 +78,12 @@ def picture(name: str) -> QImage:
 @cache
 def _difference(one: str, other: str) -> QRect:
     """Where two pictures of the same size differ, so that a pose of the scribe repaints only his hand."""
-    a, b = picture(one), picture(other)
-    spots = [(x, y) for y in range(a.height()) for x in range(a.width()) if a.pixel(x, y) != b.pixel(x, y)]
-    left, top = min(x for x, _ in spots), min(y for _, y in spots)
-    return QRect(left, top, max(x for x, _ in spots) - left + 1, max(y for _, y in spots) - top + 1)
+    a, line = picture(one), picture(one).bytesPerLine()
+    ours, theirs = bytes(a.constBits()), bytes(picture(other).constBits())
+    lines = [y for y in range(a.height()) if ours[y * line:(y + 1) * line] != theirs[y * line:(y + 1) * line]]
+    columns = [x for x in range(a.width())
+               if any(ours[y * line + x * 4:y * line + x * 4 + 4] != theirs[y * line + x * 4:y * line + x * 4 + 4] for y in lines)]
+    return QRect(columns[0], lines[0], columns[-1] - columns[0] + 1, lines[-1] - lines[0] + 1)
 
 
 def paint(width: int, height: int, rects: Rects) -> QImage:

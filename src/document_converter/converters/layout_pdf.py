@@ -12,7 +12,7 @@ from ..core import progress
 from ..core.models import ConversionResult, PageMediaSlot, UnsupportedSource
 from ..core.serialization import fenced
 from .office_package import DAMAGED
-from .pdf_regions import _column_boxes, _is_text_columns, _page_turn, _sideways_lines, _slanted, _turned_back
+from .pdf_regions import _column_boxes, _is_text_columns, _line_numbers, _page_turn, _sideways_lines, _slanted, _turned_back
 from .pdf_scans import fills_page, is_scan, read_scan
 from .pdf_speed import pdfplumber, read_objects, unlocked
 from .pdf_tables import _aligned_tables, _render_table, _stitch_continued_tables, _table_blocks, _TableBlock
@@ -463,6 +463,11 @@ class LayoutPdfConverter:
         text = [c for c in text if c.get("upright", True)]
         text = [((c["x0"] + c["x1"]) / 2, (c["top"] + c["bottom"]) / 2, c) for c in text]
         words = free(words)
+        counters = _line_numbers(words, page.width, page.height)
+        if counters:
+            words = [w for w in words if w not in counters]
+            text = [(x, y, c) for x, y, c in text if not any(
+                w["x0"] <= x <= w["x1"] and w["top"] <= y <= w["bottom"] for w in counters)]
         inked = [c for c in chars if c["text"].strip()]
         rows: dict[int, set] = {}
         bold = 0
@@ -523,6 +528,8 @@ class LayoutPdfConverter:
             return [[item for item in group if isinstance(item[2], _TableBlock)
                      or (isinstance(item[2], str) and item[2].startswith("HYBRIDPAGE"))] for group in groups]
 
+        if counters:
+            groups.append([(page.height, 0.0, " ".join(w["text"] for w in counters))])
         angled = [(page.height, 0.0, line) for line in _sideways_lines(sideways, page.width, page.height)]
         if angled:
             counts["rotated_pages"] += not turned

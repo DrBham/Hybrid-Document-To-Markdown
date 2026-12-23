@@ -7,6 +7,7 @@ from collections import Counter
 from datetime import date, datetime, time
 from pathlib import Path
 
+from ..core import progress
 from ..core.encoding import declared_encoding, decode_text
 from ..core.models import ConversionResult, UnsupportedSource
 from ..core.options import ConversionOptions
@@ -129,6 +130,8 @@ class FaithfulConverter:
                 widest = max(widest, len(row))
                 if widest * len(rows) > self.options.max_cells * 8:  # one long row makes every other row as wide
                     raise csv.Error
+                if len(rows) % 20000 == 0:
+                    progress.alive()
         except csv.Error:
             return fenced(text, "csv"), warnings + (
                 "The CSV is malformed (for example an unclosed quote or rows of very different length); its text was kept unchanged.",)
@@ -186,7 +189,8 @@ class FaithfulConverter:
             missing = set(self.options.sheets) - set(formulas.sheetnames)
             if missing:
                 raise ValueError("Requested worksheet is missing: " + ", ".join(sorted(missing)))
-            for sheet in formulas._sheets:  # shortcut: private; a lookup by name is slow with thousands of sheets
+            for number, sheet in enumerate(formulas._sheets):  # shortcut: private; a lookup by name is slow with thousands of sheets
+                progress.report(number, len(formulas._sheets))
                 if self.options.sheets and sheet.title not in self.options.sheets:
                     continue
                 keep_hidden = self.options.include_hidden or sheet.title in self.options.sheets
@@ -267,6 +271,8 @@ class FaithfulConverter:
                     )
                     for row in sheet.iter_rows():
                         cached_row = next(cached_rows, ())
+                        if row and row[0].row % 2000 == 0:
+                            progress.report(number, len(formulas._sheets))
                         if row and row[0].row in hidden_rows:
                             continue
                         rows.append([

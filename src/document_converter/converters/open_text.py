@@ -22,7 +22,7 @@ from ..core import progress
 from ..core.models import UnsupportedSource
 from . import omml
 from .docx_structure import CODE_STYLE, _format, _meaningful_alt
-from .embedded import part_token
+from .embedded import linked_name, part_token
 from .legacy_word import _DELETED, _HIDDEN, _NO_ALT, _PAGE, Span, _Document, _filled, _Objects, _Paragraph, _Table
 from .local_html_converter import REMOTE_PICTURE, picture_link, url_scheme
 from .office_package import DAMAGED
@@ -564,7 +564,9 @@ class OpenText(_Document):
         elif "draw:plugin" in content:
             self.warn("Embedded audio and video were left out.")
         elif {"draw:object", "draw:object-ole", "draw:applet", "draw:floating-frame"} & content.keys():
-            self.put(paragraph, look, f"[Embedded object: {node.get(q('draw:name')) or 'unknown'}]")
+            address = next(filter(None, (child.get(q("xlink:href")) for child in content.values())), "")
+            self.put(paragraph, look, f"[Linked file: {linked_name(address)}]" if address.startswith(("../", "/")) or url_scheme(address)
+                     else f"[Embedded object: {node.get(q('draw:name')) or 'unknown'}]")
 
     def described(self, node):
         text = " ".join((node.findtext(q("svg:desc")) or node.findtext(q("svg:title")) or "").split())

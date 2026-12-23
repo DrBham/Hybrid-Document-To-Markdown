@@ -46,12 +46,8 @@ class HtmlSoup(BeautifulSoup):
     """html.parser nests <li>a<li>b; end the first item as browsers do."""
 
     too_deep = False
-    _tags = 0
 
     def handle_starttag(self, name, *args, **kwargs):
-        self._tags += 1
-        if self._tags % 5000 == 0:
-            progress.report(0, 1)
         if len(self.tagStack) > MAX_DEPTH:  # what is still deeper stands side by side
             self.endData()
             self.popTag()
@@ -121,7 +117,7 @@ class OfficeWriter(MarkdownConverter):
         """The rules of markdownify in one pass per tag, without its searches through parents and siblings."""
         self._tags += 1
         if self._tags % 5000 == 0:
-            progress.report(0, 1)
+            progress.alive()
         name, parent_tags = node.name, parent_tags or set()
         inner = parent_tags | {name}
         if name in {"td", "th"} or re_html_heading.match(name):
@@ -608,6 +604,9 @@ def tidy_table(soup, table):
         if row.find(["td", "th"]) is None:
             row.unwrap()
     rows, numbers = table("tr"), {}
+    for node in reversed(list(table.children)):
+        if node.name is None and not node.strip():
+            node.extract()  # the line breaks between rows; from the end, or each one would move all that follow
     for node in list(table.children):
         if node.name != "tr":  # caption and stray text
             if node.name == "caption":
@@ -615,6 +614,7 @@ def tidy_table(soup, table):
             table.insert_before(node.extract())
     width = max((len(row(["td", "th"])) for row in rows), default=0)
     for row in rows:
+        progress.alive()
         cells = row(["td", "th"])
         if row is rows[0] and id(row) in head:
             for cell in cells:
@@ -686,9 +686,9 @@ class LocalHtmlConverter:
             if hidden:
                 warnings.append("Hidden HTML elements were skipped.")
         heading = next((" ".join(node.get_text().split()) for node in soup("h1") if node.find_parent("pre") is None), None)
-        progress.report(0, 1)
+        progress.alive()
         tidy_text(soup)
-        progress.report(0, 1)
+        progress.alive()
         marks = [node for node in soup.find_all("a", href=re.compile("^#"))
                  if node.get_text(strip=True) in {"¶", "#", "§"} and node.find_parent(HEADINGS + ["dt", "caption", "figcaption"])]
         for node in marks:
@@ -706,7 +706,7 @@ class LocalHtmlConverter:
         protect_code(soup, preserved)
         if name_remote_media(soup):
             warnings.append(REMOTE_PICTURE)
-        progress.report(0, 1)
+        progress.alive()
         root = source.resolve().parent
         for node in soup.find_all("img"):
             address = str(node.get("src", ""))
@@ -754,10 +754,10 @@ class LocalHtmlConverter:
                 warnings.append("Complex table preserved as HTML to retain cell spans and nesting.")
             else:
                 tidy_table(soup, node)
-        progress.report(0, 1)
+        progress.alive()
         escape_syntax(soup)
         escape_targets(soup)
-        progress.report(0, 1)
+        progress.alive()
         escape_line_starts(soup)
         try:
             markdown = MarkdownWriter(keep_data_uris=True, bullets="-").convert_soup(soup)

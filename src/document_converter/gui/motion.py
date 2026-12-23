@@ -7,6 +7,7 @@ from collections.abc import Callable
 
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, QSettings, QTimer, Signal
 from PySide6.QtWidgets import QWidget
+from shiboken6 import isValid
 
 PICTURE_MS = 125
 
@@ -67,13 +68,14 @@ class Clock(QObject):
         return False
 
     def _wind(self) -> None:
+        self._steps = {step: widget for step, widget in self._steps.items() if isValid(widget)}
         seen = any(widget.isVisible() and not widget.window().isMinimized() for widget in self._steps.values())
         if seen != self._timer.isActive():
             self._timer.start() if seen else self._timer.stop()
 
     def _tick(self) -> None:
-        for step in list(self._steps):
-            if not step():
+        for step, widget in list(self._steps.items()):
+            if not isValid(widget) or not step():
                 self._steps.pop(step, None)
         self._wind()
 

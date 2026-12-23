@@ -10,8 +10,10 @@ from dataclasses import replace
 from xml.parsers.expat import ExpatError
 
 import mammoth
+from mammoth.conversion import _DocumentConverter
 from bs4 import BeautifulSoup, NavigableString, Tag
 
+from ..core import progress
 from ..core.models import ConversionResult, UnsupportedSource
 from ..core.options import ConversionOptions
 from ..core.serialization import ENTITY, escape, escape_inline, fenced, metadata_section, put_back
@@ -34,6 +36,26 @@ HARMLESS = re.compile(r"Unrecognised (paragraph|run) style|(Paragraph|Run|Table)
                       r"|Image of type .* is unlikely to display")  # converter.py redraws such pictures or names them
 # Paragraph text that Markdown would read as a heading, quote, fence, rule or link definition.
 LINE_START = re.compile(r"^((?:HDMLIST[0-9A-F]{32})?\s*)(#{1,6}(?=\s|$)|>|`{3}|~{3}|\[(?=[^\]]*\]:)|(?:=+|-+)(?=\s*$))")
+
+_search_style = _DocumentConverter._find_style
+
+
+def _find_style(self, element, element_type):
+    """Mammoth tries every rule of the style map for each paragraph and run; equal ones get the same answer."""
+    if element_type not in {"paragraph", "run"}:
+        return _search_style(self, element, element_type)
+    found = self.__dict__.setdefault("_found_styles", {})
+    self._searches = self.__dict__.get("_searches", 0) + 1
+    if self._searches % 2000 == 0:
+        progress.alive()
+    level = getattr(element, "numbering", None)
+    key = element_type, element.style_id, element.style_name, level and (level.level_index, level.is_ordered)
+    if key not in found:
+        found[key] = _search_style(self, element, element_type)
+    return found[key]
+
+
+_DocumentConverter._find_style = _find_style
 
 
 def _hold(kind, value, held):
@@ -262,6 +284,7 @@ def _to_markdown(soup, held, brackets=False):
             node.replace_with(_hold("OFFICEBLOCK", _compact_html(node), blocks))
     if semantic:
         warnings += (SEMANTIC_NOTICE,)
+    progress.alive()
     _mark_tasks(soup, held)
     _settle_links(soup, held, brackets)
     _settle_emphasis(soup, held)
@@ -270,6 +293,7 @@ def _to_markdown(soup, held, brackets=False):
     for table in soup.find_all("table"):
         _promote_header_row(table)
         _keep_cell_lines(table, line_break)
+    progress.alive()
     protect_scripts(soup, held)
     page = BeautifulSoup(str(soup), "html.parser")
     try:
@@ -356,6 +380,7 @@ class SemanticOfficeConverter:
             sections.append(f"<!-- Slide number: {number} -->\n{markdown}".rstrip())
             for notice in notices:
                 writer.warn(notice)
+            progress.report(number, len(deck.slides))
         warnings += tuple(writer.warnings + objects.warnings)
         for title, items, notice in (
             ("Headers and footers", map(escape_inline, writer.edges), "Slide headers, footers and dates are listed at the end."),
@@ -395,11 +420,13 @@ class SemanticOfficeConverter:
 
         objects = Objects(self.options)
         structure = analyze_docx(source.read_bytes(), include_hidden=self.options.include_hidden, objects=objects)
+        progress.alive()
         with (BytesIO(structure.package) if structure.package else source.open("rb")) as stream:
             try:
                 result = mammoth.convert_to_html(stream, style_map=STYLE_MAP, include_embedded_style_map=False, convert_image=collect_image)
-            except (*DAMAGE, ExpatError, LookupError, ValueError, TypeError, AttributeError) as exc:  # a broken package
+            except (*DAMAGE, ExpatError, LookupError, ValueError, TypeError, AttributeError, RecursionError) as exc:  # a broken package
                 raise UnsupportedSource(DAMAGED) from exc
+        progress.alive()
         soup = BeautifulSoup(result.value, "html.parser")
         for node in soup.find_all("img"):
             if not node.get("src"):
