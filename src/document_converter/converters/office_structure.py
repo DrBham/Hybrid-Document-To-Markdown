@@ -3,8 +3,9 @@ import json
 import posixpath
 import re
 from xml.etree import ElementTree as ET
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
+from lxml import etree
 from openpyxl.packaging.relationship import RelationshipList
 
 from ..core.models import UnsupportedSource
@@ -55,6 +56,56 @@ def worksheet_images(source, selected=()):
                 drawing_part = drawing_targets.get(reference.get(_REL + "id"))
                 if drawing_part is not None:
                     entries += drawing_objects(archive, drawing_part)
+        return result
+
+
+def worksheet_objects(source, selected=()):
+    """{sheet: [(location, program, shown as an icon, address of a linked file, bytes, (bytes, name) of the preview)]}"""
+    from openpyxl.utils import get_column_letter
+    with ZipFile(source) as archive:
+        names = set(archive.namelist())
+        sheet_targets, result = part_targets(archive, "xl/workbook.xml"), {}
+
+        def read(part):
+            try:
+                return archive.read(part) if part in names else b""
+            except BadZipFile:
+                return b""
+
+        for sheet in parse_xml(archive.read("xl/workbook.xml")).findall(f"{_MAIN}sheets/{_MAIN}sheet"):
+            title, part = sheet.get("name"), sheet_targets.get(sheet.get(_REL + "id"))
+            targets = part_targets(archive, part) if part and (not selected or title in selected) else {}
+            links = part_targets(archive, part, external=True) if part else {}
+            if (selected and title not in selected) or not links and not any("/embeddings/" in target for target in targets.values()):
+                continue  # reading a large sheet again takes seconds
+            outlines = {}
+            for drawing in targets.values():
+                if drawing.endswith(".vml") and drawing in names:
+                    pictures = part_targets(archive, drawing)
+                    # Old Excel versions wrote VML that is not XML.
+                    shapes = etree.fromstring(read(drawing), etree.XMLParser(recover=True, resolve_entities=False, no_network=True))
+                    for shape in [] if shapes is None else shapes.iter("{urn:schemas-microsoft-com:vml}shape"):
+                        image = shape.find("{urn:schemas-microsoft-com:vml}imagedata")
+                        key = "" if image is None else image.get("{urn:schemas-microsoft-com:office:office}relid", "")
+                        place = re.findall(r"\d+", shape.findtext(".//{urn:schemas-microsoft-com:office:excel}Anchor") or "")
+                        outlines[(shape.get("id") or "").rpartition("s")[2]] = (place[0:3:2], pictures.get(key, ""))
+            seen, entries = set(), []
+            for node in parse_xml(archive.read(part)).iter(_MAIN + "oleObject"):
+                number = node.get("shapeId")
+                if number in seen:  # the copy for older versions
+                    continue
+                seen.add(number)
+                place, picture = outlines.get(number, ([], ""))
+                properties, start = node.find(_MAIN + "objectPr"), node.find(f"{_MAIN}objectPr/{_MAIN}anchor/{_MAIN}from")
+                if start is not None:
+                    place = [start.findtext(_DRAWING + "col", "0"), start.findtext(_DRAWING + "row", "0")]
+                    picture = targets.get(properties.get(_REL + "id"), picture)
+                key = node.get(_REL + "id")
+                entries.append((get_column_letter(int(place[0]) + 1) + str(int(place[1]) + 1) if len(place) == 2 else "",
+                                node.get("progId") or "", node.get("dvAspect") == "DVASPECT_ICON", links.get(key) or node.get("link") or "",
+                                read(targets.get(key, "")), (read(picture), picture)))
+            if entries:
+                result[title] = entries
         return result
 
 

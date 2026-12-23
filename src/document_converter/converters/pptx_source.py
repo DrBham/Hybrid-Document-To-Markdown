@@ -8,9 +8,11 @@ from itertools import groupby
 from lxml import etree
 from mammoth.docx.dingbats import dingbats
 from pptx import Presentation
+from pptx.shapes.picture import Picture
 
 from ..core.serialization import escape_inline
-from .docx_structure import CODE_FONTS, _letters, _parse, _roman, chart_rows, diagram_items
+from .docx_structure import CODE_FONTS, V, _letters, _parse, _roman, chart_rows, diagram_items
+from .embedded import linked_name
 
 HIDDEN_WARNING = "Hidden slides were skipped: {}"
 A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
@@ -20,6 +22,7 @@ P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
 R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+O = "{urn:schemas-microsoft-com:office:office}"
 SHAPES = {P + "sp", P + "pic", P + "grpSp", P + "cxnSp"}
 SVG = "{http://schemas.microsoft.com/office/drawing/2016/SVG/main}"
 ROW_TOLERANCE = 100_000  # EMU, about 3 mm: shapes meant to sit side by side
@@ -140,8 +143,8 @@ def inline_html(pieces):
 class SlideWriter:
     """Write one deck; `picture` turns a picture shape into its placeholder token."""
 
-    def __init__(self, deck, picture, latex):
-        self.deck, self.picture, self.latex = deck, picture, latex
+    def __init__(self, deck, picture, latex, objects):
+        self.deck, self.picture, self.latex, self.objects = deck, picture, latex, objects
         self.edges, self.comments, self.warnings, self.drawn = [], [], [], set()
 
     def warn(self, message):
@@ -276,10 +279,53 @@ class SlideWriter:
                                     for row in rows) + "</table>" if rows else "<p>[Chart data unavailable]</p>")
         embedded = element.find(f".//{P}oleObj")
         if embedded is not None:
-            self.warn("Embedded objects such as Excel sheets were not converted.")
-            return f"<p>[Embedded object: {html.escape(embedded.get('progId') or embedded.get('name') or 'unknown')}]</p>"
+            return self.embedded(embedded, shape, part)
         self.warn("Some slide graphics have no readable text and were left out.")
         return ""
+
+    def embedded(self, node, shape, part):
+        """An object of another program: its own content, else its preview picture, else its name."""
+        program = node.get("progId") or ""
+        data, mime = self.preview(node, shape, part)
+
+        def shown():
+            return f"<p>{self.picture(shape, data, mime)}</p>" if data else ""
+
+        relation = part.rels.get(node.get(R + "id") or "")
+        if node.find(P + "link") is not None or relation is not None and relation.is_external:
+            name = linked_name(relation.target_ref) if relation is not None and relation.is_external else "unknown"
+            return shown() + f"<p>{html.escape(f'[Linked file: {name}]')}</p>"
+        icon = _on(node.get("showAsIcon"))
+        found = self.objects.add(b"" if relation is None else relation.target_part.blob, program, icon)
+        if found is None:
+            return shown() or f"<p>{html.escape('[Embedded object: ' + (program or node.get('name') or 'unknown') + ']')}</p>"
+        label, token, converted = found
+        output = f"<p><em>{label}</em></p><p>{token}</p>" if token else f"<p>{html.escape(label)}</p>"
+        if "Chart" in program or not (converted or icon):  # the picture shows more than its numbers or its name
+            return shown() + output
+        if data:
+            self.objects.replace_picture(data)
+        return output
+
+    @staticmethod
+    def preview(node, shape, part):
+        """(bytes, MIME type) of the picture that stands for an object; PowerPoint 2007 keeps it in a VML drawing."""
+        for picture in shape._element.iter(P + "pic"):
+            found = picture_data(Picture(picture, shape._parent))
+            if found[0]:
+                return found
+        try:
+            for relation in part.rels.values():
+                if not relation.is_external and relation.reltype.endswith("/vmlDrawing"):
+                    drawing = relation.target_part
+                    for outline in _parse(drawing.blob).iter(V + "shape"):
+                        picture = outline.find(V + "imagedata")
+                        if picture is not None and node.get("spid") in {outline.get("id"), outline.get(O + "spid")}:
+                            image = drawing.rels[picture.get(O + "relid")].target_part
+                            return image.blob, image.content_type
+        except Exception:  # a damaged drawing costs the picture, not the slide
+            pass
+        return None, None
 
     def shape(self, shape, part):
         tag = shape._element.tag

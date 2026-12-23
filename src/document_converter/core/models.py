@@ -32,6 +32,7 @@ class ConversionResult:
     warnings: tuple[str, ...] = ()
     inline_images: tuple[InlineImage, ...] = ()
     page_media_slots: tuple[PageMediaSlot, ...] = ()
+    replaced_images: frozenset[str] = frozenset()  # SHA-256 of pictures whose content stands in the Markdown instead
 
 
 class StoredResult:

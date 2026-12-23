@@ -17,6 +17,7 @@ from ..core.options import ConversionOptions
 from ..core.serialization import ENTITY, escape, escape_inline, fenced, metadata_section, put_back
 from ..embedded_media.placement import ImageCollector
 from .docx_structure import DAMAGE, STYLE_MAP, TOKEN, analyze_docx, equation_markdown, restore_structure
+from .embedded import Objects
 from .local_html_converter import REMOTE_PICTURE, OfficeWriter, escape_syntax, picture_link, protect_scripts, url_scheme
 from .pptx_source import A, R, SlideWriter, picture_data, prepare_pptx
 from .office_package import DAMAGED
@@ -328,8 +329,9 @@ class SemanticOfficeConverter:
     def _convert_pptx(self, source):
         images, held = ImageCollector(), {}
 
-        def picture(shape):
-            data, mime = picture_data(shape)
+        def picture(shape, data=None, mime=None):
+            if data is None:
+                data, mime = picture_data(shape)
             if data is None:
                 link = next((blip.get(R + "link") for blip in shape._element.iter(A + "blip")), None)
                 relation = shape.part.rels.get(link or "")
@@ -344,7 +346,9 @@ class SemanticOfficeConverter:
             return _hold("OFFICEINLINE", equation_markdown(node)[0], held)
 
         deck, warnings = prepare_pptx(source.read_bytes(), self.options.include_hidden)
-        writer = SlideWriter(deck, picture, equation)
+        # A slide shows the results of a sheet, never its formulas.
+        objects = Objects(replace(self.options, spreadsheet_view="cached"))
+        writer = SlideWriter(deck, picture, equation, objects)
         sections = []
         for number, slide in enumerate(deck.slides, 1):
             markdown, notices = _to_markdown(BeautifulSoup(writer.slide(slide), "html.parser"), held, brackets=True)
@@ -352,7 +356,7 @@ class SemanticOfficeConverter:
             sections.append(f"<!-- Slide number: {number} -->\n{markdown}".rstrip())
             for notice in notices:
                 writer.warn(notice)
-        warnings += tuple(writer.warnings)
+        warnings += tuple(writer.warnings + objects.warnings)
         for title, items, notice in (
             ("Headers and footers", map(escape_inline, writer.edges), "Slide headers, footers and dates are listed at the end."),
             ("Comments", writer.comments, "Slide comments are listed at the end."),
@@ -362,7 +366,10 @@ class SemanticOfficeConverter:
                 sections.append(("---\n\n" if len(sections) == len(deck.slides) else "")
                                 + f"## {title}\n\n" + "\n".join("- " + item for item in items))
                 warnings += (notice,)
-        result = ConversionResult(source, "pptx", "\n\n".join(sections), warnings, inline_images=tuple(images.images))
+        if objects.files:
+            sections.append(("---\n\n" if len(sections) == len(deck.slides) else "") + objects.file_list())
+        result = ConversionResult(source, "pptx", objects.place("\n\n".join(sections)), warnings, inline_images=tuple(images.images),
+                                  replaced_images=frozenset(objects.replaced))
         if self.options.metadata_mode == "embedded":
             package = BytesIO()
             deck.save(package)  # without hidden slides
@@ -386,7 +393,8 @@ class SemanticOfficeConverter:
                 return {"alt": "[Image unavailable in source]"}
             return {"src": images.add(data, image.content_type, image.alt_text or "Word document image")}
 
-        structure = analyze_docx(source.read_bytes(), include_hidden=self.options.include_hidden)
+        objects = Objects(self.options)
+        structure = analyze_docx(source.read_bytes(), include_hidden=self.options.include_hidden, objects=objects)
         with (BytesIO(structure.package) if structure.package else source.open("rb")) as stream:
             try:
                 result = mammoth.convert_to_html(stream, style_map=STYLE_MAP, include_embedded_style_map=False, convert_image=collect_image)
@@ -411,9 +419,12 @@ class SemanticOfficeConverter:
         markdown, notices = _to_markdown(soup, held)
         markdown = put_back(markdown, references)
         markdown = restore_structure(markdown, structure)
-        if structure.appendix:
-            markdown = markdown.rstrip("\n") + "\n\n---\n\n" + structure.appendix + "\n"
+        appendix = "\n\n".join(filter(None, (structure.appendix, objects.file_list())))
+        if appendix:
+            markdown = markdown.rstrip("\n") + "\n\n---\n\n" + appendix + "\n"
+        markdown = objects.place(markdown)
         # Unknown Word style names only mean "rendered as a normal paragraph/run"; they are not content loss.
         warnings = tuple(message.message for message in result.messages if not HARMLESS.match(message.message))
-        warnings += structure.warnings + notices + ((SEMANTIC_NOTICE,) if references else ())
-        return ConversionResult(source, "docx", markdown, tuple(dict.fromkeys(warnings)), inline_images=tuple(images.images))
+        warnings += structure.warnings + tuple(objects.warnings) + notices + ((SEMANTIC_NOTICE,) if references else ())
+        return ConversionResult(source, "docx", markdown, tuple(dict.fromkeys(warnings)), inline_images=tuple(images.images),
+                                replaced_images=frozenset(objects.replaced))

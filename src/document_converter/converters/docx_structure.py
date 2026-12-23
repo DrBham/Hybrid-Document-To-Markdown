@@ -22,6 +22,7 @@ from lxml import etree
 
 from ..core.models import UnsupportedSource
 from ..core.serialization import escape_inline, escape_text, without_path
+from .embedded import NOT_CONVERTED, linked_name
 from .local_html_converter import REMOTE_PICTURE, url_scheme
 from .office_package import DAMAGED
 
@@ -33,6 +34,7 @@ CHART = "http://schemas.openxmlformats.org/drawingml/2006/chart"
 DIAGRAM = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
 RELATION = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 V = "{urn:schemas-microsoft-com:vml}"
+OLE_OBJECT = "{urn:schemas-microsoft-com:office:office}OLEObject"
 LINK_FIELD = re.compile(r"\s*HYPERLINK\b(.*)", re.I | re.S)
 FIELD_ARGUMENT = re.compile(r'"([^"]*)"|([^\s"]+)')
 PAGE_NUMBER = re.compile(r"\d+|[ivxlc]+", re.I)
@@ -1346,6 +1348,77 @@ def _name_linked_pictures(part, name, archive, names):
     return found
 
 
+def _place_objects(parts, labels, archive, names, objects):
+    """Convert the files inside the document; what cannot be converted keeps its preview picture."""
+    if any(next(node.iter(OLE_OBJECT), None) is None for root in parts.values() for node in root.iter(w("object"))):
+        objects.warn(NOT_CONVERTED)
+    for part, root in parts.items():
+        relations = f"word/_rels/{posixpath.basename(part)}.rels"
+        nodes = list(root.iter(OLE_OBJECT, w("altChunk")))
+        if not nodes or relations not in names:
+            if nodes:
+                objects.warn(NOT_CONVERTED)
+            continue
+        try:
+            targets = {entry.get("Id"): (entry.get("Target") or "", entry.get("TargetMode") == "External")
+                       for entry in _parse(archive.read(relations))}
+        except (SyntaxError, BadZipFile):
+            targets = {}
+
+        def read(key):
+            target = targets.get(key, ("", False))[0]
+            target = target.lstrip("/") if target.startswith("/") else posixpath.normpath("word/" + target)
+            try:
+                return archive.read(target) if target in names else b""
+            except BadZipFile:
+                return b""
+
+        for node in nodes:
+            if node.tag == w("altChunk"):  # a whole file that Word shows as part of the text
+                key = node.get(f"{{{RELATION}}}id")
+                name = posixpath.basename(targets.get(key, ("",))[0])
+                token = objects.chunk(read(key), name) if name else ""
+                if token:
+                    content = etree.Element(w("p"))
+                    content.append(_run(token))
+                    node.addnext(content)
+                continue
+            shape = next((parent for parent in node.iterancestors() if parent.tag in {w("object"), w("pict")}), None)
+            run = None if shape is None else next((parent for parent in shape.iterancestors() if parent.tag == w("r")), None)
+            anchor = None if run is None else next((parent for parent in run.iterancestors() if parent.tag == w("p")), None)
+            if anchor is None:
+                objects.warn(NOT_CONVERTED)
+                continue
+            key, program = node.get(f"{{{RELATION}}}id"), node.get("ProgID") or ""
+            if node.get("Type") == "Link" or targets.get(key, ("", False))[1]:
+                run.addnext(_run(f" [Linked file: {linked_name(targets.get(key, ('',))[0])}]"))
+                continue
+            block = part == "word/document.xml" and anchor not in labels and next(anchor.iterancestors(w("tc")), None) is None
+            icon = node.get("DrawAspect") == "Icon"
+            found = objects.add(read(key), program, icon or not block)
+            if found is None:
+                if next(shape.iter(V + "imagedata"), None) is None:
+                    run.addnext(_run(f"[Embedded object: {program or 'unknown'}]"))
+                continue
+            label, token, converted = found
+            if token:
+                heading = etree.Element(w("p"))
+                heading.append(_run(label))
+                etree.SubElement(heading[0], w("rPr")).append(etree.Element(w("i")))
+                heading[0].insert(0, heading[0][-1])
+                content = etree.Element(w("p"))
+                content.append(_run(token))
+                anchor.addnext(content)
+                anchor.addnext(heading)
+            else:
+                run.addnext(_run(label))
+            if "Chart" in program or not (converted or icon):  # the picture shows more than its numbers or its name
+                continue
+            for picture in shape.iter(V + "imagedata"):
+                objects.replace_picture(read(picture.get(f"{{{RELATION}}}id")))
+            shape.getparent().remove(shape)
+
+
 def _side_parts(archive, names, root, styles, include_hidden, damaged):
     """Headers, footers and comments live outside document.xml; list them after the body."""
     sections, warnings = [], []
@@ -1394,7 +1467,7 @@ def _side_parts(archive, names, root, styles, include_hidden, damaged):
     return ("\n\n".join(sections), tuple(warnings))
 
 
-def analyze_docx(data, include_hidden=False):
+def analyze_docx(data, include_hidden=False, objects=None):
     """Return a rewritten DOCX package that exposes the Word structure mammoth drops."""
     with ZipFile(BytesIO(data)) as archive:
         names = set(archive.namelist())
@@ -1437,6 +1510,8 @@ def analyze_docx(data, include_hidden=False):
         _nest_lists(root, items, shifts, styles, result)
         _fill_alt_text(root, styles)
         unread = _place_graphics(root, archive, names, result, damaged)
+        if objects is not None:
+            _place_objects({name: part for name, part in parts.items() if name != "word/styles.xml"}, items, archive, names, objects)
         for name, part in parts.items():
             _unwrap_mammoth_gaps(part)  # after caption detection, which reads SEQ field instructions
             if name != "word/styles.xml":
@@ -1461,8 +1536,6 @@ def analyze_docx(data, include_hidden=False):
             warnings += ("Some Word equations could not be converted to LaTeX; their plain text was kept.",)
         if contents:
             warnings += ("Page numbers in the table of contents were left out; entries link to their headings.",)
-        if root.find(f".//{w('object')}") is not None:
-            warnings += ("Embedded objects such as Excel sheets were not converted.",)
         if unread:
             warnings += ("Some charts or diagrams have no readable data and were left out.",)
         warnings += linked[:1]

@@ -18,7 +18,7 @@ def _reader(kind):
     """The function that rewrites this format as a page, workbook or PDF the parsers below read; None if they read it as it is.
 
     read(source, folder, options) returns the path it wrote in ``folder``, notes for the user, and
-    optionally {token: Markdown} for finished Markdown whose token stands in the page.
+    optionally {token: Markdown} or embedded.Objects for finished Markdown whose token stands in the page.
     """
     if kind == ".epub":
         from ..converters.open_documents import epub_to_html as read

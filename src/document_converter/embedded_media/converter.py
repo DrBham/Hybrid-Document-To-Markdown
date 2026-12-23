@@ -70,7 +70,7 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
     def convert(self, file_path: Path) -> ConversionResult:
         base_result = self._base_converter.convert(file_path)
         warnings = list(base_result.warnings)
-        if base_result.inline_images or base_result.page_media_slots or (file_path.suffix.lower() == ".xlsx" and self.options.sheets):
+        if base_result.inline_images or base_result.page_media_slots or base_result.replaced_images or (file_path.suffix.lower() == ".xlsx" and self.options.sheets):
             return self._place_media(file_path, base_result)
         if file_path.suffix.lower() == ".pdf":
             if self.options.pdf_mode == "images":
@@ -175,6 +175,8 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
             for image in images:
                 data = image.path.read_bytes()
                 digest = hashlib.sha256(data).hexdigest()
+                if digest in result.replaced_images and digest not in seen:
+                    continue
                 if image.page is None and digest in seen:
                     provenance.append("<!-- Source media: " + html.escape(image.context).replace("--", "—") + " -->")
                     continue

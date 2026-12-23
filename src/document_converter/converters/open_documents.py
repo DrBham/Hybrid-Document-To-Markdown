@@ -4,6 +4,7 @@ The page then goes through LocalHtmlConverter, so sanitizing, tables, images and
 escaping behave as they do for any other HTML file.
 """
 from html import escape
+from io import BytesIO
 from pathlib import Path
 import posixpath
 import re

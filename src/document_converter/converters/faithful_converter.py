@@ -151,7 +151,8 @@ class FaithfulConverter:
     def _xlsx(self, source):
         from openpyxl import load_workbook
         from openpyxl.utils import get_column_letter
-        from .office_structure import number_text, parse_xml, remember_merges, worksheet_values, worksheet_images
+        from .office_structure import number_text, parse_xml, remember_merges, worksheet_values, worksheet_images, worksheet_objects
+        from .embedded import Objects, linked_name
         from zipfile import ZipFile
         with ZipFile(source) as archive:
             names = archive.namelist()
@@ -174,6 +175,7 @@ class FaithfulConverter:
         from openpyxl.worksheet._reader import WorksheetReader
         WorksheetReader.bind_merged_cells = remember_merges
         images = ImageCollector()
+        objects, sheet_objects = Objects(self.options), worksheet_objects(source, self.options.sheets)
         formulas = load_workbook(source, data_only=False, read_only=False)
         cached = None
         warnings = []
@@ -307,6 +309,21 @@ class FaithfulConverter:
                         continue
                     mime = MIME_TYPES.get(Path(part).suffix.lower(), "application/octet-stream")
                     sections.append(f"Image anchored at {location}:\n\n" + images.add(data, mime, f"{sheet.title} — {location}" + (f": {alt}" if alt else "")))
+                for location, program, icon, link, data, (preview, name) in sheet_objects.get(sheet.title, []):
+                    where = f" anchored at {location}" if location else ""
+                    found = None if link else objects.add(data, program, icon)
+                    if found and found[1]:
+                        sections.append(f"*{found[0][:-1]}{where}:*\n\n{found[1]}\n")
+                    elif found or link:
+                        label = found[0][1:-1] if found else f"Linked file: {linked_name(link)}"
+                        sections.append(f"[{escape_inline(label)}]{where}\n")
+                    else:
+                        sections.append(f"Object{where}: {escape_inline(program or 'unknown')}\n")
+                    if preview and (found is None or "Chart" in program or not (found[2] or icon)):
+                        mime = MIME_TYPES.get(Path(name).suffix.lower(), "image/x-" + Path(name).suffix[1:].lower())
+                        sections.append(images.add(preview, mime, f"{sheet.title} — {location or 'object'}") + "\n")
+                    elif preview:
+                        objects.replace_picture(preview)
                 if self.options.metadata_mode == "embedded":
                     sections.append(metadata_section(
                         f"Cell metadata — {sheet.title}",
@@ -321,4 +338,7 @@ class FaithfulConverter:
             formulas.close()
             if cached is not None:
                 cached.close()
-        return ConversionResult(source, "xlsx", "\n".join(sections), tuple(dict.fromkeys(warnings)), inline_images=tuple(images.images))
+        if objects.files:
+            sections.append(objects.file_list())
+        return ConversionResult(source, "xlsx", objects.place("\n".join(sections)), tuple(dict.fromkeys(warnings + objects.warnings)),
+                                inline_images=tuple(images.images), replaced_images=frozenset(objects.replaced))
