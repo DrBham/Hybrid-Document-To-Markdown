@@ -11,10 +11,11 @@ import re
 from tempfile import TemporaryDirectory
 
 from ..core.base_converter import BaseConverter
-from ..core.models import ConversionResult
+from ..core.models import TOO_LARGE, ConversionResult, UnsupportedSource
 from ..core.options import ConversionOptions
+from ..core.serialization import escape_inline
 from .extractor import DocumentImageExtractor, ExtractedImage
-from .pictures import as_png
+from .pictures import as_png, without_metadata
 
 
 MIME_TYPES = {
@@ -36,7 +37,7 @@ def encode_image_data_uri(image_path: Path) -> str:
     mime_type = MIME_TYPES.get(image_path.suffix.lower())
     if mime_type is None:
         raise ValueError(f"unsupported embedded image format: {image_path.suffix}")
-    payload = base64.b64encode(image_path.read_bytes()).decode("ascii")
+    payload = base64.b64encode(without_metadata(image_path.read_bytes())).decode("ascii")
     return f"data:{mime_type};base64,{payload}"
 
 
@@ -46,7 +47,7 @@ def _safe_alt_text(value: str) -> str:
 
 def _render_image(image: ExtractedImage) -> str:
     alt_text = _safe_alt_text(image.context)
-    return f"## {image.context}\n\n![{alt_text}]({encode_image_data_uri(image.path)})"
+    return f"## {escape_inline(image.context)}\n\n![{alt_text}]({encode_image_data_uri(image.path)})"
 
 
 class EmbeddedMediaDocumentConverter(BaseConverter):
@@ -81,7 +82,7 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
             for image in images:
                 expected = 4 * ((image.path.stat().st_size + 2) // 3)
                 if used + expected > self.options.max_output_bytes:
-                    raise ValueError("Embedded images exceed max_output_bytes")
+                    raise UnsupportedSource(TOO_LARGE)
                 section = _render_image(image)
                 used += len(section.encode("utf-8"))
                 sections.append(section)
@@ -133,9 +134,10 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
                     return "[Unsupported image: " + _safe_alt_text(label) + "]"
             seen.add(digest)
             if key not in uri_cache:
+                data = without_metadata(data)
                 expected = 4 * ((len(data) + 2) // 3)
                 if used + expected > self.options.max_output_bytes:
-                    raise ValueError("Embedded images exceed max_output_bytes")
+                    raise UnsupportedSource(TOO_LARGE)
                 uri_cache[key] = f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
                 used += expected
             if as_html:
@@ -230,7 +232,7 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
                 markdown += "\n\n".join(appendix) + "\n\n"
             markdown += "\n".join(f"[{name}]: {uri}" for name, uri in definitions.values()) + "\n"
         if len(markdown.encode("utf-8")) > self.options.max_output_bytes:
-            raise ValueError("Markdown exceeds max_output_bytes")
+            raise UnsupportedSource(TOO_LARGE)
         if file_path.suffix.lower() == ".pdf" and self.options.pdf_mode == "images":
             warnings.append("PDF images may be re-encoded and omit masks/vector artwork; use pages mode for page appearance.")
         return ConversionResult(result.source_path, result.source_format, markdown, tuple(dict.fromkeys(warnings)))

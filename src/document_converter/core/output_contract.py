@@ -6,7 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 import re
 
-from .models import ConversionResult
+from .models import TOO_LARGE, ConversionResult, UnsupportedSource
 
 
 _INTERNAL_PLACEHOLDER = re.compile(
@@ -57,7 +57,7 @@ def finalize_result(
         result, encoded = replace(result, markdown=text), text.encode("utf-8")
         source_warnings += ("Broken characters in the source were replaced by \ufffd.",)
     if len(encoded) > max_output_bytes:
-        raise ValueError("Markdown exceeds max_output_bytes")
+        raise UnsupportedSource(TOO_LARGE)
 
     warnings: dict[str, None] = {}  # keeps the order, finds repetitions at once
     for warning in source_warnings:

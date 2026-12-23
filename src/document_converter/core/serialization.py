@@ -4,49 +4,105 @@ import re
 
 # "<" that would open an HTML tag, comment or declaration in Markdown; "\\<" keeps it literal.
 TAG_LIKE = re.compile(r"<(?=[A-Za-z/!?])")
+ENTITY = r"&(?=#?\w+;)"  # Markdown would show the character it names
 # Line endings as CommonMark counts them; str.splitlines also splits on \u2028 and friends.
 _LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
 
 
+def escape(pattern: str, text: str) -> str:
+    """Escape what follows a run of backslashes, unless an odd run already does; "\\\\<" would undo the escape."""
+    return re.sub(r"(?<!\\)(\\*)" + pattern, lambda match: match[0] if len(match[1]) % 2 else (
+        match[1] + "\\" + match[0][len(match[1]):]), text)
+
+
 def escape_tags(text: str) -> str:
-    """Escape tag-like "<". An odd run of backslashes already does; "\\\\<" would undo the escape."""
-    return re.sub(r"(\\*)" + TAG_LIKE.pattern,
-                  lambda match: match[0] if len(match[1]) % 2 else match[1] + r"\<", text)
+    """Escape tag-like "<"."""
+    return escape(TAG_LIKE.pattern, text)
 
 
-def escape_tags_outside_fences(text: str) -> str:
-    """Escape tag-like "<" except inside top-level fenced code, where it is already literal.
+def unsafe_target(address: str) -> bool:
+    """Whether a link or picture address runs code or makes Windows open a file or a share."""
+    address = re.sub(r"\\(?=[:/&#;])", "", html.unescape(address.lstrip("<")))
+    address = re.sub(r"[\x00-\x20\x7f-\xa0\u200b-\u200f\u2028\u2029\ufeff]", "", address).lower()
+    scheme = re.match(r"([a-z][a-z0-9+.-]*):", address)
+    return address[:2] in {"\\\\", "/\\", "\\/"} or scheme is not None and (
+        scheme[1] not in {"http", "https", "mailto"} and not re.match("data:image/(?:png|jpeg|gif|webp|bmp);", address))
 
-    Only column-0 fences are skipped: an indented fence may sit in a list item that
-    ends early, and a backslash shown in code is cheaper than live HTML outside it.
-    Inline and indented code are escaped too, for the same reason.
+
+def _escape_links(text):
+    """Break links and link definitions with an unsafe target, and turn pictures into links: a viewer
+    would load them, which tells their server who reads the text."""
+    def close(match):
+        return match[0] if len(match[1]) % 2 or not unsafe_target(match[2]) else match[1] + "\\" + match[0][len(match[1]):]
+
+    text = re.sub(r"(?<!\\)(\\*)\][(:](?=\s*(<[^<>\r\n]{0,400}|[^\s<>]{0,400}))", close, text)
+    return escape(r"!(?=\[(?![^\[\]\r\n]*\]\((?:data:image/(?:png|jpeg|gif|webp|bmp);|(?!/)[\w./ -]+\))))", text)
+
+
+def escape_active(text: str) -> str:
+    """Text that may be Markdown already, without live HTML, unsafe links and pictures that load by themselves.
+
+    Fenced code stays as it is, but only when every fence stands at the start of its line: viewers
+    disagree about fences in lists, formulas and front matter, and a backslash shown in code is
+    cheaper than live HTML outside it. Inline and indented code are escaped for the same reason.
     """
-    output, fence = [], None
+    if re.search(r"\A---|\$\$|^(?!```|~~~).*(?:```|~~~)", text, re.M):
+        return _escape_links(escape_tags(text))
+    output, outside, fence = [], [], None
     for line in _LINE.findall(text):
-        marker = re.match(r"^( {0,3})(`{3,}|~{3,})(.*)$", line.rstrip("\r\n"))
+        marker = re.match(r"^(`{3,}|~{3,})(.*)$", line.rstrip("\r\n"))
         if fence is not None:
-            if marker and marker[2][0] == fence[0] and len(marker[2]) >= len(fence) and not marker[3].strip():
+            output.append(line)
+            if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip(" \t"):
                 fence = None
-        elif marker and not marker[1] and not (marker[2][0] == "`" and "`" in marker[3]):
-            fence = marker[2]
+        elif marker and not (marker[1][0] == "`" and "`" in marker[2]):
+            output += [_escape_links(escape_tags("".join(outside))), line]
+            outside, fence = [], marker[1]
         else:
-            line = escape_tags(line)
-        output.append(line)
-    return "".join(output)
+            outside.append(line)
+    return "".join(output) + _escape_links(escape_tags("".join(outside)))
+
+
+def escape_text(text: str, after: str = "") -> str:
+    """Text without live tags, code, entities or link syntax, ``after`` being what follows it."""
+    text = re.sub(r"\\(?=[!-/:-@\[-`{-~]|$)", r"\\\\", text)  # C:\temp needs no escape
+    text = re.sub(r"\](?=[(:])|`|~(?=~~)|" + ENTITY + "|" + TAG_LIKE.pattern, r"\\\g<0>", text)
+    if text[-1:] + after in {"](", "]:", "~~"} or text[-1:] == "<" and TAG_LIKE.match("<" + after):
+        text = text[:-1] + "\\" + text[-1]
+    return text
 
 
 def escape_inline(value: str) -> str:
-    """One line of source text for a list item or link label: no live tags or link syntax."""
-    value = " ".join(str(value).split())
-    return escape_tags(value).replace("[", "\\[").replace("]", "\\]")
+    """One line of source text for a heading, list item or link label."""
+    return escape(r"[\[\]]", escape_text(" ".join(str(value).split())))
 
 
 def markdown_link(label: str, uri: str) -> str | None:
     """A Markdown link for http(s)/mailto targets; None for schemes a viewer could run."""
     from urllib.parse import quote, urlsplit
-    if urlsplit(uri.strip()).scheme.lower() not in {"http", "https", "mailto"}:
+    try:
+        if urlsplit(uri.strip()).scheme.lower() not in {"http", "https", "mailto"}:
+            return None
+    except ValueError:  # e.g. "http://[x"
         return None
-    return f"[{escape_inline(label or uri)}](<{quote(uri.strip(), safe=':/?#[]@!$&*+,;=%~')}>)"
+    address = re.sub(ENTITY, "&amp;", quote(uri.strip(), safe=":/?#[]@!$&*+,;=%~"))
+    return f"[{escape_inline(label or uri)}](<{address}>)"
+
+
+def following(texts):
+    """Every text with the beginning of the next one: "<" and "img" may stand in two nodes of a page."""
+    texts = [text for text in texts if text]
+    return zip(texts, [text[:1] for text in texts[1:]] + [""])
+
+
+def without_path(description: str) -> str:
+    """A picture's description; Word 2007 wrote the path of the file, which names the author's folders."""
+    return re.split(r"[\\/]", description)[-1] if re.match(r"\s*(?:[A-Za-z]:[\\/]|\\\\|file:)", description) else description
+
+
+def put_back(markdown: str, parts: dict[str, str]) -> str:
+    """The text with every token replaced by what it stands for, in one pass."""
+    return re.sub(r"(?:HDMLIST|OFFICEREFERENCE|EMBEDDEDPART)[0-9A-F]{32}", lambda token: parts.get(token[0], token[0]), markdown) if parts else markdown
 
 
 def note_lists(groups) -> str:
@@ -69,7 +125,7 @@ def table(rows: list[list[str]]) -> str:
     def cell(value):
         # "&", "\" and "_" are ordinary characters unless they would start an entity,
         # an escape or emphasis: R&D, C:\temp and first_name stay readable.
-        value = re.sub(r"&(?=#?\w+;)", "&amp;", value).replace("<", "&lt;")
+        value = re.sub(ENTITY, "&amp;", value).replace("<", "&lt;")
         value = re.sub(r"\\(?=[!-/:-@\[-`{-~\r\n]|$)", r"\\\\", value)
         value = re.sub(r"(?<![^\W_])_|_(?![^\W_])", "&#95;", value)
         return (value.replace("|", "\\|").replace("`", "&#96;").replace("*", "&#42;")

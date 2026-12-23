@@ -10,13 +10,15 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from io import BytesIO
+from itertools import islice
 from uuid import uuid4
 from xml.etree import ElementTree as ET
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
 from lxml import etree
 
-from ..core.serialization import escape_inline
+from ..core.serialization import escape_inline, escape_text, put_back, without_path
+from .local_html_converter import REMOTE_PICTURE, url_scheme
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
@@ -94,8 +96,8 @@ def _level(node):
 def _letters(value):
     if value < 1:
         return str(value)
-    # Word repeats the letter after z: a..z, aa..zz, aaa..
-    return chr(ord("a") + (value - 1) % 26) * ((value - 1) // 26 + 1)
+    # Word repeats the letter after z: a..z, aa..zz, aaa.. up to 780, its last number in letters.
+    return chr(ord("a") + (value - 1) % 26) * ((value - 1) // 26 + 1) if value <= 780 else str(value)
 
 
 def _roman(value):
@@ -316,7 +318,7 @@ def _nearby_caption(paragraph, styles):
     candidates = [paragraph]
     for preceding in (False, True):
         found = 0
-        for sibling in paragraph.itersiblings(preceding=preceding):
+        for sibling in islice(paragraph.itersiblings(preceding=preceding), 20):
             if sibling.tag != w("p"):
                 break
             if _paragraph_text(sibling):
@@ -419,7 +421,7 @@ def equation_markdown(node):
     if latex:
         latex = latex.replace("<", "\\lt ").replace("](", "]{}(")  # "a<b" could open an HTML tag, "[a](b)" be a link
         return ("$$" + latex + "$$") if display else ("$" + latex + "$"), True
-    fallback = _equation_text(node).replace("`", "'")
+    fallback = " ".join(_equation_text(node).replace("`", "'").split())
     return f"`{fallback}`" if fallback else "[Equation unavailable]", False
 
 
@@ -825,7 +827,7 @@ def _place_graphics(root, archive, names, result):
         for entry in _parse(archive.read("word/_rels/document.xml.rels")):
             target = entry.get("Target") or ""
             targets[entry.get("Id")] = target.lstrip("/") if target.startswith("/") else posixpath.normpath("word/" + target)
-    unread = False
+    unread, done = False, set()
     for node in list(root.iter(c("chart"), dgm("relIds"))):
         chart = node.tag == c("chart")
         part = targets.get(node.get(f"{{{RELATION}}}" + ("id" if chart else "dm")))
@@ -833,6 +835,9 @@ def _place_graphics(root, archive, names, result):
         if anchor is None or part not in names:
             unread = True
             continue
+        if part in done:
+            continue  # shown before
+        done.add(part)
         source = _parse(archive.read(part))
         blocks = []
         if chart:
@@ -857,6 +862,33 @@ def _place_graphics(root, archive, names, result):
     return unread
 
 
+def _name_linked_pictures(part, name, archive, names):
+    """A picture that Word loads from an address or path: a link or a note, as mammoth would leave it out."""
+    rels = posixpath.join(posixpath.dirname(name), "_rels", posixpath.basename(name) + ".rels")
+    addresses = {entry.get("Id"): entry.get("Target") or "" for entry in _parse(archive.read(rels))
+                 if entry.get("TargetMode") == "External"} if rels in names else {}
+    found = ()
+    for node in list(part.iter(a("blip"), V + "imagedata")) if addresses else ():
+        ids = [node.get(f"{{{RELATION}}}{key}") for key in ("embed", "id", "link")]
+        key = next(filter(None, ids), None)
+        run = next((parent for parent in node.iterancestors() if parent.tag == w("r")), None)
+        if key not in addresses or run is None or run.getparent() is None:
+            continue
+        drawing = next((parent for parent in node.iterancestors() if parent.tag in {w("drawing"), w("pict")}), node)
+        described = next(drawing.iter(f"{{{WP}}}docPr"), None)
+        alt = " ".join(without_path((node.getparent().get("alt") if described is None else described.get("descr")) or "").split())
+        if url_scheme(addresses[key]) in {"http", "https"}:
+            shown = etree.Element(w("hyperlink"))
+            shown.set(f"{{{RELATION}}}id", key)
+            shown.append(_run(f"Picture: {alt}" if alt else "Picture"))
+            found = (REMOTE_PICTURE,)
+        else:
+            shown = _run(f"[Picture not included: {alt or 'no description'}]")
+        run.addnext(shown)
+        node.getparent().remove(node)
+    return found
+
+
 def _side_parts(archive, names, root, include_hidden):
     """Headers, footers and comments live outside document.xml; list them after the body."""
     sections, warnings = [], []
@@ -879,8 +911,11 @@ def _side_parts(archive, names, root, include_hidden):
             elif node.tag == w("commentRangeEnd"):
                 active.discard(key)
             else:
-                for key in active:
+                for key in list(active):
                     anchors[key] = anchors.get(key, "") + (node.text or "")
+                    if len(anchors[key]) > 500:  # enough to find the place; the text itself stands in the body
+                        anchors[key] = anchors[key][:500] + "…"
+                        active.discard(key)
         notes = []
         for comment in _parse(archive.read("word/comments.xml")).iter(w("comment")):
             text = " ".join(t for t in map(_own_text, comment.iter(w("p"))) if t.strip())
@@ -917,7 +952,7 @@ def analyze_docx(data, include_hidden=False):
         appendix, warnings = _side_parts(archive, names, root, include_hidden)
         result = DocxStructure(appendix=appendix)
 
-        hidden = fell_back = False
+        hidden, fell_back, linked = False, False, ()
         for name, part in parts.items():
             if name == "word/styles.xml":
                 continue
@@ -925,6 +960,7 @@ def analyze_docx(data, include_hidden=False):
             hidden = (not include_hidden and _remove_hidden_runs(part)) or hidden
             fell_back = _replace_equations(part, result) or fell_back
             _simplify_link_fields(part)
+            linked += _name_linked_pictures(part, name, archive, names)
         labels = _label_lists(root, numbering, styles, result)
         contents = _shorten_contents(root, styles, result)
         _apply_bold_overrides(root)
@@ -954,6 +990,7 @@ def analyze_docx(data, include_hidden=False):
             warnings += ("Embedded objects such as Excel sheets were not converted.",)
         if unread:
             warnings += ("Some charts or diagrams have no readable data and were left out.",)
+        warnings += linked[:1]
         if hidden:
             warnings += ("Hidden Word text was skipped.",)
         result.warnings = warnings
@@ -978,6 +1015,7 @@ def restore_structure(markdown, structure):
                          for line in markdown.split("\n"))
     if not structure.lists:
         return markdown
+    labels = {token: (kind, escape_text(label), *place) for token, (kind, label, *place) in structure.lists.items()}
     lines = markdown.split("\n")
     start = re.compile(r"^(HDMLIST[0-9A-F]{32})(.*)$")
     output = []
@@ -999,7 +1037,7 @@ def restore_structure(markdown, structure):
             while index < len(lines) and lines[index].strip() and not start.match(lines[index]):
                 block.append(lines[index])
                 index += 1
-            group.append((structure.lists[match.group(1)], block))
+            group.append((labels[match.group(1)], block))
             lookahead = index
             while lookahead < len(lines) and not lines[lookahead].strip():
                 lookahead += 1
@@ -1041,6 +1079,5 @@ def restore_structure(markdown, structure):
         output.append("".join(rendered))
     markdown = "\n".join(output)
     # Tokens inside tables or HTML blocks keep their label inline.
-    for token, (kind, label, *_) in structure.lists.items():
-        markdown = markdown.replace(token, ("• " if kind == "bullet" else (label + " " if label else "")))
-    return markdown
+    return put_back(markdown, {token: "• " if kind == "bullet" else label + " " if label else ""
+                               for token, (kind, label, *_) in labels.items()})

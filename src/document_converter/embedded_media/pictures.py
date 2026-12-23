@@ -1,6 +1,7 @@
 """Turn pictures that browsers cannot show into PNG: Office stores charts, formulas and drawings as EMF or WMF."""
 from io import BytesIO
 import math
+import re
 import struct
 import zlib
 
@@ -34,6 +35,64 @@ def as_png(data: bytes) -> bytes | None:
             return output.getvalue()
     except Exception:  # damaged or hostile picture data must not stop the document around it
         return None
+
+
+def without_metadata(data: bytes) -> bytes:
+    """A JPEG or PNG without what nobody sees in it: place, camera, author, comments, a second picture behind the first.
+
+    Pixels, colour profile and the way a photo is turned stay as they are. A damaged picture comes back unchanged.
+    """
+    try:
+        if data[:2] == b"\xff\xd8":
+            return _plain_jpeg(data)
+        if data[:8] == b"\x89PNG\r\n\x1a\n":
+            return _plain_png(data)
+    except (struct.error, IndexError, AttributeError):
+        pass
+    return data
+
+
+def _plain_jpeg(data):
+    kept, position = [data[:2]], 2
+    while data[position + 1] != 0xD9:
+        marker, length = struct.unpack_from(">xBH", data, position)
+        if data[position] != 0xFF or length < 2:
+            return data
+        end = position + 2 + length
+        segment = data[position:end]
+        if marker == 0xE1 and segment[4:10] == b"Exif\0\0":
+            turned = _orientation(segment[10:])
+            if turned > 1:
+                kept.append(b"\xff\xe1\x00\x22Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01" + struct.pack(">HHI", turned, 0, 0))
+        elif marker not in {0xE1, 0xED, 0xFE} and segment[4:8] != b"MPF\0":
+            kept.append(segment)
+        if marker == 0xDA:  # the pixels go on to the next marker
+            position, end = end, re.compile(rb"\xff[^\x00\xd0-\xd7\xff]").search(data, end).start()
+            kept.append(data[position:end])
+        position = end
+    return b"".join(kept) + b"\xff\xd9"
+
+
+def _orientation(tiff):
+    order = "<" if tiff[:2] == b"II" else ">"
+    start, = struct.unpack_from(order + "I", tiff, 4)
+    count, = struct.unpack_from(order + "H", tiff, start)
+    entries = (struct.unpack_from(order + "HHIH", tiff, start + 2 + 12 * index) for index in range(count))
+    value = next((value for tag, _kind, _count, value in entries if tag == 0x0112), 1)
+    return value if value <= 8 else 1
+
+
+def _plain_png(data):
+    kept, position, kind = [data[:8]], 8, b""
+    while kind != b"IEND":
+        length, kind = struct.unpack_from(">I4s", data, position)
+        end = position + 12 + length
+        if end > len(data):
+            return data
+        if kind not in {b"tEXt", b"zTXt", b"iTXt", b"eXIf", b"tIME"}:
+            kept.append(data[position:end])
+        position = end
+    return b"".join(kept)
 
 
 def _with_frame(data):

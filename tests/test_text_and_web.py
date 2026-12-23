@@ -157,13 +157,13 @@ def test_html_text_outside_body_and_title_over_logo_heading_are_kept(tmp_path):
 
 def test_html_addresses_without_scheme_are_kept(tmp_path):
     assert web(tmp_path, '<img src="//e.org/a.png" alt="i"><a href="//e.org/b">b</a>').markdown == (
-        "![i](https://e.org/a.png)[b](https://e.org/b)")
+        "[Picture: i](https://e.org/a.png)[b](https://e.org/b)")
 
 
 def test_html_lazy_image_uses_its_real_address(tmp_path):
     markdown = web(tmp_path, '<img src="data:image/gif;base64,R0lGOD" data-src="https://e.org/real.jpg" alt="photo">'
                              '<img data-src="javascript:x" alt="bad">').markdown
-    assert "![photo](https://e.org/real.jpg)" in markdown and "javascript" not in markdown
+    assert "[Picture: photo](https://e.org/real.jpg)" in markdown and "javascript" not in markdown
 
 
 # CSV

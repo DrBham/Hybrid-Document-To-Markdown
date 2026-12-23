@@ -17,7 +17,7 @@ _CODE_LINE = re.compile(r"[;{}]\s*$|^\s*(?://|/\*|\*/|#include|#define|import \w
 _RULE = re.compile(r"^[\s\-=_*+|.~]*[-=_*+~]{3}[\s\-=_*+|.~]*$")
 _ART = re.compile("[\u2500-\u259f]|^\\s*[+|].*[+|]\\s*$")
 _ITEM = re.compile(r"^(?:[\u2022\u00b7\u25aa\u25e6\u2023]\s*|(?:[-*+]|\(?(?:\d{1,3}|[A-Za-z]|[ivxIVX]{1,5})[.)])\s+)(?=\S)")
-_LEADER = re.compile(r"(?:\. ?){4,}\s*\w+$")
+_LEADER = re.compile(r"(?<!\.)(?<!\. )(?:\. ?){4,}+\s*\w+$")
 _BULLET = re.compile(r"^[\u2022\u00b7\u25aa\u25e6\u2023]\s*(?=\S)")
 _FIELD = re.compile(r"^\s*[\w ()/.-]{1,40}:(?:\s|$)")
 

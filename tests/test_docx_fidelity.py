@@ -537,7 +537,7 @@ def test_list_items_that_look_like_markdown_stay_text(tmp_path):
         document.add_paragraph(text, style="List Bullet")
     document.save(source)
     markdown = ConverterRouter().convert(source).markdown
-    assert r"- \[r]: javascript" in markdown and r"- \# 5 pieces" in markdown and r"- \> quoted" in markdown
+    assert r"- \[r\]: javascript" in markdown and r"- \# 5 pieces" in markdown and r"- \> quoted" in markdown
 
 
 def test_inline_code_stays_on_one_line_so_its_tags_stay_text(tmp_path):

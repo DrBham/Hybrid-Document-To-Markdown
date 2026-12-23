@@ -210,7 +210,7 @@ def test_contextual_image_budget_is_enforced(tmp_path):
     doc.add_picture(str(image))
     source = tmp_path / "large.docx"
     doc.save(source)
-    with pytest.raises(ValueError, match="max_output_bytes"):
+    with pytest.raises(ValueError, match="larger than the app allows"):
         ConverterRouter(options=ConversionOptions(max_output_bytes=32)).convert(source)
 
 

@@ -1,6 +1,7 @@
 """Read a presentation as semantic HTML: headings, nested lists, tables, charts and diagrams."""
 import html
 import re
+from functools import lru_cache, partial
 from io import BytesIO
 from itertools import groupby
 
@@ -75,11 +76,10 @@ def picture_data(shape):
     return None, None
 
 
-def _bullet(paragraph, shape, master):
-    """None, "bullet" or ("ordered", type, start) after layout and master inheritance."""
-    level = int(paragraph.find(A + "pPr").get("lvl", "0")) if paragraph.find(A + "pPr") is not None else 0
+def _level_styles(shape, master, level):
+    """Where a paragraph of this level looks for its bullet: the shape, its layout and master, nearest first."""
     wanted = f"{A}lvl{level + 1}pPr"
-    sources = [paragraph.find(A + "pPr")]
+    sources = []
     holder = shape
     while holder is not None:
         styles = holder._element.find(f"{P}txBody/{A}lstStyle")
@@ -90,7 +90,13 @@ def _bullet(paragraph, shape, master):
         style = {"title": "titleStyle", "ctrTitle": "titleStyle", "body": "bodyStyle", "subTitle": "bodyStyle",
                  "obj": "bodyStyle"}.get(kind, "otherStyle")
         sources.append(master.find(f"{P}txStyles/{P}{style}/{wanted}"))
-    for source in sources:
+    return sources
+
+
+def _bullet(paragraph, inherited):
+    """None, "bullet" or ("ordered", type, start); ``inherited`` gives the styles of a level."""
+    level = int(paragraph.find(A + "pPr").get("lvl", "0")) if paragraph.find(A + "pPr") is not None else 0
+    for source in [paragraph.find(A + "pPr"), *inherited(level)]:
         for node in source if source is not None else ():
             if node.tag == A + "buNone":
                 return level, None
@@ -136,7 +142,7 @@ class SlideWriter:
 
     def __init__(self, deck, picture, latex):
         self.deck, self.picture, self.latex = deck, picture, latex
-        self.edges, self.comments, self.warnings = [], [], []
+        self.edges, self.comments, self.warnings, self.drawn = [], [], [], set()
 
     def warn(self, message):
         if message not in self.warnings:
@@ -175,6 +181,7 @@ class SlideWriter:
     def text(self, body, shape, part):
         """Paragraphs and nested lists of one text body."""
         master = getattr(getattr(part, "slide_layout", None), "slide_master", None)
+        inherited = lru_cache(None)(partial(_level_styles, shape, None if master is None else master._element))
         output, stack, counters = [], [], {}  # stack: (level, list tag)
 
         def close(level=-1):
@@ -185,16 +192,16 @@ class SlideWriter:
             content = self.runs(paragraph, part)
             if not re.sub(r"<br>|\s", "", content):
                 continue
-            level, bullet = _bullet(paragraph, shape, None if master is None else master._element)
+            level, bullet = _bullet(paragraph, inherited)
             fonts = [run.find(f"{A}rPr/{A}latin") for run in paragraph.findall(A + "r") if (run.findtext(A + "t") or "").strip()]
             if bullet is None and fonts and all(
                     font is not None and font.get("typeface", "").lower() in CODE_FONTS for font in fonts):
                 close()
-                line = self.runs(paragraph, part, plain=True)
-                if output and output[-1].startswith("<pre>"):
-                    output[-1] = output[-1].removesuffix("</pre>") + "\n" + line + "</pre>"
+                if output and output[-1] == "</pre>":
+                    output[-1] = "\n"
                 else:
-                    output.append(f"<pre>{line}</pre>")
+                    output.append("<pre>")
+                output += [self.runs(paragraph, part, plain=True), "</pre>"]
                 continue
             if bullet is None:
                 close()
@@ -245,6 +252,10 @@ class SlideWriter:
             if node is None:
                 continue
             relation = part.rels.get(node.get(R + attribute) or "")
+            if relation is not None and not relation.is_external:
+                if relation.target_part.partname in self.drawn:
+                    return ""  # shown before
+                self.drawn.add(relation.target_part.partname)
             source = None if relation is None or relation.is_external else _parse(relation.target_part.blob)
             if tag == D + "relIds":
                 items = [] if source is None else diagram_items(source)

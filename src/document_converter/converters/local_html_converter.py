@@ -1,5 +1,7 @@
 """Semantic HTML conversion with local assets and untouched pre blocks."""
+from collections import Counter
 import html
+from os.path import normpath
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse, urlsplit
 import re
@@ -11,8 +13,8 @@ from markdownify import MarkdownConverter, chomp
 
 from . import soup_speed  # noqa: F401 -- quicker searches for every converter that uses a soup
 from ..core.encoding import declared_encoding, decode_text
-from ..core.models import ConversionResult
-from ..core.serialization import TAG_LIKE, escape_inline, escape_tags, fenced
+from ..core.models import TOO_LARGE, ConversionResult, UnsupportedSource
+from ..core.serialization import ENTITY, TAG_LIKE, escape, escape_inline, escape_text, fenced, following, without_path
 from ..embedded_media.converter import MIME_TYPES, encode_image_data_uri
 
 
@@ -31,10 +33,20 @@ OMITTED_END = {"li": _ITEM, "dt": _TERM, "dd": _TERM, "td": _CELL, "th": _CELL, 
                "thead": _ROWS, "tbody": _ROWS, "tfoot": _ROWS, "option": ({"option"}, {"select"})}
 
 
+# Browsers stop at 512 levels; deeper trees make every search slow and end in a RecursionError.
+MAX_DEPTH = 300
+
+
 class HtmlSoup(BeautifulSoup):
     """html.parser nests <li>a<li>b; end the first item as browsers do."""
 
+    too_deep = False
+
     def handle_starttag(self, name, *args, **kwargs):
+        if len(self.tagStack) > MAX_DEPTH:  # what is still deeper stands side by side
+            self.endData()
+            self.popTag()
+            self.too_deep = True
         if name in BLOCKS and self.currentTag.name == "p":
             self.handle_endtag("p")
         closes, containers = OMITTED_END.get(name, ((), ()))
@@ -47,9 +59,23 @@ class HtmlSoup(BeautifulSoup):
         return super().handle_starttag(name, *args, **kwargs)
 
 
+def closed_markup(text):
+    """The page with markup that nothing ends as text; html.parser would look for the end again at every "<"."""
+    text = re.sub(r"<(?=!\[(?!(?:cdata|if|else|endif)(?![\w.-])))", "&lt;", text, flags=re.I)  # the parser refuses these
+    for start, end in ((r"<(?=!--)", r"--\s*>"), (r"<(?=!\[cdata)", r"\]\s*\]\s*>"), (r"<(?=!\[)", r"\]\s*>")):
+        if re.search(start, text, re.I):
+            last = max((match.end() for match in re.finditer(end, text)), default=0)
+            text = text[:last] + re.sub(start, "&lt;", text[last:], flags=re.I)
+    page, mark, rest = text.rpartition(">")
+    return re.sub(r"&#(?!\d|x[0-9a-f])", "&amp;#", page + mark + rest.replace("<", "&lt;"), flags=re.I)
+
+
 def url_scheme(address):
+    address = address.strip()
+    if address[:2] in {"\\\\", "/\\", "\\/"}:
+        return "file"  # Windows signs in to the server of such a path as soon as something opens it
     try:
-        return urlsplit(address.strip()).scheme.lower()
+        return urlsplit(address).scheme.lower()
     except ValueError:
         return "invalid"  # e.g. "http://[x"
 
@@ -60,6 +86,16 @@ class OfficeWriter(MarkdownConverter):
     class Options:
         heading_style = "atx"
         keep_data_uris = False
+
+    def convert_li(self, el, text, parent_tags):
+        parent = el.parent
+        if parent is None or parent.name != "ol":
+            return super().convert_li(el, text, parent_tags)
+        # The number stays at the item: markdownify counts all items before each one again.
+        before, start = el.find_previous_sibling("li"), str(parent.get("start"))
+        el.number = before.number + 1 if before else int(start) if re.fullmatch("[0-9]{1,9}", start) else 1
+        bullet, text = f"{el.number}. ", (text or "").strip()
+        return bullet + re.sub(r"\n(?=.)", "\n" + " " * len(bullet), text) + "\n" if text else "\n"
 
     def convert_a(self, el, text, parent_tags):
         prefix, suffix, text = chomp(text)
@@ -77,6 +113,7 @@ class OfficeWriter(MarkdownConverter):
                 part if index % 2 else quote(part) for index, part in enumerate(parts))).geturl()
         if self.options["autolinks"] and text.replace(r"\_", "_") == href and not title:
             return f"<{href}>"
+        href = re.sub(ENTITY, "&amp;", href or "")
         title = ' "%s"' % title.replace('"', r"\"") if title else ""
         return f"{prefix}[{text}]({href}{title}){suffix}" if href else text
 
@@ -111,10 +148,10 @@ class MarkdownWriter(OfficeWriter):
 
     def convert_td(self, el, text, parent_tags):
         # "\<br>" is text of the page, not a line break.
-        text = re.sub(r"\s*(?<!\\)<br>(?:\s|<br>)*", "<br>", text.replace("\n", " ")).strip()
+        text = re.sub(r"(?<!\s)\s*(?<!\\)<br>(?:\s|<br>)*", "<br>", text.replace("\n", " ")).strip()
         text = re.sub(r"^<br>|(?<!\\)<br>$", "", text)
         # An odd number of backslashes keeps the pipe inside the cell, in code spans too.
-        return " " + re.sub(r"(\\*)\|", lambda match: match[1] + "\\" * (1 + len(match[1]) % 2) + "|", text) + " |"
+        return " " + re.sub(r"(?<!\\)(\\*)\|", lambda match: match[1] + "\\" * (1 + len(match[1]) % 2) + "|", text) + " |"
 
     convert_th = convert_td
 
@@ -147,7 +184,7 @@ def restore(markdown, preserved):
     # Only marks of lists and quotes: behind the "**" of bold text a fence would not hide the code.
     markdown = re.sub(r"^((?:[ >]|[*+-] |\d+\. )*)(PRESERVED[0-9A-F]{32}) *$", own_line, markdown, flags=re.M)
     # A block in a heading: a fence after other text on its line would not hide the code.
-    markdown = re.sub(r" *(PRESERVED[0-9A-F]{32}) *", r"\n\n\1\n\n", markdown)
+    markdown = re.sub(r"(?<! ) *(PRESERVED[0-9A-F]{32}) *", r"\n\n\1\n\n", markdown)
     return TOKEN.sub(nested, markdown)
 
 
@@ -234,17 +271,10 @@ def sanitize_html(soup):
                     or (scheme and scheme not in SAFE_SCHEMES
                         and not (scheme == "data" and value.lower().startswith("data:image/")))):
                 del node.attrs[name]
+            elif name in {"start", "colspan", "rowspan"} and not re.fullmatch("[0-9]{1,9}", value):
+                del node.attrs[name]  # "\u00b2" is a digit for Python, but not a number
             elif name in {"href", "src"} and value.startswith("//"):
                 node.attrs[name] = "https:" + value  # "//host/a.png" means nothing outside a web page
-
-
-def escape_tag_text(soup):
-    """Keep document text such as "<img onerror=...>" literal instead of raw Markdown HTML."""
-    for text in soup.find_all(string=TAG_LIKE):
-        if not isinstance(text, PreformattedString) and text.find_parent(["pre", "code", "kbd", "samp"]) is None:
-            text.replace_with(escape_tags(text))
-    for node in soup.find_all("img", alt=TAG_LIKE):
-        node["alt"] = escape_tags(node["alt"])  # alt becomes Markdown image text
 
 
 # Paragraph text that Markdown would read as a heading, quote or rule.
@@ -259,22 +289,33 @@ def escape_line_starts(soup):
             text.replace_with(LINE_START.sub(r"\1\\\2", text))
 
 
-def escape_markdown_text(soup):
-    """Keep text such as "[x](javascript:...)" or a lone backtick literal, and targets and titles on one line."""
-    for text in soup.find_all(string=re.compile(r"\][(:]|[`\\]|~~~")):
-        if text.find_parent(["pre", "code", "kbd", "samp"]) is None:
-            literal = re.sub(r"\\(?=[!-/:-@\[-`{-~]|$)", r"\\\\", text)  # C:\temp needs no escape
-            text.replace_with(re.sub(r"\](?=[(:])|`|~~~", r"\\\g<0>", literal))
+def escape_syntax(soup):
+    """Keep text such as "[x](javascript:...)", "<img onerror=...>", "&lt;" or a lone backtick literal."""
+    special = re.compile(r"\][(:]|[`\\&]|~~|" + TAG_LIKE.pattern)
+    for text, after in following(soup.find_all(string=True)):
+        if special.search(text + after) and not isinstance(text, PreformattedString) \
+                and text.find_parent(["pre", "code", "kbd", "samp"]) is None:
+            text.replace_with(escape_text(text, after))
+
+
+def escape_targets(soup):
+    """Keep link and picture addresses, titles and descriptions on one line and in their place."""
     for node in soup.find_all(["a", "img"]):
         for name in {"href", "src"} & node.attrs.keys():
-            address = re.sub(r"[\s<>]", lambda match: quote(match[0]), node[name].strip())
-            if address.count("(") != address.count(")"):
+            address = re.sub(r"[\s<>\\`]", lambda match: quote(match[0]), node[name].strip())
+            if not re.fullmatch(r"[^()]*(?:\([^()]*\)[^()]*)*", address):
                 address = address.replace("(", "%28").replace(")", "%29")
             node[name] = address
         if node.get("title"):
-            node["title"] = escape_tags(" ".join(node["title"].split()).replace("\\", "\\\\"))
+            node["title"] = escape_inline(node["title"])
         if node.name == "img":
-            node["alt"] = re.sub(r"[\\\[\]`]", r"\\\g<0>", " ".join(node.get("alt", "").split()))
+            node["alt"] = escape_inline(node.get("alt", ""))
+            node["src"] = re.sub(ENTITY, "&amp;", node.get("src", ""))
+        elif not re.fullmatch(r"(?:[^\[\]!]|!(?!\[)|\[[^\[\]]*\])*", node.get_text()):
+            # "[" and "![" of the text would pair with the end of the link.
+            for text in node.find_all(string=re.compile(r"[\[\]]")):
+                if text.find_parent(["code", "kbd", "samp"]) is None:
+                    text.replace_with(escape(r"[\[\]]", text))
 
 
 def tidy_text(soup):
@@ -286,13 +327,15 @@ def tidy_text(soup):
     for text in soup.find_all(string=re.compile(r"[\t\n\f\r\xa0]|  ")):
         if text.find_parent("pre") is not None:
             continue
-        tidy = re.sub(r"^[ \xa0]+|[ \xa0]+$", " ", re.sub(r"[ \t\n\f\r]+", " ", text))
+        tidy = re.sub(r"^[ \xa0]+|(?<![ \xa0])[ \xa0]+$", " ", re.sub(r"[ \t\n\f\r]+", " ", text))
         text.replace_with(tidy.lstrip(" ") if getattr(text.previous_sibling, "name", None) == "br" else tidy)
     for node in soup(["a", "b", "strong", "i", "em", "u", "s", "del", "code"]):
-        if node.get_text() and not node.get_text(strip=True) and node.find("img") is None:
+        # any() stops at the first word; nested tags would collect the same long text again and again.
+        if not any(text.strip() for text in node.strings) and node.get_text() and node.find("img") is None:
             node.unwrap()  # the writer drops emphasis around a lone space, space included
+    bracketed = {id(node.parent) for node in soup("rp")}
     for node in soup("rt"):
-        if node.parent.find("rp") is None:  # browsers put the reading above the word
+        if id(node.parent) not in bracketed:  # browsers put the reading above the word
             node.insert(0, "(")
             node.append(")")
 
@@ -348,6 +391,51 @@ def tidy_links(soup):
         link.unwrap()
 
 
+REMOTE_PICTURE = "Pictures and media on the web were not loaded; their addresses are links."
+
+
+def picture_link(alt, address):
+    """HTML for a picture that is not in the document: its address on the web, never a path on somebody's computer."""
+    alt = " ".join(without_path(alt or "").split())
+    if url_scheme(address) not in {"http", "https"}:
+        return html.escape(f"[Picture not included: {alt or 'no description'}]")
+    return f'<a href="{html.escape(address.strip())}">{html.escape(f"Picture: {alt}" if alt else "Picture")}</a>'
+
+
+def name_remote_media(soup):
+    """Write pictures and media on the web as links: a viewer would load a picture by itself, which tells its server
+    that, when and where the document is read."""
+    found = False
+    for node in soup(["video", "audio"]):
+        source = node if node.get("src") else node.find("source", src=True) or node
+        link = soup.new_tag("a", href=source.get("src", ""))
+        link.string = node.name.title()
+        node.insert_after(" ", link)
+        node.unwrap()
+        found = True
+    for node in soup("img"):
+        address = str(node.get("src", ""))
+        if url_scheme(address) not in {"http", "https"}:
+            continue
+        found = True
+        if {str(node.get(side, "")).strip() for side in ("width", "height")} <= {"0", "1"}:
+            node.decompose()  # invisible: it only counts readers
+            continue
+        alt = " ".join(node.get("alt", "").split())
+        link = soup.new_tag("a", href=address)
+        link.string = f"Picture: {alt}" if alt else "Picture"
+        outer = node.find_parent("a", href=True)
+        if outer is None:
+            node.replace_with(link)
+        else:  # a link cannot stand in a link
+            if not outer.get_text(strip=True):
+                node.insert_before(alt or "Picture")
+            link.string = "Picture"
+            outer.insert_after(" (", link, ")")
+            node.decompose()
+    return found
+
+
 CODE_LANGUAGE = re.compile(r"^(?:language|lang|highlight-source|highlight|brush:?)[-: ]?([a-z][a-z0-9+#]*)$", re.I)
 
 
@@ -372,9 +460,8 @@ def protect_code(soup, preserved):
             for block in node(["br"] + BLOCKS):
                 block.insert_after(" ")
                 block.unwrap()
-    for node in soup("pre"):
-        if node.find_parent("table") is not None:
-            continue  # Keep semantic <pre> inside its protected HTML table.
+    # A <pre> in a table stays in its protected HTML; one in another <pre> is part of its text.
+    for node in [node for node in soup("pre") if node.find_parent(["table", "pre"]) is None]:
         for line in node("br"):
             line.replace_with("\n")
         for block in node(BLOCKS):
@@ -446,10 +533,11 @@ def tidy_table(soup, table):
                 cell.name = "th"
         for _ in range(width - len(cells)):
             row.append(soup.new_tag(cells[-1].name))
+        numbers = Counter()
         for node in [node for cell in cells for node in cell(BLOCKS)]:
             if node.name == "li":
-                number = len(node.find_previous_siblings("li")) + 1
-                node.insert(0, f"{number}. " if node.parent.name == "ol" else "- ")
+                numbers[id(node.parent)] += 1
+                node.insert(0, f"{numbers[id(node.parent)]}. " if node.parent.name == "ol" else "- ")
             node.insert_before(soup.new_tag("br"))
             node.insert_after(soup.new_tag("br"))
         for node in row(BLOCKS):
@@ -463,19 +551,23 @@ class LocalHtmlConverter:
     def convert(self, source: Path):
         data = source.read_bytes()
         text, decode_warning = decode_text(data, self.options.encoding, declared_encoding(data, META_CHARSET))
-        soup = HtmlSoup(text, "html.parser")
+        soup = HtmlSoup(closed_markup(text), "html.parser")
         title = " ".join(soup.title.get_text().split()) if soup.title else ""
         if soup.title:
             soup.title.decompose()  # outside <head> the writer would print it as body text
         warnings, preserved = [], {}
         if decode_warning:
             warnings.append(decode_warning)
+        if soup.too_deep:
+            warnings.append("The page nests too deeply; its innermost parts were written side by side.")
         special = (PreformattedString, RubyTextString, RubyParenthesisString)
         for text in soup.find_all(string=lambda text: isinstance(text, special)):
             # Comments and Word's "<![if ...]>" are not text; get_text() would skip the other kinds.
             hidden = isinstance(text, PreformattedString) and not isinstance(text, CData)
             text.replace_with("" if hidden else NavigableString(text))
         for node in soup.find_all("img"):
+            if node.get("alt"):
+                node["alt"] = without_path(node["alt"])
             # Taken out of the tag: the writer would use a data-src that sanitize_html never checked.
             lazy = [node.attrs.pop(name, "") for name in ("data-src", "data-lazy-src", "data-original")]
             lazy = next(filter(None, lazy), "")
@@ -508,26 +600,30 @@ class LocalHtmlConverter:
             warnings.append("Tables used for page layout were written as ordinary text.")
         protect_scripts(soup, preserved)
         protect_code(soup, preserved)
+        if name_remote_media(soup):
+            warnings.append(REMOTE_PICTURE)
         total = 0
         root = source.resolve().parent
         for node in soup.find_all("img"):
             address = str(node.get("src", ""))
-            if not address and not node.get("alt"):
-                node.decompose()
+            if not address:
+                node.replace_with(f"[Picture not included: {node['alt']}]" if node.get("alt") else "")
                 continue
             parsed = urlsplit(address)
-            if parsed.scheme or parsed.netloc:
+            if parsed.scheme:
                 warnings.append("External or inline HTML image was not fetched or repackaged.")
-                if parsed.scheme not in {"http", "https", "data"}:
-                    del node["src"]
+                if parsed.scheme != "data":
+                    node.replace_with(f"[Picture not included: {node.get('alt') or 'no description'}]")
                 continue
-            candidate = (root / unquote(parsed.path)).resolve()
-            if not candidate.is_relative_to(root) or not candidate.is_file() or candidate.suffix.lower() not in MIME_TYPES:
+            # Compared as text first: only asking for a path such as \\server\share signs in to that server.
+            candidate = Path(normpath(root / unquote(parsed.path)))
+            if not candidate.is_relative_to(root) or candidate.suffix.lower() not in MIME_TYPES \
+                    or not (candidate := candidate.resolve()).is_relative_to(root) or not candidate.is_file():
                 warnings.append("Local HTML image is missing, unsupported, or outside the document folder.")
                 continue
             total += candidate.stat().st_size
             if total > self.options.max_uncompressed_bytes or (total * 4 + 2) // 3 > self.options.max_output_bytes:
-                raise ValueError("HTML assets exceed media budget")
+                raise UnsupportedSource(TOO_LARGE)
             node["src"] = encode_image_data_uri(candidate)
         for node in soup.find_all("a", href=True):
             address = str(node["href"])
@@ -538,7 +634,10 @@ class LocalHtmlConverter:
             elif not scheme and not address.startswith("#"):
                 warnings.append("Relative document links require their original companion files.")
         for node in [table for table in soup("table") if table.find_parent("table") is None]:
-            if node.find("table") or node.find("pre") or any(map(spans, node(["td", "th"]))):
+            cells, rows = node(["td", "th"]), node("tr")
+            # One long row would make every other row as wide.
+            jagged = len(rows) * max((len(row(["td", "th"])) for row in rows), default=0) > max(self.options.max_cells, 2 * len(cells))
+            if jagged or node.find("table") or node.find("pre") or any(map(spans, cells)):
                 for inner in [node, *node.find_all(True)]:
                     inner.attrs = {name: value for name, value in inner.attrs.items()
                                    if name in {"colspan", "rowspan", "href", "src", "alt", "start"}}
@@ -546,13 +645,14 @@ class LocalHtmlConverter:
                     inner.unwrap()
                 for row in node("tr"):
                     row.insert_after("\n")
-                protect(node, str(node), preserved)
+                # An empty line would end the HTML block, and what follows would be read as Markdown.
+                protect(node, re.sub(r"\n(?=[ \t]*\n)", "&#10;", re.sub(r"\r\n?", "\n", str(node))), preserved)
                 warnings.append("Complex table preserved as HTML to retain cell spans and nesting.")
             else:
                 tidy_table(soup, node)
-        escape_markdown_text(soup)
+        escape_syntax(soup)
+        escape_targets(soup)
         escape_line_starts(soup)
-        escape_tag_text(soup)
         try:
             markdown = MarkdownWriter(keep_data_uris=True, bullets="-").convert_soup(soup)
         except RecursionError:

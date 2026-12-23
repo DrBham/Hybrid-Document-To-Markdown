@@ -14,7 +14,7 @@ def _names(name):
     if type(name) is str:
         return None if ":" in name else (name,)
     if type(name) in {list, tuple, set, frozenset} and name and all(type(one) is str and ":" not in one for one in name):
-        return name
+        return name if len(name) < 5 else frozenset(name)
     return None
 
 
@@ -59,5 +59,26 @@ def find_parents(self, name=None, attrs=None, limit=None, **kwargs):
     return _find_parents(self, name, attrs, limit, **kwargs)
 
 
+def index(self, element):
+    """The place of a child, looked for around the last one asked for: most callers go from child to child."""
+    contents = self.contents
+    count = len(contents)
+    below = min(self.__dict__.get("_asked", 0), count - 1)
+    above = below + 1
+    while below >= 0 or above < count:
+        if below >= 0:
+            if contents[below] is element:
+                self._asked = below
+                return below
+            below -= 1
+        if above < count:
+            if contents[above] is element:
+                self._asked = above
+                return above
+            above += 1
+    raise ValueError("Tag.index: element not in tag")
+
+
+Tag.index = index
 Tag.find, Tag.find_all, Tag.__call__ = find, find_all, find_all
 PageElement.find_parent, PageElement.find_parents = find_parent, find_parents

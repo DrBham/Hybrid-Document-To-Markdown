@@ -8,6 +8,7 @@ from .models import ConversionResult, UnsupportedSource
 from .validator import SUPPORTED_FORMATS, validate_file
 from .options import ConversionOptions
 from .output_contract import finalize_result
+from .serialization import put_back
 
 PLAIN = frozenset({".txt", ".csv", ".tsv", ".json", ".html", ".htm", ".xhtml"})
 PICTURES = frozenset({".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".gif"})
@@ -92,9 +93,9 @@ class _LazyConverter:
     def convert(self, path):
         if self.extension in PLAIN:
             return self._parse(path, self.extension, self.options)
-        from ..converters.office_package import ZIPPED, check_archive, plain_package, real_format
-        kind, source, notes, parts, options = real_format(path, self.extension), path, [], {}, self.options
-        with TemporaryDirectory(prefix="hybrid-source-") as folder:
+        from ..converters.office_package import DAMAGED, REPAIRED, ZIPPED, check_archive, real_format, repaired_package
+        kind, source, notes, options = real_format(path, self.extension), path, [], self.options
+        with TemporaryDirectory(prefix="hybrid-source-", ignore_cleanup_errors=True) as folder:  # a parser that failed may hold a file
             if kind != self.extension:
                 source = Path(folder) / ("source" + kind)
                 copyfile(path, source)
@@ -103,20 +104,35 @@ class _LazyConverter:
                 check_archive(source, options)
             elif kind == ".pdf":
                 _check_pdf(source, options)
-            read = _reader(kind)
-            if read is not None:
-                source, more, *finished = read(source, Path(folder), options)
-                notes += more
-                parts = finished[0] if finished else {}
-                options = replace(options, encoding="utf-8-sig")  # the page we just wrote
-            elif kind in ZIPPED:
-                source = plain_package(source, Path(folder))
-            result = self._parse(source, source.suffix.lower(), options)
-        markdown = result.markdown
-        for token, text in parts.items():
-            markdown = markdown.replace(token, text)
-        return replace(result, source_path=path, source_format=self.extension[1:], markdown=markdown,
-                       warnings=(*notes, *result.warnings))
+            try:
+                result = self._read(kind, source, Path(folder), options)
+            except Exception as exc:
+                if isinstance(exc, MemoryError) or isinstance(exc, UnsupportedSource) and str(exc) != DAMAGED:
+                    raise
+                copy = repaired_package(source, Path(folder)) if kind in ZIPPED else None
+                if copy is None:
+                    raise
+                try:
+                    result = self._read(kind, copy, Path(folder), options)
+                except (UnsupportedSource, MemoryError):
+                    raise
+                except Exception:
+                    raise UnsupportedSource(DAMAGED) from exc
+                notes.append(REPAIRED)
+        return replace(result, source_path=path, source_format=self.extension[1:], warnings=(*notes, *result.warnings))
+
+    def _read(self, kind, source, folder, options):
+        """Rewrite the file if its format needs it, parse it, and put finished parts in their places."""
+        from ..converters.office_package import ZIPPED, plain_package
+        read, notes, parts = _reader(kind), (), {}
+        if read is not None:
+            source, notes, *finished = read(source, folder, options)
+            parts = finished[0] if finished else {}
+            options = replace(options, encoding="utf-8-sig")  # the page we just wrote
+        elif kind in ZIPPED:
+            source = plain_package(source, folder)
+        result = self._parse(source, source.suffix.lower(), options)
+        return replace(result, markdown=put_back(result.markdown, parts), warnings=(*notes, *result.warnings))
 
     @staticmethod
     def _parse(path, extension, options):

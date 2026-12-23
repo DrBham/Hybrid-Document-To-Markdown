@@ -4,7 +4,7 @@ import re
 import statistics
 import unicodedata
 
-from ..core.serialization import TAG_LIKE, escape_inline, markdown_link, note_lists
+from ..core.serialization import escape_inline, escape_text, markdown_link, note_lists
 
 # Word gap relative to font size; pdfplumber's fixed 3 pt glues LaTeX words together.
 WORD_GAP = {"x_tolerance_ratio": 0.15}
@@ -100,7 +100,7 @@ def _mark_scripts(chars):
 
 def _literal(text):
     """Page text that must not turn into tags, links or (invisible) link definitions."""
-    return re.sub(r"\](?=[(:])", r"\\]", TAG_LIKE.sub(r"\\<", text))
+    return escape_text(text)
 
 
 def _finish(markdown):
@@ -108,7 +108,7 @@ def _finish(markdown):
     broken = re.compile(rf"([^\W\d_]*)-{_HYPHEN}([^\W\d_]*)")
     rest = re.sub(r"HYBRIDPAGE\w+", "", broken.sub(" ", markdown)).lower()  # random hexadecimal holds words such as "deed"
     words = set(re.findall(r"[^\W\d_]+", rest))
-    compounds = set(re.findall(r"[^\W\d_]+-[^\W\d_]+", rest))
+    compounds = set(re.findall(r"(?<![^\W\d_])[^\W\d_]+-[^\W\d_]+", rest))
 
     def join(match):
         left, right = match.groups()
@@ -121,10 +121,11 @@ def _finish(markdown):
         return left + right
 
     markdown = broken.sub(join, markdown)
-    markdown = markdown.replace(_SUP_END + _SUP, "").replace(_SUB_END + _SUB, "")
+    # Where the marks keep "<" from "img" they stay: the text was escaped as it stands.
+    markdown = re.sub(rf"(?<![<\]\\&~])(?:{_SUP_END}{_SUP}|{_SUB_END}{_SUB})", "", markdown)
     for mark, tag in ((_SUP, "<sup>"), (_SUP_END, "</sup>"), (_SUB, "<sub>"), (_SUB_END, "</sub>")):
         markdown = markdown.replace(mark, tag)
-    return _MARKS.sub("", markdown)
+    return _MARKS.sub("\ufffd", markdown)  # the document's own
 
 
 def _join_lines(left, right):

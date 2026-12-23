@@ -1,7 +1,8 @@
 """Tell what an Office file really holds, check it, and bring its variants to one plain package shape."""
 from pathlib import Path
 import re
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
+import zlib
 
 from ..core.models import UnsupportedSource
 
@@ -33,8 +34,10 @@ _STREAMS = (("EncryptedPackage", None), ("WordDocument", ".doc"), ("Workbook", "
 _PARTS = (("word/", ".docx"), ("ppt/", ".pptx"), ("xl/workbook.bin", ".xlsb"), ("xl/", ".xlsx"))
 _MIMETYPES = {b"application/vnd.oasis.opendocument.text": ".odt", b"application/vnd.oasis.opendocument.spreadsheet": ".ods",
               b"application/vnd.oasis.opendocument.presentation": ".odp", b"application/epub+zip": ".epub"}
-_PAGE_START = re.compile(r"(?:<\?xml[^>]*>|<!--.*?-->|\s)*<(?:!doctype\s+html|html|head|meta|title|style|body|table|div|p|font|center|h[1-6])\b",
+_PAGE_START = re.compile(r"(?:<\?xml[^>]*>|<!--.*?-->|\s)*+<(?:!doctype\s+html|html|head|meta|title|style|body|table|div|p|font|center|h[1-6])\b",
                          re.I | re.S)
+MAX_REPAIRED_XML = 32 * 1024 * 1024  # a larger part is more likely an attack than an accident
+REPAIRED = "This file is damaged. What could still be read was converted; compare it with the original."
 LOCKED = "This file is password-protected. Remove the password in Office, save it, and convert again."
 DAMAGED = ("This file is damaged or incomplete, or is not the type its extension says. "
            "Try a fresh copy, or open and save it again in its own app.")
@@ -60,7 +63,7 @@ def _package_format(source):
         with ZipFile(source) as archive:
             names = archive.namelist()
             if "mimetype" in names and archive.getinfo("mimetype").file_size < 100:
-                return _MIMETYPES.get(archive.read("mimetype").strip().removesuffix(b"-template"))
+                return _MIMETYPES.get(_salvaged(archive, "mimetype").strip().removesuffix(b"-template"))
     except Exception as exc:  # zipfile and zlib fail in many ways on damaged packages
         raise UnsupportedSource(DAMAGED) from exc
     return next((kind for prefix, kind in _PARTS if any(name.startswith(prefix) for name in names)), None)
@@ -125,6 +128,47 @@ def check_archive(source: Path, options):
         raise UnsupportedSource("This file unpacks to more data than the app allows. Split it into smaller files.")
     if any(entry.flag_bits & 1 for entry in entries):
         raise UnsupportedSource("This file is password-protected. Remove the password and convert again.")
+
+
+def _salvaged(archive, entry):
+    """What can still be read of a member with a wrong checksum or a damaged stream."""
+    data = bytearray()
+    try:
+        with archive.open(entry) as stream:
+            stream._expected_crc = None  # zipfile would keep the last block to itself
+            while block := stream.read(65536):
+                data += block
+    except (BadZipFile, NotImplementedError, OSError, EOFError, zlib.error):
+        pass
+    return bytes(data)
+
+
+def repaired_package(source: Path, folder: Path) -> Path | None:
+    """A copy without the damage that stops the parsers, or None when the package itself is sound."""
+    from lxml import etree
+    copy, damaged = folder / ("repaired" + source.suffix.lower()), False
+    with ZipFile(source) as archive, ZipFile(copy, "w", ZIP_DEFLATED) as output:
+        for entry in archive.infolist():
+            try:
+                data = archive.read(entry)
+            except (BadZipFile, NotImplementedError, OSError, EOFError, zlib.error):
+                data, damaged = _salvaged(archive, entry), True
+            if entry.filename.endswith((".xml", ".rels", ".opf")):
+                try:
+                    etree.fromstring(data, etree.XMLParser(resolve_entities=False))
+                except etree.XMLSyntaxError:
+                    if len(data) > MAX_REPAIRED_XML:
+                        raise UnsupportedSource(DAMAGED) from None
+                    damaged = True
+                    try:
+                        root = etree.fromstring(data, etree.XMLParser(resolve_entities=False, recover=True))
+                    except etree.XMLSyntaxError:  # nothing of it is left
+                        continue
+                    if root is None:
+                        continue
+                    data = etree.tostring(root, xml_declaration=True, encoding="UTF-8")
+            output.writestr(entry.filename, data)
+    return copy if damaged else None
 
 
 def plain_package(source: Path, folder: Path) -> Path:

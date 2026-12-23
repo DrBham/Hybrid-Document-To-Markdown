@@ -95,3 +95,6 @@ class BatchConversionResult:
 
 class UnsupportedSource(ValueError):
     """A source the app cannot read; its message never quotes document content, so it can be shown."""
+
+
+TOO_LARGE = "The text and pictures of this file are larger than the app allows. Split it into smaller files."

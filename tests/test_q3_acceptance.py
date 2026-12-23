@@ -204,7 +204,7 @@ def test_html_code_inside_merged_table_stays_html(tmp_path):
     source = tmp_path / "code-table.html"
     source.write_bytes(b'<table><tr><td colspan="2"><pre>  code  \n\nend</pre></td></tr></table>')
     result = ConverterRouter().convert(source)
-    assert '<pre>  code  \n\nend</pre>' in result.markdown
+    assert '<pre>  code  &#10;\nend</pre>' in result.markdown
     assert "PRESERVED" not in result.markdown
 
 

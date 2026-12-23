@@ -145,7 +145,7 @@ def test_worker_memory_cap_fails_cleanly(tmp_path):
 def test_worker_enforces_output_budget(tmp_path):
     source = tmp_path / "large.txt"
     source.write_text("0123456789")
-    with pytest.raises(ConversionProcessError, match="resource limits"):
+    with pytest.raises(ConversionProcessError, match="larger than the app allows"):
         ProcessConverter(ConversionOptions(max_output_bytes=5)).convert(source)
     assert source.read_text() == "0123456789"
 

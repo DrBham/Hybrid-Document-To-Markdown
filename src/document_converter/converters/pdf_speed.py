@@ -255,6 +255,8 @@ _load_data = CMapDB._load_data.__func__
 
 def _load_packed(cls, name):
     """CMapDB._load_data; it finds a map of the packed file in the folder for temporary files."""
+    if re.search(r"[\\/:]", name):  # looking for "\\\\server\\share\\x" already signs in to that server
+        raise CMapDB.CMapNotFound(name)
     if CMAPS.is_file():
         os.environ["CMAP_PATH"] = folder = tempfile.gettempdir()
         with tarfile.open(CMAPS) as archive:

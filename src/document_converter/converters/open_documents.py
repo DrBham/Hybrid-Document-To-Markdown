@@ -16,6 +16,8 @@ from lxml import etree
 from ..core.models import UnsupportedSource
 from ..embedded_media.converter import MIME_TYPES
 from ..embedded_media.pictures import as_png
+from .embedded import part_token
+from .local_html_converter import REMOTE_PICTURE, picture_link, url_scheme
 
 NS = {
     "office": "urn:oasis:names:tc:opendocument:xmlns:office:1.0",
@@ -60,7 +62,9 @@ class _Media:
         self.archive, self.folder, self.saved, self.skipped = archive, folder, {}, 0
         self.names = set(archive.namelist())
 
-    def tag(self, part, alt=""):
+    def tag(self, part, alt="", address=""):
+        if address:
+            return picture_link(alt, address)
         suffix = Path(part).suffix.lower()
         if part in self.names and part not in self.saved and (suffix not in MIME_TYPES or suffix in {".tif", ".tiff"}):
             drawn = as_png(self.archive.read(part))
@@ -69,7 +73,7 @@ class _Media:
                 (self.folder / self.saved[part]).write_bytes(drawn)
         if part not in self.saved and (part not in self.names or suffix not in MIME_TYPES):
             self.skipped += 1
-            return escape(f"[Picture not included: {alt or posixpath.basename(part)}]")
+            return escape(f"[Picture not included: {alt or re.split(r'[\\/]', part)[-1]}]")
         if part not in self.saved:
             name = f"image{len(self.saved) + 1}{suffix}"
             (self.folder / name).write_bytes(self.archive.read(part))
@@ -108,11 +112,12 @@ def epub_to_html(source, folder, options):
             owner = posixpath.dirname(part)
             for node in soup.find_all(["img", "image"]):
                 address = node.get("src") or node.get("xlink:href") or node.get("href") or ""
-                if urlsplit(address).scheme:
+                if url_scheme(address):
+                    node.name, node["src"] = "img", address
                     continue
                 node.replace_with(BeautifulSoup(media.tag(resolve(owner, address), node.get("alt", "")), "html.parser"))
             for link in soup.find_all("a", href=True):
-                if not urlsplit(link["href"]).scheme:
+                if not url_scheme(link["href"]):
                     link.unwrap()  # chapter files no longer exist in the single output
             body = soup.body or soup
             blocks.append(body.decode_contents())
@@ -138,7 +143,7 @@ class _OpenDocument:
         self.names = set(archive.namelist())
         self.media = _Media(archive, folder)
         self.warnings, self.notes, self.comments, self.floating = [], [], [], []
-        self.styles, self.lists, self.counters = {}, {}, {}
+        self.styles, self.lists, self.counters, self.marks = {}, {}, {}, {}
         self.cells = 0
         content = _parse(archive.read("content.xml"))
         self.roots = [content] + ([_parse(archive.read("styles.xml"))] if "styles.xml" in self.names else [])
@@ -223,7 +228,7 @@ class _OpenDocument:
             self.notes.append("")  # reserve the number before a nested note takes it
             body = node.find(_q("text:note-body"))
             self.notes[number - 1] = " ".join(self.inline(p) for p in body.iter(_q("text:p"), _q("text:h"))) if body is not None else ""
-            return f"[^{number}]<span></span>"  # splits the text, so "]:" is not escaped as page text
+            return self.mark(f"[^{number}]")
         if name == "office:annotation":
             author = node.findtext(_q("dc:creator")) or ""
             text = " ".join("".join(p.itertext()) for p in node.iter(_q("text:p"))).strip()
@@ -242,10 +247,16 @@ class _OpenDocument:
             return ""
         return self.inline(node)
 
+    def mark(self, markdown):
+        """A token for finished Markdown, which would be escaped as text of the page."""
+        token = part_token()
+        self.marks[token] = markdown
+        return token
+
     @staticmethod
     def local_link(node):
         address = node.get(_q("xlink:href"), "")
-        return address.startswith("#") or not urlsplit(address).scheme
+        return address.startswith("#") or not url_scheme(address)
 
     def picture(self, frame):
         """An <img> for a frame that only holds a picture; None for text boxes and objects."""
@@ -253,10 +264,14 @@ class _OpenDocument:
         if not images or any(self.name(child) in {"draw:object", "draw:text-box", "table:table"} for child in frame):
             return None
         alt = (frame.findtext(_q("svg:desc")) or frame.findtext(_q("svg:title")) or "").strip()
-        parts = [posixpath.normpath(unquote(image.get(_q("xlink:href"), ""))) for image in images]
+        addresses = [image.get(_q("xlink:href"), "") for image in images]
+        parts = [posixpath.normpath(unquote(address)) for address in addresses]
         best = next((part for part in parts if part in self.names and Path(part).suffix.lower() in MIME_TYPES), parts[0])
         caption = " ".join(filter(None, ("".join(p.itertext()).strip() for image in images for p in image.iter(_q("text:p")))))
-        return self.media.tag(best, alt or caption or frame.get(_q("draw:name"), "")) + escape(caption and " " + caption)
+        remote = next(filter(url_scheme, addresses), "") if best not in self.names else ""
+        if url_scheme(remote) in {"http", "https"}:
+            self.warnings.append(REMOTE_PICTURE)
+        return self.media.tag(best, alt or caption or frame.get(_q("draw:name"), ""), remote) + escape(caption and " " + caption)
 
     # Blocks -----------------------------------------------------------------------
 
@@ -349,6 +364,9 @@ class _OpenDocument:
         if part not in self.names:
             self.warnings.append("An embedded object could not be read and was skipped.")
             return []
+        if part in self.marks:
+            return []  # shown before
+        self.marks[part] = ""
         root = _parse(self.archive.read(part))
         if self.name(root) == "math:math":
             source = root.find(".//" + _q("math:annotation"))
@@ -432,7 +450,7 @@ class _OpenDocument:
         formula = cell.get(_q("table:formula"))
         if formula:
             formula = re.sub(r"^\w+:(?==)", "", formula)
-            formula = re.sub(r"\[([^\]]*)\]", lambda m: re.sub(r"(^|:)\.", r"\1", m[1]), formula)  # [.A1:.B2] -> A1:B2
+            formula = re.sub(r"\[([^\[\]]*)\]", lambda m: re.sub(r"(^|:)\.", r"\1", m[1]), formula)  # [.A1:.B2] -> A1:B2
             text = escape(formula) + (f" → {text}" if text else "")
         return text
 
@@ -450,7 +468,7 @@ class _OpenDocument:
             output = self.slides(kind)
         else:
             output = self.blocks(kind)
-        output += [f"<p>[^{index}]<span></span>: {text}</p>" for index, text in enumerate(self.notes, 1)]
+        output += [f"<p>{self.mark(f'[^{index}]:')} {text}</p>" for index, text in enumerate(self.notes, 1)]
         extras = []
         if name == "office:text" and len(self.roots) > 1:
             lines = [" ".join("".join(node.itertext()).split()) for part in ("style:header", "style:footer")
@@ -513,4 +531,4 @@ def odf_to_html(source, folder, options):
             raise UnsupportedSource("This file is password-protected. Remove the password in LibreOffice, save it, and convert again.")
         document = _OpenDocument(archive, folder, options)
         blocks = document.convert()
-        return _page("", blocks, folder), document.warnings + document.media.warnings()
+        return _page("", blocks, folder), document.warnings + document.media.warnings(), document.marks

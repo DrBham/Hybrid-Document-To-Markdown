@@ -10,7 +10,7 @@ from pathlib import Path
 from ..core.encoding import declared_encoding, decode_text
 from ..core.models import ConversionResult, UnsupportedSource
 from ..core.options import ConversionOptions
-from ..core.serialization import TAG_LIKE, escape_inline, escape_tags_outside_fences, fenced, markdown_link, metadata_section, note_lists, table
+from ..core.serialization import escape_active, escape_inline, fenced, markdown_link, metadata_section, note_lists, table, without_path
 from . import plain_text
 
 XML_ENCODING = re.compile(rb"^(?:\xef\xbb\xbf)?<\?xml[^>]*?encoding\s*=\s*[\"']([A-Za-z0-9_.:-]+)")
@@ -80,10 +80,10 @@ class FaithfulConverter:
                 paragraphs = re.split(r"\n[ \t]*\n", text.replace("\r\n", "\n").replace("\r", "\n"))
                 markdown = "\n\n".join(" ".join(line.strip() for line in paragraph.splitlines()) for paragraph in paragraphs if paragraph.strip())
                 warnings += ("Explicit prose mode normalizes whitespace; use preserve mode for code, logs and exact formatting.",)
-            escaped = escape_tags_outside_fences(markdown)
+            escaped = escape_active(markdown)
             if escaped != markdown:
                 markdown = escaped
-                warnings += ("HTML-like tags in the text were escaped (\\<) so Markdown viewers show them as text.",)
+                warnings += ("HTML-like tags, unsafe links and pictures in the text were escaped (\\) so Markdown viewers do not run or load them.",)
         if decode_warning:
             warnings += (decode_warning,)
         if suffix == ".json":
@@ -96,8 +96,8 @@ class FaithfulConverter:
                     lines = []
                 if len(lines) < 2:  # otherwise JSON Lines: one valid value per line
                     warnings += ("The JSON is not valid; its text was kept unchanged.",)
-            except RecursionError:
-                warnings += ("The JSON nests too deeply to validate; its text was kept unchanged.",)
+            except (RecursionError, MemoryError):
+                warnings += ("The JSON nests too deeply or is too large to validate; its text was kept unchanged.",)
         if not text.strip():
             warnings += ("The source file has no text.",)
         return ConversionResult(source, suffix[1:], markdown, warnings)
@@ -118,7 +118,7 @@ class FaithfulConverter:
                              "Check the columns.",)
         # '"a", "b"' needs the space skipped, or the quotes become part of the cell.
         spaced = re.search(r'(?<!")"' + re.escape(delimiter) + r' +"(?!")', body) is not None
-        rows, count = [], 0
+        rows, count, widest = [], 0, 0
         try:
             for row in csv.reader(io.StringIO(body, newline=""), delimiter=delimiter, strict=True, skipinitialspace=spaced):
                 count += max(1, len(row))
@@ -126,9 +126,12 @@ class FaithfulConverter:
                     return fenced(text, "csv"), warnings + (
                         f"The CSV has more than {self.options.max_cells:,} cells; its text was kept without a Markdown table.",)
                 rows.append(row)
+                widest = max(widest, len(row))
+                if widest * len(rows) > self.options.max_cells * 8:  # one long row makes every other row as wide
+                    raise csv.Error
         except csv.Error:
             return fenced(text, "csv"), warnings + (
-                "The CSV is malformed (for example an unclosed quote); its text was kept unchanged.",)
+                "The CSV is malformed (for example an unclosed quote or rows of very different length); its text was kept unchanged.",)
         # Rows and trailing columns without any value carry nothing; exports add them by the hundred.
         rows = [row for row in rows if any(cell.strip() for cell in row)]
         width = max((index for row in rows for index, cell in enumerate(row, 1) if cell.strip()), default=0)
@@ -148,7 +151,7 @@ class FaithfulConverter:
     def _xlsx(self, source):
         from openpyxl import load_workbook
         from openpyxl.utils import get_column_letter
-        from .office_structure import number_text, parse_xml, worksheet_values, worksheet_images
+        from .office_structure import number_text, parse_xml, remember_merges, worksheet_values, worksheet_images
         from zipfile import ZipFile
         with ZipFile(source) as archive:
             names = archive.namelist()
@@ -157,7 +160,7 @@ class FaithfulConverter:
             # openpyxl would read such a workbook as empty sheets, silently.
             raise UnsupportedSource("This workbook uses a pre-release Excel format; "
                              "save it in Excel as 'Excel Workbook (.xlsx)' and convert again.")
-        raw_values = worksheet_values(source)
+        raw_values = worksheet_values(source, self.options.max_cells, self.options.sheets)
         # Real cells are a lower bound of the grid checked below; fail before
         # openpyxl loads the workbook twice, which costs far more memory and time.
         # shortcut: hidden sheets count here too; check sheet state if that rejects real files.
@@ -167,6 +170,9 @@ class FaithfulConverter:
         source_images = worksheet_images(source, self.options.sheets)
         from ..embedded_media.placement import ImageCollector
         from ..embedded_media.converter import MIME_TYPES
+        from .local_html_converter import REMOTE_PICTURE, url_scheme
+        from openpyxl.worksheet._reader import WorksheetReader
+        WorksheetReader.bind_merged_cells = remember_merges
         images = ImageCollector()
         formulas = load_workbook(source, data_only=False, read_only=False)
         cached = None
@@ -187,7 +193,7 @@ class FaithfulConverter:
                     continue
                 if not hasattr(sheet, "iter_rows"):  # a chart on a sheet of its own
                     names = "; ".join(alt for _, _, alt, _ in source_images.get(sheet.title, []) if alt)
-                    sections.append("## " + TAG_LIKE.sub(r"\\<", sheet.title.replace("\n", " ")) + "\n\nChart sheet" + (f": {escape_inline(names)}" if names else "") + "\n")
+                    sections.append("## " + escape_inline(sheet.title) + "\n\nChart sheet" + (f": {escape_inline(names)}" if names else "") + "\n")
                     continue
                 hidden_rows = set() if self.options.include_hidden else {
                     index for index, dimension in sheet.row_dimensions.items() if dimension.hidden
@@ -195,7 +201,7 @@ class FaithfulConverter:
                 hidden_columns = set() if self.options.include_hidden else {
                     index
                     for dimension in sheet.column_dimensions.values() if dimension.hidden
-                    for index in range(dimension.min or 1, (dimension.max or dimension.min or 1) + 1)
+                    for index in range(dimension.min or 1, min(dimension.max or dimension.min or 1, 16384) + 1)
                 }
                 if hidden_rows or hidden_columns:
                     warnings.append(f"Hidden rows or columns skipped in worksheet: {sheet.title}")
@@ -282,7 +288,7 @@ class FaithfulConverter:
                     rows = trim_grid(rows)
                     if start != "A1":  # formulas and notes below name cells
                         rows_note = f"Table starts at cell {start}.\n\n"
-                sections.append("## " + TAG_LIKE.sub(r"\\<", sheet.title.replace("\n", " ")) + "\n\n" + rows_note + table(rows))
+                sections.append("## " + escape_inline(sheet.title) + "\n\n" + rows_note + table(rows))
                 boxes = [f"{location}: {escape_inline(text)}" for part, location, text, _ in source_images.get(sheet.title, []) if part is None]
                 notes = note_lists((("Links", links), ("Comments", comments), ("Text boxes", boxes)))
                 if notes:
@@ -292,6 +298,12 @@ class FaithfulConverter:
                         continue
                     if data is None:
                         sections.append(f"Chart anchored at {location}" + (f": {escape_inline(alt)}" if alt else "") + "\n")
+                        continue
+                    if isinstance(data, str):
+                        name = " ".join(without_path(alt or "").split())
+                        shown = markdown_link(f"Picture: {name}" if name else "Picture", data) if url_scheme(data) in {"http", "https"} else None
+                        warnings += [REMOTE_PICTURE] if shown else []
+                        sections.append(f"Image anchored at {location}: " + (shown or escape_inline(f"[Picture not included: {name or 'no description'}]")) + "\n")
                         continue
                     mime = MIME_TYPES.get(Path(part).suffix.lower(), "application/octet-stream")
                     sections.append(f"Image anchored at {location}:\n\n" + images.add(data, mime, f"{sheet.title} — {location}" + (f": {alt}" if alt else "")))

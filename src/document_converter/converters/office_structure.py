@@ -7,7 +7,8 @@ from zipfile import ZipFile
 
 from openpyxl.packaging.relationship import RelationshipList
 
-from ..core.serialization import fenced
+from ..core.models import UnsupportedSource
+from ..core.serialization import escape_inline, fenced
 
 
 _MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
@@ -35,7 +36,8 @@ def worksheet_images(source, selected=()):
 
     Charts come back as (chart part, location, title and series names, None):
     openpyxl drops charts when it loads a workbook. Text boxes and shapes come back
-    as (None, location, text, None) for the same reason.
+    as (None, location, text, None) for the same reason. A picture that Excel loads from
+    elsewhere comes with its address in place of the bytes.
     """
     with ZipFile(source) as archive:
         workbook = parse_xml(archive.read("xl/workbook.xml"))
@@ -60,6 +62,7 @@ def drawing_objects(archive, drawing_part):
     """The pictures, text boxes and charts of one drawing from top to bottom, as worksheet_images returns them."""
     from openpyxl.utils import get_column_letter
     entries, media, image_targets = [], {}, part_targets(archive, drawing_part)
+    linked = part_targets(archive, drawing_part, external=True)
 
     def place(anchor):
         return [int(anchor.findtext(f"{_DRAWING}from/{_DRAWING}{part}", "0")) for part in ("row", "col")]
@@ -73,6 +76,9 @@ def drawing_objects(archive, drawing_part):
             description = picture.find(".//" + _DRAWING + "cNvPr")
             alt = description.get("descr") if description is not None else None
             for blip in picture.iter(_ART + "blip"):
+                if not blip.get(_REL + "embed") and blip.get(_REL + "link") in linked:
+                    entries.append(("", location, alt, linked[blip.get(_REL + "link")]))
+                    continue
                 media_part = image_targets.get(blip.get(_REL + "embed"))
                 if media_part is not None:
                     if media_part not in media:  # one picture may stand in thousands of places
@@ -152,7 +158,28 @@ def parse_xml(data):
     return ET.fromstring(data)
 
 
-def worksheet_values(source):
+def remember_merges(reader):
+    """Stands in for openpyxl's own step, which makes a cell for every place of a merged range, a million for one column."""
+    from openpyxl.worksheet.cell_range import CellRange, MultiCellRange
+    if not reader.parser.merged_cells:
+        return
+    cells, ranges, work = reader.ws._cells, [], 0
+    for merged in reader.parser.merged_cells.mergeCell:
+        area = CellRange(merged.ref)
+        ranges.append(area)
+        size = (area.max_row - area.min_row + 1) * (area.max_col - area.min_col + 1)
+        work += min(size, len(cells))
+        if work > 5_000_000:
+            continue  # only a hostile file merges that much
+        covered = area.cells if size <= len(cells) else [
+            place for place in cells if area.min_row <= place[0] <= area.max_row and area.min_col <= place[1] <= area.max_col]
+        for place in covered:
+            if place != (area.min_row, area.min_col) and place in cells:
+                cells[place].value = None  # Excel does not show it
+    reader.ws.merged_cells = MultiCellRange(ranges)
+
+
+def worksheet_values(source, max_cells, selected=()):
     """Read literal <v> text before numeric coercion by openpyxl."""
     main = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
     relation = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
@@ -160,11 +187,15 @@ def worksheet_values(source):
         workbook = parse_xml(archive.read("xl/workbook.xml"))
         rels = parse_xml(archive.read("xl/_rels/workbook.xml.rels"))
         targets = {r.get("Id"): r.get("Target") for r in rels if r.get("TargetMode") != "External"}
-        values = {}
+        values, count = {}, 0
         for sheet in workbook.findall(f"{main}sheets/{main}sheet"):
             target = targets[sheet.get(relation)]
             part = target.lstrip("/") if target.startswith("/") else posixpath.normpath("xl/" + target)
-            root = parse_xml(archive.read(part))
+            data = archive.read(part)
+            count += data.count(b"<c ") if not selected or sheet.get("name") in selected else 0
+            if count > max_cells:  # building the trees would take most of the memory
+                raise UnsupportedSource(f"This workbook has more than {max_cells:,} cells. Split it, or delete unused rows and columns.")
+            root = parse_xml(data)
             values[sheet.get("name")] = {
                 cell.get("r"): {"xml_value": cell.findtext(main + "v"),
                                 "xml_type": cell.get("t", "n"),
@@ -208,5 +239,5 @@ def presentation_structure(source):
             if name.startswith(("ppt/charts/chart", "ppt/diagrams/data")) and name.endswith(".xml"):
                 data = archive.read(name)
                 parse_xml(data)
-                sections.append("### " + name + "\n\n" + fenced(data.decode("utf-8-sig"), "xml"))
+                sections.append("### " + escape_inline(name) + "\n\n" + fenced(data.decode("utf-8-sig"), "xml"))
         return "\n".join(sections)

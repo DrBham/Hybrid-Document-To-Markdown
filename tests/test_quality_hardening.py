@@ -115,7 +115,7 @@ def test_archive_budget_prevents_parser_invocation(tmp_path):
 def test_output_budget_rejects_without_truncation(tmp_path):
     source = tmp_path / "source.txt"
     source.write_text("1234567890")
-    with pytest.raises(ValueError, match="max_output_bytes"):
+    with pytest.raises(ValueError, match="larger than the app allows"):
         ConverterRouter(options=ConversionOptions(max_output_bytes=5)).convert(source)
 
 
@@ -407,7 +407,7 @@ def test_pdf_text_that_looks_like_html_stays_literal(tmp_path):
 def test_html_image_alt_cannot_carry_markup(tmp_path):
     source = tmp_path / "x.html"
     source.write_text('<img alt="<img src=x onerror=alert(1)>" src="https://example.com/a.png">', encoding="utf-8")
-    assert r"![\<img src=x onerror=alert(1)>]" in ConverterRouter().convert(source).markdown
+    assert r"[Picture: \<img src=x onerror=alert(1)>]" in ConverterRouter().convert(source).markdown
 
 
 @pytest.mark.parametrize("text,expected", [

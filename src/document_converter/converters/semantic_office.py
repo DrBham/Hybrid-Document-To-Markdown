@@ -4,7 +4,7 @@ import re
 import unicodedata
 from io import BytesIO
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 from uuid import uuid4
 from dataclasses import replace
 
@@ -13,11 +13,11 @@ from bs4 import BeautifulSoup, NavigableString, Tag
 
 from ..core.models import ConversionResult
 from ..core.options import ConversionOptions
-from ..core.serialization import escape_inline, fenced, metadata_section
+from ..core.serialization import ENTITY, escape, escape_inline, fenced, metadata_section, put_back
 from ..embedded_media.placement import ImageCollector
 from .docx_structure import STYLE_MAP, TOKEN, analyze_docx, equation_markdown, restore_structure
-from .local_html_converter import OfficeWriter, escape_tag_text, protect_scripts
-from .pptx_source import SlideWriter, picture_data, prepare_pptx
+from .local_html_converter import REMOTE_PICTURE, OfficeWriter, escape_syntax, picture_link, protect_scripts, url_scheme
+from .pptx_source import A, R, SlideWriter, picture_data, prepare_pptx
 from .office_structure import presentation_structure
 
 SEMANTIC_NOTICE = "Complex tables/notes use semantic HTML to retain merged cells and reference anchors."
@@ -166,11 +166,8 @@ def _settle_emphasis(soup, held):
 def _drop_unsafe_links(soup):
     dropped = False
     for node in soup.find_all("a", href=True):
-        try:
-            scheme = urlsplit(str(node["href"]).strip()).scheme.lower()
-        except ValueError:
-            scheme = "invalid"
-        if scheme not in {"", "http", "https", "mailto"}:
+        address = str(node["href"]).strip()
+        if address.startswith("//") or url_scheme(address) not in {"", "http", "https", "mailto"}:
             node.unwrap()
             dropped = True
     return dropped
@@ -178,6 +175,7 @@ def _drop_unsafe_links(soup):
 
 def _settle_links(soup, held, brackets):
     """Write links here: the Markdown writer drops mailto and breaks on quotes in addresses."""
+    links = []
     for node in soup.find_all("a", href=True):
         url, label = str(node["href"]).strip(), node.get_text()
         if not label.strip() or not url:
@@ -189,9 +187,12 @@ def _settle_links(soup, held, brackets):
         if url == label and not re.search(r"[\s<>]", url):
             node.replace_with(_hold("OFFICEINLINE", f"<{url}>", held))
             continue
-        url = quote(url, safe=":/?#[]@!$&*+,;=%~'()")
+        links.append((node, re.sub(ENTITY, "&amp;", quote(url, safe=":/?#[]@!$&*+,;=%~'()"))))
+    protect_scripts(soup, held)  # raised text is escaped on its own; the rest holds links and follows later
+    escape_syntax(soup)
+    for node, url in links:
         for text in node.find_all(string=re.compile(r"[\[\]]")):
-            text.replace_with(re.sub(r"([\[\]])", r"\\\1", text))
+            text.replace_with(escape(r"[\[\]]", text))
         node.insert_before(_hold("OFFICEINLINE", "[", held))
         node.insert_after(_hold("OFFICEINLINE", f"](<{url}>)" if brackets or re.search(r"[()]", url) else f"]({url})", held))
         node.unwrap()
@@ -199,9 +200,6 @@ def _settle_links(soup, held, brackets):
 
 def _escape_blocks(soup):
     """Keep document text such as "# 5" or "[a](b)" from turning into Markdown structure."""
-    for text in soup.find_all(string=re.compile(r"\]\(|&#?\w+;")):
-        if text.find_parent(["pre", "code"]) is None:
-            text.replace_with(re.sub(r"&(?=#?\w+;)", r"\\&", text.replace("](", r"]\(")))
     for block in soup.find_all(["p", "li"]):
         if block.find_parent("table") is not None:
             continue
@@ -268,7 +266,6 @@ def _to_markdown(soup, held, brackets=False):
         _promote_header_row(table)
         _keep_cell_lines(table, line_break)
     protect_scripts(soup, held)
-    escape_tag_text(soup)
     page = BeautifulSoup(str(soup), "html.parser")
     try:
         markdown = OfficeWriter(bullets="-").convert_soup(page).strip()
@@ -329,7 +326,13 @@ class SemanticOfficeConverter:
         def picture(shape):
             data, mime = picture_data(shape)
             if data is None:
-                return "[Image unavailable in source]"
+                link = next((blip.get(R + "link") for blip in shape._element.iter(A + "blip")), None)
+                relation = shape.part.rels.get(link or "")
+                if relation is None or not relation.is_external:
+                    return "[Image unavailable in source]"
+                if url_scheme(relation.target_ref) in {"http", "https"}:
+                    writer.warn(REMOTE_PICTURE)
+                return picture_link(shape._element._nvXxPr.cNvPr.get("descr"), relation.target_ref)
             return images.add(data, mime or "image/png", shape._element._nvXxPr.cNvPr.get("descr") or shape.name)
 
         def equation(node):
@@ -379,8 +382,9 @@ class SemanticOfficeConverter:
         with (BytesIO(structure.package) if structure.package else source.open("rb")) as stream:
             result = mammoth.convert_to_html(stream, style_map=STYLE_MAP, include_embedded_style_map=False, convert_image=collect_image)
         soup = BeautifulSoup(result.value, "html.parser")
+        shown = {node.get("src"): node for node in soup.find_all("img")}
         for index, item in enumerate(images.images):
-            node = soup.find("img", src=item.token)
+            node = shown.get(item.token)
             if node is not None:
                 images.images[index] = replace(item, html=node.find_parent("table") is not None)
                 node.replace_with(item.token)
@@ -391,8 +395,7 @@ class SemanticOfficeConverter:
             node.replace_with(_hold("OFFICEREFERENCE", str(node), references))
         _link_headings(soup, structure, held)
         markdown, notices = _to_markdown(soup, held)
-        for token, reference in references.items():
-            markdown = markdown.replace(token, reference)
+        markdown = put_back(markdown, references)
         markdown = restore_structure(markdown, structure)
         if structure.appendix:
             markdown = markdown.rstrip("\n") + "\n\n---\n\n" + structure.appendix + "\n"
