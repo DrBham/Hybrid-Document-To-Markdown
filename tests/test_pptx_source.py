@@ -183,3 +183,12 @@ def test_slide_comments_name_author_and_slide(tmp_path):
     ):
         owner.relate_to(Part(PackURI(f"/ppt/{name}.xml"), "application/xml", deck.part.package, body.encode()), base + kind)
     assert "- Slide 1 (Rina): Check this" in convert(deck, tmp_path / "comments.pptx").markdown
+
+
+def test_symbols_and_mixed_emphasis_read_as_one_phrase(tmp_path):
+    deck = Presentation()
+    paragraph = textbox(new_slide(deck), "").paragraphs[0]
+    for words, italic in (("Mass \uf0b3 ", False), ("m", True), (" and up", False)):
+        run = paragraph.add_run()
+        run.text, run.font.bold, run.font.italic = words, True, italic
+    assert "**Mass ≥ *m* and up**" in convert(deck, tmp_path / "phrase.pptx").markdown

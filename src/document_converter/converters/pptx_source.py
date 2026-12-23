@@ -2,8 +2,10 @@
 import html
 import re
 from io import BytesIO
+from itertools import groupby
 
 from lxml import etree
+from mammoth.docx.dingbats import dingbats
 from pptx import Presentation
 
 from ..core.serialization import escape_inline
@@ -99,6 +101,36 @@ def _bullet(paragraph, shape, master):
     return level, None
 
 
+def symbol_text(text, *fonts):
+    """Unicode for the characters a symbol font keeps in the private area; "Symbol" where the run names no such font."""
+    def known(match):
+        code = ord(match[0])
+        found = next(filter(None, (dingbats.get((font.title(), code & 0xFF)) for font in (*fonts, "Symbol"))), code)
+        return chr(found)
+
+    return re.sub("[\uf020-\uf0ff]", known, text)
+
+
+def inline_html(pieces):
+    """Join (tags, address, HTML) pieces; neighbours share a tag, so a raised or italic letter stays inside its bold phrase."""
+    def nested(pieces, order):
+        output, start = "", 0
+        while start < len(pieces):
+            ends = {tag: next((end for end in range(start, len(pieces)) if tag not in pieces[end][0]), len(pieces))
+                    for tag in order if tag in pieces[start][0]}
+            tag = max(ends, key=ends.get, default=None)  # the tag that goes on longest is around the others
+            end = ends.get(tag, start + 1)
+            output += f"<{tag}>{nested(pieces[start:end], [other for other in order if other != tag])}</{tag}>" if tag else pieces[start][2]
+            start = end
+        return output
+
+    output = ""
+    for url, group in groupby(pieces, lambda piece: piece[1]):
+        text = nested(list(group), ["strong", "em", "s", "sup", "sub"])
+        output += f'<a href="{html.escape(url)}">{text}</a>' if url and text.strip() else text
+    return output
+
+
 class SlideWriter:
     """Write one deck; `picture` turns a picture shape into its placeholder token."""
 
@@ -126,6 +158,7 @@ class SlideWriter:
             properties = node.find(A + "rPr")
             tags, url = [], None
             if properties is not None:
+                text = symbol_text(text, *(font.get("typeface", "") for font in properties.iter(A + "sym", A + "latin")))
                 offset = int(re.match(r"-?\d+|", properties.get("baseline", "")).group() or 0)
                 if offset and text.strip():
                     tags.append("sup" if offset > 0 else "sub")
@@ -137,18 +170,7 @@ class SlideWriter:
                 if relation is not None and relation.is_external:
                     url = relation.target_ref
             pieces.append((tuple(tags), url, html.escape(text, quote=False).replace("\v", "<br>")))
-        merged = []
-        for tags, url, text in pieces:
-            if merged and merged[-1][:2] == (tags, url):
-                merged[-1] = (tags, url, merged[-1][2] + text)
-            else:
-                merged.append((tags, url, text))
-        output = ""
-        for tags, url, text in merged:
-            for tag in tags:
-                text = f"<{tag}>{text}</{tag}>"
-            output += f'<a href="{html.escape(url)}">{text}</a>' if url and text.strip() else text
-        return output
+        return inline_html(pieces)
 
     def text(self, body, shape, part):
         """Paragraphs and nested lists of one text body."""
