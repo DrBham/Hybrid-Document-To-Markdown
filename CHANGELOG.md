@@ -10,11 +10,15 @@ New formats, all read without Microsoft Office:
 - Rich text (`.rtf`), and mail and web archives (`.eml`, `.msg`, `.mht`, `.mhtml`) with their attachments. Remote pictures are named, never fetched.
 - OpenDocument (`.odt`, `.ods`, `.odp`), EPUB and FictionBook (`.fb2`) books, and Jupyter notebooks (`.ipynb`).
 - Macro, template, and slide-show variants of the Office formats, Strict Open XML, `.tsv`, and `.xhtml`.
+- Scanned PDF pages and pictures (`.png`, `.jpg`, `.tif`, `.bmp`, `.webp`, `.gif`). The app reads the printed text itself, without internet. The picture stays in the result, so the text can be compared with it.
+- Files inside files: a sheet, document, slide deck, or PDF inside a Word, PowerPoint, Excel, or OpenDocument file is converted where it stands or listed under "Embedded files", at most 50 for one document. Linked files are named, never opened.
 - The app looks at the content of a file, not only at its name, so a web page saved as `.xls` is read as a web page.
 
 Better results:
 
 - PDF: tables with few or no ruled lines, superscripts, nested lists, words joined again after a line-end hyphen, and page numbers and repeated headers written once.
+- PDF: pages with several columns, pages set sideways, and slanted text come out in reading order. A watermark is kept once.
+- Word: labels nest as Word shows them, so "(a)" stands below "1.", in every number format of Word. A damaged Word file keeps the parts that can still be read.
 - Word and PowerPoint: contents lists, charts, SmartArt, text boxes, task lists, and nested lists.
 - Excel: numbers as Excel shows them, and text boxes.
 - EMF, WMF, and TIFF pictures are redrawn as PNG, because browsers cannot show the originals.
@@ -27,10 +31,19 @@ Speed and old computers:
 - The memory limit follows the computer: half of the installed memory, at least 768 MB and at most 2 GB. Conversions run below normal priority.
 - The 120 second limit starts again after every finished page, slide, sheet, or chapter.
 - The window fits a 1024 x 600 screen.
-- A local test build of the zip has 34 MB; the v0.1.0-beta.6 download has 87 MB.
+- Large books convert chapter by chapter. A book of 3,000 chapters (27 MB) takes 85 s and 510 MB of memory; the time limit stopped such books before.
+- A local test build of the zip has 47 MB, text recognition included; the v0.1.0-beta.6 download has 87 MB.
+
+Security:
+
+- A prepared PDF could name a font table on a network address, and Windows would have signed in to that server with the user's account. Such names are never opened now. This also affects v0.1.0-beta.6.
+- Pictures that a document loads from the internet become links, and the camera and location data of pictures is removed.
+- Files built to use up memory or time (deep nesting, repeated cells, huge pictures) are refused or cut with a warning.
 
 Window and reliability:
 
+- The window is new: a writing desk with four steps, the list of files, a reading pane for the result, and one gold key that names the next step. The effects can be switched off.
+- Pictures can be saved in a folder beside the Markdown file instead of inside it.
 - Files of different types and whole folders go into one list. Failed files can be tried again.
 - The app asks before it closes or clears results that are not saved.
 - A crashed parser, a locked file, or a sleeping computer no longer costs a finished result, and paths longer than 260 characters work.
