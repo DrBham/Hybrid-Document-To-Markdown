@@ -1,14 +1,17 @@
 """PDF tables: ruled grids, tables aligned by white space, and their Markdown."""
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
+from functools import cache
 import html
 import json
 import re
 import statistics
 
 from ..core.serialization import fenced, metadata_section, table as pipe_table
-from .pdf_text import _BULLETS, _LIST_MARKER, WORD_GAP, _join_lines
+from .pdf_text import _BULLETS, _LIST_MARKER, _join_lines
+from .pdf_words import cell_texts
 
 @dataclass
 class _Cell:
@@ -183,16 +186,22 @@ def _ruled_tables(page, words):
     """Tables from drawn lines, without the grids that only decorate or cut through text."""
     from pdfplumber.table import Table
 
+    middles = sorted([((w["top"] + w["bottom"]) / 2, w["x0"], w["x1"]) for w in words])
+    heights = [y for y, _x0, _x1 in middles]
+
     def visible(obj):
         # White boxes without an outline sit behind pasted text; nobody sees a grid there.
-        if obj.get("object_type") not in ("rect", "curve") or obj.get("stroke") or not obj.get("fill"):
+        if obj.get("stroke") or not obj.get("fill"):
             return True
         color = obj.get("non_stroking_color")
         color = tuple(color) if isinstance(color, (list, tuple)) else (color,)
         return color not in {(1,), (1, 1, 1), (0, 0, 0, 0)}
 
+    drawn = page.filter(visible)
+    drawn._objects = {kind: list(filter(visible, items)) if kind in ("rect", "curve") else items
+                      for kind, items in page.objects.items()}
     found = []
-    for table in page.filter(visible).find_tables():
+    for table in drawn.find_tables():
         cells = []
         for row in table.rows:
             line = [cell for cell in row.cells if cell is not None]
@@ -200,16 +209,13 @@ def _ruled_tables(page, words):
                 last = cells[-1] if cells else None
                 # A word running across a cell edge shows that edge is not a border.
                 if last and cell is not line[0] and last[1::2] == cell[1::2] and last[2] == cell[0] and any(
-                    word["x0"] < cell[0] - 1 and word["x1"] > cell[0] + 1
-                    and cell[1] < (word["top"] + word["bottom"]) / 2 < cell[3] for word in words
+                    x0 < cell[0] - 1 and x1 > cell[0] + 1
+                    for _y, x0, x1 in middles[bisect_right(heights, cell[1]):bisect_left(heights, cell[3])]
                 ):
                     cells[-1] = (last[0], last[1], cell[2], cell[3])
                 else:
                     cells.append(cell)
-        # Cells that lie inside other cells would repeat their text; that grid is not a table.
-        nested = any(a != b and b[0] - 1 < a[0] and a[2] < b[2] + 1 and b[1] - 1 < a[1] and a[3] < b[3] + 1
-                     for a in cells for b in cells)
-        found.append((Table(page, cells), nested))
+        found.append((Table(page, cells), _nested(cells)))
     strips = [table.cells for table, _nested in found if len(table.rows) == 1]
     for cells in _row_rule_grids(page, words, strips):
         x0, top, x1, bottom = Table(page, cells).bbox
@@ -218,6 +224,17 @@ def _ruled_tables(page, words):
         if all(len(table.rows) == 1 for table in inside):  # nothing, or only the header strip
             found = [entry for entry in found if entry[0] not in inside] + [(Table(page, cells), False)]
     return found
+
+
+def _nested(cells):
+    """Whether cells lie inside other cells: they would repeat their text, so that grid is not a table."""
+    rows: dict[tuple, list] = {}
+    for x0, top, x1, bottom in cells:
+        rows.setdefault((top, bottom), []).append((x0, x1))
+    return any(
+        (a != b or inner is not outer) and b[0] - 1 < a[0] and a[1] < b[1] + 1
+        for (top, bottom), inner in rows.items() for (above, below), outer in rows.items()
+        if above - 1 < top and bottom < below + 1 for a in inner for b in outer)
 
 
 def _row_rule_grids(page, words, strips):
@@ -349,10 +366,22 @@ def _aligned_table(run, min_columns, max_words):
     def overlaps(cell, start, end):
         return min(cell[1], end) - max(cell[0], start) > min(1, (cell[1] - cell[0]) / 2)
 
-    def spanning(cell):
-        return any(sum(overlaps(cell, *other[:2]) for other in row["cells"]) > 1 for row in many)
+    spans = [[cell[:2] for cell in row["cells"]] for row in many]
 
-    narrow = [cell for row in many for cell in row["cells"] if not spanning(cell)]
+    @cache
+    def spanning(x0, x1):
+        """Whether text from x0 to x1 lies over two cells of another row."""
+        least = min(1, (x1 - x0) / 2)
+        for row in spans:
+            over = 0
+            for start, end in row:
+                if (end if end < x1 else x1) - (start if start > x0 else x0) > least:
+                    over += 1
+            if over > 1:
+                return True
+        return False
+
+    narrow = [cell for row in many for cell in row["cells"] if not spanning(*cell[:2])]
     if len(narrow) < 0.75 * sum(len(row["cells"]) for row in many):
         return None
     columns: list[list[float]] = []
@@ -442,7 +471,7 @@ def _table_blocks(page, number, words, counts, options):
             [w for w in words if top < (w["top"] + w["bottom"]) / 2 < bottom], (), (), 3, 5
         )):
             continue  # rules around the inner columns only: read the whole table by alignment
-        raw_rows = detected.extract(**WORD_GAP)
+        raw_rows = cell_texts(page.chars, detected.rows)
         if not any(sum(bool(value) for value in row) > 1 for row in raw_rows) and not (options.pdf_mode == "images" and _holds_image(page, detected)):
             continue  # a box around text, not a table: the text is read with the page
         # A grid that captures text it cannot place in cells would remove that text, and

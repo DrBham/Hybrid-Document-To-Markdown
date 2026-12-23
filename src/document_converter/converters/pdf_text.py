@@ -1,4 +1,5 @@
 """PDF characters and text: baselines, scripts, private marks, annotations, PDFium's own text."""
+from functools import lru_cache
 import re
 import statistics
 import unicodedata
@@ -20,6 +21,12 @@ _BOLD = re.compile(r"bold|black|heavy|demi|medi(?!um)|cmbx|sfbx|cmssbx", re.I)
 _TEX_TEXT = re.compile(r"(?:^|\+)cm(?:r|bx|ti|sl|ss)[a-z]*\d", re.I)
 _TEX_LIGATURES = {"(cid:11)": "ff", "(cid:12)": "fi", "(cid:13)": "fl", "(cid:14)": "ffi", "(cid:15)": "ffl"}
 _MONO = re.compile(r"courier|mono(?!type)|consol|cmtt|menlo|typewriter", re.I)
+
+
+@lru_cache(maxsize=1024)
+def _font_style(name):
+    """Whether this font is bold, and whether it is fixed-width."""
+    return _BOLD.search(name) is not None, _MONO.search(name) is not None
 
 
 def _settle_baselines(chars):
@@ -157,6 +164,7 @@ def _annotation_markdown(annots, page):
     from pdfminer.pdftypes import resolve1
     from pdfminer.psparser import PSLiteral
     from pdfminer.utils import decode_text
+    from .pdf_words import text_words
 
     def text(value):
         value = resolve1(value)
@@ -179,7 +187,7 @@ def _annotation_markdown(annots, page):
         uri = annot.get("uri")
         if kind == "Link" and uri and markdown_link("", str(uri)):
             if words is None:
-                words = page.extract_words(**WORD_GAP)
+                words = text_words(page.chars)
             anchor = " ".join(w["text"] for w in words
                               if annot["x0"] <= (w["x0"] + w["x1"]) / 2 <= annot["x1"]
                               and annot["top"] <= (w["top"] + w["bottom"]) / 2 <= annot["bottom"])

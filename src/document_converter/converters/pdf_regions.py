@@ -20,14 +20,22 @@ def _column_regions(words, left, right, top, bottom):
         rows.setdefault(round(word["top"] / 2), []).append(word)
     lo, hi = int(left + (right - left) * 0.35), int(left + (right - left) * 0.65)
 
-    def clear_rows(x):
-        return sum(
-            1 for row in rows.values()
-            if not any(w["x0"] < x + 2.5 and w["x1"] > x - 2.5 for w in row)
-            and any(x - 30 <= w["x1"] <= x or x <= w["x0"] <= x + 30 for w in row)
-        )
+    def span(first, last):
+        """A bit for every position from first to last."""
+        first, last = max(first - lo, 0), min(last, hi) - lo
+        return (1 << last + 1) - (1 << first) if last >= first else 0
 
-    scores = [clear_rows(x) for x in range(lo, hi + 1)]
+    scores = [0] * (hi - lo + 1)
+    for row in rows.values():
+        blocked = close = 0
+        for w in row:
+            x0, x1 = (min(right + 100, max(left - 100, x)) for x in (w["x0"], w["x1"]))
+            blocked |= span(math.floor(x0 - 2.5) + 1, math.ceil(x1 + 2.5) - 1)
+            close |= span(math.ceil(x1), math.floor(x1) + 30) | span(math.ceil(x0) - 30, math.floor(x0))
+        clear = close & ~blocked
+        while clear:
+            scores[(clear & -clear).bit_length() - 1] += 1
+            clear &= clear - 1
     best = max(scores)
     if best < 8:
         return [(top, bottom, None)]
@@ -122,12 +130,12 @@ def _slanted(char):
     return min(a, b) > 0.2 * max(a, b)
 
 
-def _rotated_lines(page):
+def _rotated_lines(chars, width, height):
     """Rebuild reading lines when a page shows its text sideways or upside down."""
-    chars = [c for c in page.chars if c.get("text", "")]
+    chars = [c for c in chars if c.get("text", "")]
     if not chars or sum(1 for c in chars if c.get("upright", True)) >= len(chars) / 2:
         return None
-    return _sideways_lines(chars, page.width, page.height)
+    return _sideways_lines(chars, width, height)
 
 
 def _sideways_lines(chars, width, height):

@@ -1,0 +1,370 @@
+"""The same PDF page objects as pdfplumber, several times faster.
+
+pdfminer reads a content stream one token per method call and pdfplumber copies every
+character attribute by attribute. Here one regular expression reads the stream and a
+character becomes its pdfplumber dictionary directly. The results are the same; see
+tests/test_pdf_speed.py.
+"""
+import re
+
+from pdfminer.layout import LTContainer
+from pdfminer.pdffont import PDFUnicodeNotDefined
+from pdfminer.pdfinterp import LITERALS_ASCII85_DECODE, PDFPageInterpreter
+from pdfminer.pdftypes import PDFStream, resolve1, stream_value
+from pdfminer.psparser import KWD, LIT, PSBaseParser, PSKeyword, literal_name
+from pdfplumber.page import PDFPageAggregatorWithMarkedContent, fix_fontname_bytes
+from pdfplumber.utils import resolve_and_decode
+from pdfplumber.utils.exceptions import PdfminerException
+
+_TOKEN = re.compile(rb"""[\s\x00]*+(?:
+    ((?:[-+]\d*+|\d++)(?!\.))            # 1 integer
+  | ([-+]?\d*+\.\d*+)                    # 2 real number
+  | ([A-Za-z][^#/%\[\]()<>{}\s]*+)       # 3 operator
+  | \(([^()\\]*+)\)                      # 4 plain string
+  | (\[) | (\])                          # 5, 6 array
+  | /([^/%\[\]()<>{}\s]*+)               # 7 name
+  | <(?!<)([\s0-9a-fA-F]*+)              # 8 hexadecimal string
+  | (<<) | (>>)                          # 9, 10 dictionary
+  | (\()                                 # 11 string with escapes or brackets
+  | (%[^\r\n]*+)                         # 12 comment
+  | (>)                                  # 13 end of a hexadecimal string
+  | ([^\s\x00])                          # 14 anything else is an operator of one character
+)""", re.VERBOSE)
+_STRING_MARK = re.compile(rb"[()\\]")
+_NAME_HEX = re.compile(rb"#([0-9a-fA-F]{1,2})?")
+_ESCAPE = re.compile(rb"\\(?:([0-7]{1,3})|\r\n|([\s\S]))")
+_ESCAPED = {b"b": b"\b", b"t": b"\t", b"n": b"\n", b"f": b"\f", b"r": b"\r", b"(": b"(", b")": b")", b"\\": b"\\"}
+_LAST_NEWLINE = re.compile(rb"(\r\n|[\r\n])$")
+_HEX_PAIR = re.compile(rb"[0-9a-fA-F]{2}|.")
+_BI, _ID, _EI = KWD(b"BI"), KWD(b"ID"), KWD(b"EI")
+
+
+def _unescape(match):
+    if match[1]:
+        return bytes((int(match[1], 8),))
+    return _ESCAPED.get(match[2], b"") if match[2] else b""
+
+
+def _hex_string(digits):
+    digits = b"".join(digits.split())
+    if len(digits) % 2 == 0:
+        return bytes.fromhex(digits.decode("ascii"))
+    return _HEX_PAIR.sub(lambda pair: bytes((int(pair[0], 16),)), digits)
+
+
+def _name(raw):
+    if b"#" in raw:
+        raw = _NAME_HEX.sub(lambda code: bytes((int(code[1], 16),)) if code[1] else b"", raw)
+    try:
+        return LIT(raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        return LIT(raw)
+
+
+def _dictionary(objects):
+    pairs = zip(objects[::2], objects[1::2])
+    return {literal_name(key): value for key, value in pairs if value is not None}
+
+
+def content_objects(streams):
+    """Operands and operators of the content streams, in the order pdfminer returns them."""
+    streams = iter(streams)
+    names, operators = {}, {b"true": True, b"false": False}
+    kind, stack, outer = None, [], []
+    data, position = b"", 0
+
+    def extend(everything):
+        """Append the next stream, or all of them, to what is left; False at the end."""
+        nonlocal data, position
+        parts = [data[position:]]
+        for stream in streams:
+            parts += [stream.get_data(), b"\n"]
+            if not everything:
+                break
+        data, position = b"".join(parts), 0
+        return len(parts) > 1
+
+    while extend(False):
+        scan = _TOKEN.scanner(data).match
+        while match := scan():
+            index = match.lastindex
+            if index <= 2:
+                try:
+                    value = int(match[1]) if index == 1 else float(match[2])
+                except ValueError:  # a sign or a dot on its own
+                    continue
+            elif index == 3:
+                word = match[3]
+                value = operators.get(word)
+                if value is None:
+                    value = operators[word] = KWD(word)
+                if value is _BI:
+                    outer.append((kind, stack))
+                    kind, stack = "image", []
+                    continue
+                if value is _ID:
+                    if kind != "image":
+                        continue
+                    objects = stack
+                    kind, stack = outer.pop()
+                    if len(objects) % 2:
+                        continue
+                    facts = {literal_name(key): resolve1(item) for key, item in zip(objects[::2], objects[1::2])}
+                    filters = facts.get("F")
+                    first = filters[0] if isinstance(filters, list) and filters else filters
+                    ascii85 = first in LITERALS_ASCII85_DECODE
+                    position = match.start(3) + 3
+                    ending = re.compile(rb"~>\s" if ascii85 else rb"EI\s")
+                    end = ending.search(data, position)
+                    if end is None and (not extend(True) or (end := ending.search(data)) is None):
+                        return
+                    body = data[position:end.start()]
+                    body = body[:-4] + _LAST_NEWLINE.sub(b"", body[-4:])
+                    # An image inside an array or a dictionary ends that too, as in pdfminer.
+                    kind, stack, outer = None, [], []
+                    yield PDFStream(facts, body + b"~>" if ascii85 else body)
+                    if not ascii85:
+                        yield _EI
+                    scan = _TOKEN.scanner(data, end.end()).match
+                    continue
+            elif index == 4:
+                value = match[4]
+            elif index == 5:
+                outer.append((kind, stack))
+                kind, stack = "array", []
+                continue
+            elif index == 6:
+                if kind != "array":
+                    continue
+                value = stack
+                kind, stack = outer.pop()
+            elif index == 7:
+                raw = match[7]
+                value = names.get(raw)
+                if value is None:
+                    value = names[raw] = _name(raw)
+            elif index == 8:
+                value = _hex_string(match[8])
+            elif index == 9:
+                outer.append((kind, stack))
+                kind, stack = "dictionary", []
+                continue
+            elif index == 10:
+                if kind != "dictionary":
+                    continue
+                value = _dictionary(stack)
+                kind, stack = outer.pop()
+            elif index == 11:
+                position, everything = match.start(11), False
+                while True:
+                    depth, at = 0, position
+                    while mark := _STRING_MARK.search(data, at):
+                        at = mark.end()
+                        if mark[0] == b"\\":
+                            at += 1
+                        else:
+                            depth += 1 if mark[0] == b"(" else -1
+                            if not depth:
+                                break
+                    if mark is not None or everything:
+                        break
+                    extend(True)
+                    everything = True
+                if mark is None:  # never closed: the rest of the page is inside it
+                    return
+                value = _ESCAPE.sub(_unescape, data[position + 1:at - 1])
+                scan = _TOKEN.scanner(data, at).match
+            elif index >= 12:
+                if index != 14:
+                    continue
+                if match[14] == b"{":
+                    outer.append((kind, stack))
+                    kind, stack = "procedure", []
+                    continue
+                if match[14] == b"}":
+                    if kind != "procedure":
+                        continue
+                    value = stack
+                    kind, stack = outer.pop()
+                else:
+                    value = KWD(match[14])
+            if outer:
+                stack.append(value)
+            else:
+                yield value
+        position = len(data)
+
+
+_nexttoken, _MAIN = PSBaseParser.nexttoken, PSBaseParser._parse_main
+
+
+def _quick_token(self):
+    """PSBaseParser.nexttoken for fonts, CMaps and object streams: one match for a whole token."""
+    if not self._tokens and not self.eof and self._parse1.__func__ is _MAIN:
+        while match := _TOKEN.match(self.buf, self.charpos):
+            index, end = match.lastindex, match.end()
+            if end == len(self.buf) or index == 11:  # perhaps cut off, or a string that needs care
+                break
+            self.charpos = end
+            if index == 1 or index == 2:
+                try:
+                    value = int(match[1]) if index == 1 else float(match[2])
+                except ValueError:
+                    continue
+            elif index == 4:
+                value = match[4]
+            elif index == 7:
+                value = _name(match[7])
+            elif index == 8:
+                value = _hex_string(match[8])
+            elif index == 12 or index == 13:
+                continue
+            else:
+                word = match[index]
+                value = True if word == b"true" else False if word == b"false" else KWD(word)
+            start = match.start(index)
+            return self.bufpos + (start - 1 if index in (4, 7, 8) else start), value
+    return _nexttoken(self)
+
+
+PSBaseParser.nexttoken = _quick_token
+
+
+class _Interpreter(PDFPageInterpreter):
+    def execute(self, streams):
+        self.stream_ids.clear()
+        contents = [stream for stream in map(stream_value, streams)
+                    if stream.objid is not None and stream.objid not in self.parent_stream_ids]
+        self.stream_ids.update(stream.objid for stream in contents)
+        calls = {}
+        for item in content_objects(contents):
+            if item.__class__ is not PSKeyword:
+                self.argstack.append(item)
+                continue
+            if item not in calls:
+                name = item.name.decode("utf-8", "ignore").replace("*", "_a").replace('"', "_w").replace("'", "_q")
+                call = getattr(self, "do_" + name, None)
+                calls[item] = call, call and call.__code__.co_argcount - 1
+            call, count = calls[item]
+            if call is None:
+                continue
+            if count:
+                arguments = self.argstack[-count:]
+                del self.argstack[-count:]
+                if len(arguments) == count:
+                    call(*arguments)
+            else:
+                call()
+
+    def do_TJ(self, seq):
+        if self.textstate.font is not None:  # the device reads the colors at once: no copy of the state
+            self.device.render_string(self.textstate, seq, self.graphicstate.ncs, self.graphicstate)
+
+
+class _Device(PDFPageAggregatorWithMarkedContent):
+    def __init__(self, page):
+        super().__init__(page.pdf.rsrcmgr, pageno=page.page_number, laparams=page.pdf.laparams)
+        self.page, self.fonts, self.spaces = page, {}, {}
+
+    def tag_cur_item(self):
+        if self.cur_item._objs and self.cur_item._objs[-1].__class__ is dict:
+            self.cur_item._objs[-1].update(mcid=self.cur_mcid, tag=self.cur_tag)
+        else:
+            super().tag_cur_item()
+
+    def render_string_vertical(self, seq, matrix, pos, font, fontsize, scaling, charspace, wordspace, rise,
+                               dxscale, ncs, graphicstate):
+        return super().render_string_vertical(seq, matrix, pos, font, fontsize, scaling, charspace, wordspace,
+                                              rise, dxscale, ncs, graphicstate.copy())
+
+    def _glyph(self, font, cid):
+        try:
+            text = font.to_unichr(cid)
+        except PDFUnicodeNotDefined:
+            text = self.handle_undefined_char(font, cid)
+        return text, font.char_width(cid)
+
+    def render_string_horizontal(self, seq, matrix, pos, font, fontsize, scaling, charspace, wordspace, rise,
+                                 dxscale, ncs, graphicstate):
+        """LTChar and Page.process_object in one step, with the same arithmetic."""
+        page = self.page
+        x, y = pos
+        a, b, c, d, e, f = matrix
+        glyphs = self.fonts.setdefault(font, {})
+        fontname = font.fontname
+        if isinstance(fontname, bytes):
+            fontname = fix_fontname_bytes(fontname)
+        if ncs not in self.spaces:
+            self.spaces[ncs] = resolve_and_decode(ncs.name)
+        space = self.spaces[ncs]
+        stroking, filling = graphicstate.scolor, graphicstate.ncolor
+        stroking = stroking if isinstance(stroking, tuple) else (stroking,)
+        filling = filling if isinstance(filling, tuple) else (filling,)
+        mcid, tag, number = resolve1(self.cur_mcid), self.cur_tag, page.page_number
+        low = font.get_descent() * fontsize + rise
+        high = low + fontsize
+        upright = a * d * scaling > 0 and b * c <= 0
+        page_height, doctop, (left, above) = page.height, page.initial_doctop, page.mediabox[:2]
+        add = self.cur_item._objs.append
+        spaced = False
+        for part in seq:
+            if isinstance(part, (int, float)):
+                x -= part * dxscale
+                spaced = True
+                continue
+            if not isinstance(part, bytes):
+                continue
+            for cid in font.decode(part):
+                if spaced:
+                    x += charspace
+                glyph = glyphs.get(cid)
+                if glyph is None:
+                    glyph = glyphs[cid] = self._glyph(font, cid)
+                text, width = glyph
+                advance = width * fontsize * scaling
+                right, up = x * a + y * c + e, x * b + y * d + f
+                if b or c:
+                    xs = c * low + right, a * advance + c * low + right, a * advance + c * high + right, c * high + right
+                    ys = d * low + up, b * advance + d * low + up, b * advance + d * high + up, d * high + up
+                    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+                else:
+                    x0, x1, y0, y1 = right, a * advance + right, d * low + up, d * high + up
+                    if x1 < x0:
+                        x0, x1 = x1, x0
+                    if y1 < y0:
+                        y0, y1 = y1, y0
+                top = (page_height - y1) + above
+                size = y1 - y0
+                add({"matrix": (a, b, c, d, right, up), "fontname": fontname, "adv": advance, "upright": upright,
+                     "x0": x0 + left if left else x0, "y0": y0, "x1": x1 + left if left else x1, "y1": y1,
+                     "width": x1 - x0, "height": size, "size": size, "mcid": mcid, "tag": tag,
+                     "object_type": "char", "page_number": number, "ncs": space, "text": text,
+                     "stroking_color": stroking, "non_stroking_color": filling,
+                     "top": top, "bottom": (page_height - y0) + above, "doctop": doctop + top})
+                x += advance
+                if cid == 32 and wordspace:
+                    x += wordspace
+                spaced = True
+        return x, y
+
+
+def read_objects(page):
+    """``page.objects`` of pdfplumber: characters, lines, rectangles, curves and images."""
+    device = _Device(page)
+    try:
+        _Interpreter(page.pdf.rsrcmgr, device).process_page(page.page_obj)
+    except Exception as exc:
+        raise PdfminerException(exc)
+    objects = {}
+
+    def collect(items):
+        for item in items:
+            if isinstance(item, LTContainer):
+                collect(item._objs)
+                continue
+            if item.__class__ is not dict:
+                item = page.process_object(item)
+            objects.setdefault(item["object_type"], []).append(item)
+
+    collect(device.get_result()._objs)
+    return objects

@@ -13,12 +13,14 @@ import pdfplumber
 from ..core import progress
 from ..core.models import ConversionResult, PageMediaSlot
 from ..core.serialization import fenced
+from .pdf_speed import read_objects
 from .pdf_regions import _column_regions, _rotated_lines, _sideways_lines, _slanted, _split_columns
 from .pdf_tables import _aligned_tables, _render_table, _stitch_continued_tables, _table_blocks, _TableBlock
 from .pdf_text import (
-    _BOLD, _BULLETS, _CJK, _LIST_MARKER, _MARKS, _MONO, _TEX_LIGATURES, _TEX_TEXT, _WORD, WORD_GAP, _annotation_markdown,
-    _finish, _join_lines, _light_annotations, _literal, _logical_text, _mark_scripts, _pdfium_page_text, _settle_baselines,
+    _BULLETS, _CJK, _LIST_MARKER, _MARKS, _TEX_LIGATURES, _TEX_TEXT, _WORD, _annotation_markdown, _finish, _font_style,
+    _join_lines, _light_annotations, _literal, _logical_text, _mark_scripts, _pdfium_page_text, _settle_baselines,
 )
+from .pdf_words import text_lines, text_words
 
 
 @dataclass
@@ -48,13 +50,14 @@ _LEADERS = re.compile(r"(?:\.\s?){5,}")
 def _line_facts(line):
     """Reduce a pdfplumber line to what paragraph building needs; its characters are large."""
     chars = [c for c in line["chars"] if c.get("text", "").strip()]
-    sizes = sorted(float(c.get("size", 10)) for c in chars)
+    sizes = sorted([float(c.get("size", 10)) for c in chars])
     size = sizes[len(sizes) // 2]
     fonts = [c.get("fontname", "") for c in chars]
+    styles = [_font_style(f) for f in fonts]
     facts = {key: line[key] for key in ("x0", "x1", "top", "bottom")}
     facts["size"] = size
-    facts["bold"] = sum(1 for f in fonts if _BOLD.search(f)) / len(fonts) >= 0.8
-    facts["mono"] = all(_MONO.search(f) for f in fonts)
+    facts["bold"] = sum(bold for bold, _mono in styles) / len(fonts) >= 0.8
+    facts["mono"] = all(mono for _bold, mono in styles)
     text = line["text"].strip()
     if facts["mono"]:
         # Fixed-width text: rebuild indentation and column gaps from the character grid.
@@ -371,17 +374,18 @@ class LayoutPdfConverter:
         return "\n\n".join(_literal(line.strip()) for line in text.split("\n") if line.strip())
 
     def _read_page(self, page, number, pdfium_document, counts, media_slots):
+        page._objects = read_objects(page)
         chars = [c for c in page.chars if c.get("text", "")]
         for c in chars:
             if c["text"] == "\xad":  # a drawn hyphen; some fonts map it to the invisible one
                 c["text"] = "-"
             elif c["text"] in _TEX_LIGATURES and _TEX_TEXT.search(c.get("fontname", "")):
                 c["text"] = _TEX_LIGATURES[c["text"]]
-            if _slanted(c):
+            if c["matrix"][1] and _slanted(c):
                 c["upright"] = False
         _settle_baselines(chars)
         _mark_scripts(chars)
-        words = [w for w in page.extract_words(**WORD_GAP) if w.get("upright", True)]
+        words = [w for w in text_words(page.chars) if w.get("upright", True)]
         table_blocks = _table_blocks(page, number, words, counts, self.options)
 
         image_blocks: list[tuple[float, float, str]] = []
@@ -414,28 +418,32 @@ class LayoutPdfConverter:
 
         taken = [table.bbox for table in table_blocks]
 
-        def free(obj):
-            """Text outside every table found so far; keeps non-text objects."""
-            if obj.get("object_type", "char") != "char":
-                return True
-            x = (obj["x0"] + obj["x1"]) / 2
-            y = (obj["top"] + obj["bottom"]) / 2
-            return not any(box[0] <= x <= box[2] and box[1] <= y <= box[3] for box in taken)
+        def free(items):
+            """The characters or words outside every table found so far."""
+            if not taken:
+                return items
+            return [item for item in items if not any(
+                box[0] <= (item["x0"] + item["x1"]) / 2 <= box[2] and box[1] <= (item["top"] + item["bottom"]) / 2 <= box[3]
+                for box in taken)]
 
-        text_page = page.filter(free)
-        rotated = _rotated_lines(text_page)
-        sideways = [c for c in text_page.chars if not c.get("upright", True) and c.get("text", "")]
+        text = free(page.chars)
+        rotated = _rotated_lines(text, page.width, page.height)
+        sideways = [c for c in text if not c.get("upright", True) and c.get("text", "")]
         if rotated is None and sideways:
             # A few sideways chars (margin labels) would be read as one reversed line.
-            text_page = text_page.filter(lambda obj: obj.get("object_type") != "char" or obj.get("upright", True))
-        words = [w for w in words if free(w)]
+            text = [c for c in text if c.get("upright", True)]
+        text = [((c["x0"] + c["x1"]) / 2, (c["top"] + c["bottom"]) / 2, c) for c in text]
+        words = free(words)
         inked = [c for c in chars if c["text"].strip()]
-        rows: dict[int, list] = {}
+        rows: dict[int, set] = {}
+        bold = 0
         for c in inked:
-            rows.setdefault(round(c["bottom"]), []).append(c.get("fontname", ""))
-        bold_rows = {row for row, fonts in rows.items() if all(_BOLD.search(f) for f in fonts)}
-        mono_rows = {row for row, fonts in rows.items() if all(_MONO.search(f) for f in fonts)}
-        bold_page = 2 * sum(1 for c in inked if _BOLD.search(c.get("fontname", ""))) > len(inked)
+            style = _font_style(c.get("fontname", ""))
+            rows.setdefault(round(c["bottom"]), set()).add(style)
+            bold += style[0]
+        bold_rows = {row for row, styles in rows.items() if all(style[0] for style in styles)}
+        mono_rows = {row for row, styles in rows.items() if all(style[1] for style in styles)}
+        bold_page = 2 * bold > len(inked)
 
         aligned: list[tuple[tuple, str]] = []
         if rotated is None:
@@ -443,7 +451,7 @@ class LayoutPdfConverter:
             # cells there are more likely the columns of the page.
             aligned = _aligned_tables(words, bold_rows, mono_rows, 3, 5)
             taken.extend(bbox for bbox, _text in aligned)
-            words = [w for w in words if free(w)]
+            words = free(words)
 
         page_left, page_top, page_right, page_bottom = page.bbox
         if self.options.pdf_columns == 1:
@@ -474,9 +482,7 @@ class LayoutPdfConverter:
                     narrow = _aligned_tables([w for w in words if inside(w)], bold_rows, mono_rows, 2, 6)
                     aligned.extend(narrow)
                     taken.extend(bbox for bbox, _text in narrow)
-                lines = text_page.filter(
-                    lambda obj: obj.get("object_type") != "char" or (inside(obj) and free(obj))
-                ).extract_text_lines(layout=False, strip=False, **WORD_GAP)
+                lines = text_lines(free([c for x, y, c in text if left <= x < right and region_top <= y < region_bottom]))
                 items: list[tuple[float, float, object]] = []
                 for line in lines:
                     facts = _line_facts(line)

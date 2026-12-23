@@ -164,13 +164,14 @@ class DocumentImageExtractor:
                                 self.warnings.append(f"{label} exceeds max_page_pixels and was left out.")
                                 continue
                             prefix = output_directory / f"page-{page_index + 1:04d}-image-{index:04d}"
+                            written = (".jpg", ".jp2", ".png")
                             try:
                                 obj.extract(prefix, fb_format="png")
                             except (pdfium.PdfiumError, OSError, ValueError):
                                 # Pillow cannot save some raw forms (CMYK, low bit depth);
                                 # PDFium's own render turns them into plain RGB.
-                                for partial in output_directory.glob(prefix.name + ".*"):
-                                    partial.unlink()
+                                for suffix in written:
+                                    prefix.with_suffix(suffix).unlink(missing_ok=True)
                                 try:
                                     bitmap = obj.get_bitmap(render=True)
                                     picture = bitmap.to_pil()
@@ -183,7 +184,7 @@ class DocumentImageExtractor:
                                 except (pdfium.PdfiumError, OSError, ValueError):
                                     self.warnings.append(f"{label} could not be decoded and was left out.")
                                     continue
-                            candidates = list(output_directory.glob(prefix.name + ".*"))
+                            candidates = [path for path in map(prefix.with_suffix, written) if path.exists()]
                             for image_path in candidates:
                                 if image_path.suffix.lower() not in SUPPORTED_IMAGE_FORMATS:
                                     self.warnings.append(

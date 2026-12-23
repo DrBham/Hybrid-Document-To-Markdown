@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import base64
+from collections import defaultdict
 import hashlib
 import html
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 
 from ..core.base_converter import BaseConverter
@@ -113,8 +115,9 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
         warnings = list(result.warnings)
         definitions, uri_cache, appendix = {}, {}, []
         provenance = []
-        seen = set()
+        seen, names, source_names = set(), set(), "[hybrid-media-" in markdown
         used = len(markdown.encode("utf-8"))
+        written = {}  # what stands in for every token
 
         def render(data, mime, label, as_html=False):
             nonlocal used
@@ -139,8 +142,9 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
                 return f'<img alt="{html.escape(label, quote=True)}" src="{uri_cache[key]}">'
             if key not in definitions:
                 name = "hybrid-media-" + digest
-                while f"[{name}]" in result.markdown or any(v[0] == name for v in definitions.values()):
+                while name in names or source_names and f"[{name}]" in result.markdown:
                     name += "-image"
+                names.add(name)
                 definitions[key] = (name, uri_cache[key])
             return f"![{_safe_alt_text(label)}][{definitions[key][0]}]"
 
@@ -150,10 +154,10 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
                 warnings.append("An image source position was unavailable; image preserved in appendix.")
                 appendix.append(rendered)
             elif self.options.media_placement == "appendix":
-                markdown = markdown.replace(item.token, "")
+                written[item.token] = ""
                 appendix.append(rendered)
             else:
-                markdown = markdown.replace(item.token, rendered)
+                written[item.token] = rendered
 
         with TemporaryDirectory(prefix="hybrid-document-media-") as temporary:
             images = self._extractor.extract(file_path, Path(temporary))
@@ -178,24 +182,25 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
                         warnings.append("Additional source media has no verified inline position; preserved in appendix.")
 
             used_positions = set()
+            places = defaultdict(list)  # by page, and by page and corner in steps of 4 points
+            for index, (image, _data, _mime) in enumerate(positioned_images):
+                places[image.page].append(index)
+                if image.bbox is not None:
+                    places[image.page, image.bbox[0] // 4, image.bbox[1] // 4].append(index)
             for slot in result.page_media_slots:
-                candidates = [
-                    (index, image, data, mime)
-                    for index, (image, data, mime) in enumerate(positioned_images)
-                    if index not in used_positions and image.page == slot.page
-                ]
-                if slot.bbox is not None:
-                    candidates = [
-                        candidate for candidate in candidates
-                        if candidate[1].bbox is not None
-                        and max(abs(left - right) for left, right in zip(
-                            candidate[1].bbox,
-                            slot.bbox,
-                        )) <= 2.0
-                    ]
-                    candidates = candidates[:1]
+                if slot.bbox is None:
+                    candidates = [index for index in places[slot.page] if index not in used_positions]
+                else:
+                    column, row = slot.bbox[0] // 4, slot.bbox[1] // 4
+                    candidates = sorted(
+                        index for x in (-1, 0, 1) for y in (-1, 0, 1)
+                        for index in places.get((slot.page, column + x, row + y), ())
+                        if index not in used_positions and max(abs(left - right) for left, right in zip(
+                            positioned_images[index][0].bbox, slot.bbox)) <= 2.0
+                    )[:1]
                 rendered = []
-                for index, image, data, mime in candidates:
+                for index in candidates:
+                    image, data, mime = positioned_images[index]
                     used_positions.add(index)
                     rendered.append(render(
                         data,
@@ -203,7 +208,9 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
                         image.context,
                         as_html=slot.html,
                     ))
-                markdown = markdown.replace(slot.token, "\n\n".join(rendered))
+                written[slot.token] = "\n\n".join(rendered)
+            if written:
+                markdown = re.sub("|".join(map(re.escape, written)), lambda token: written[token[0]], markdown)
 
             remaining = [
                 render(data, mime, image.context)
