@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QGraphicsDropShadowEffect,
     QLabel,
+    QStyle,
     QStyledItemDelegate,
     QTreeWidget,
     QTreeWidgetItem,
@@ -135,6 +136,8 @@ class ProgressDelegate(QStyledItemDelegate):
         bar.setTop(option.rect.center().y() - 6)
         bar.setHeight(12)
         painter.save()
+        if option.state & QStyle.StateFlag.State_Selected:
+            painter.fillRect(option.rect, QColor(COLORS["selection"]))
         painter.fillRect(bar, QColor(COLORS["outline"]))
         inner = bar.adjusted(2, 2, -2, -2)
         painter.fillRect(inner, QColor(COLORS["input"]))
@@ -151,7 +154,7 @@ class ProgressDelegate(QStyledItemDelegate):
             segment = QRect(max(start, inner.left()), inner.top(), 0, inner.height())
             segment.setRight(min(start + span, inner.right()))
             filled = segment if segment.width() > 0 else QRect()
-        elif status == "Pending":
+        elif status in ("Pending", "Cancelled"):
             filled = QRect()
         else:
             filled = inner
@@ -167,7 +170,7 @@ class ProgressDelegate(QStyledItemDelegate):
 class QueueTree(QTreeWidget):
     """File list that says what to do while it is still empty."""
 
-    EMPTY_HINT = "No files yet.\nDrop documents above, or pick a format and choose files."
+    EMPTY_HINT = "No files yet.\nDrop documents or folders into the box above,\nor choose them there."
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt override
         super().paintEvent(event)
@@ -191,6 +194,10 @@ class PixelBackground(QWidget):
         painter.fillRect(4, 4, 4, 4, QColor(COLORS["dither"]))
         painter.end()
         self._brush = QBrush(tile)
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802 - Qt override
+        """The height it needs; Qt gives the one it would like, and a small window scrolled without a reason."""
+        return self.layout().minimumHeightForWidth(width)
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt override
         painter = QPainter(self)
@@ -247,6 +254,7 @@ class Toast(QLabel):
     def __init__(self, parent: QWidget):
         super().__init__(parent)
         self.setObjectName("toast")
+        self.setTextFormat(Qt.TextFormat.PlainText)
         self.setAccessibleName("Notification")
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._timer = QTimer(self)
@@ -274,6 +282,7 @@ class Toast(QLabel):
 STATUS_COLORS = {
     "Pending": COLORS["muted_foreground"],
     "Converting": COLORS["primary"],
+    "Cancelled": COLORS["muted_foreground"],
     "Converted": COLORS["success_text"],
     "Converted with warnings": COLORS["warning_chip"],
     "Saved": COLORS["success"],

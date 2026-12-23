@@ -1,4 +1,4 @@
-"""Same-extension batch conversion service."""
+"""Batch conversion service."""
 
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
@@ -57,7 +57,7 @@ class BatchConverter:
         on_progress: Callable[[Path, int, int], None] | None = None,
         on_start: Callable[[Path], None] | None = None,
     ) -> BatchConversionResult:
-        """Convert a non-empty batch whose extensions all match.
+        """Convert a non-empty batch of any supported types.
 
         ``on_start`` and ``on_outcome`` are called before and after each file so a caller can show
         progress; ``on_progress(path, done, total)`` follows the pages, slides or sheets inside one.
@@ -69,14 +69,7 @@ class BatchConverter:
         if not paths:
             raise ValueError("Batch must contain at least one file")
 
-        extensions = {path.suffix.lower() for path in paths}
-
-        if len(extensions) != 1:
-            raise ValueError(
-                "All files in a batch must use the same extension"
-            )
-
-        extension = extensions.pop()
+        extension = ", ".join(sorted({path.suffix.lower() for path in paths}))
         outcomes: list[FileConversionOutcome | None] = [None] * len(paths)
         events: SimpleQueue = SimpleQueue()
         workers = 1 if self._process is None else min(len(paths), self._workers or machine.workers())

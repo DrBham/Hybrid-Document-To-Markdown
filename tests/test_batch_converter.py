@@ -52,7 +52,7 @@ def test_batch_converts_same_extension_case_insensitively(tmp_path):
     assert converter.converted_paths == paths
 
 
-def test_batch_rejects_mixed_extensions_before_conversion(tmp_path):
+def test_batch_takes_files_of_several_types_together(tmp_path):
     paths = create_files(tmp_path, "one.pdf", "two.docx")
     converter = SelectiveConverter()
     service = BatchConverter(ConverterRouter({
@@ -60,10 +60,10 @@ def test_batch_rejects_mixed_extensions_before_conversion(tmp_path):
         ".docx": converter,
     }))
 
-    with pytest.raises(ValueError, match="same extension"):
-        service.convert(paths)
+    result = service.convert(paths)
 
-    assert converter.converted_paths == []
+    assert converter.converted_paths == paths
+    assert result.extension == ".docx, .pdf" and len(result.successful) == 2
 
 
 def test_batch_preserves_successes_when_one_file_fails(tmp_path):

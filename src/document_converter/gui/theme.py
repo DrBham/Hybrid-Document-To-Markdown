@@ -30,7 +30,7 @@ COLORS = {
     "input": "#141311",
     "foreground": "#D8D2C5",
     "muted_foreground": "#AAA294",
-    "dim_text": "#7A7368",
+    "dim_text": "#918979",
     "strong_text": "#F0EADC",
     "table_text": "#C8C1B3",
     "math_text": "#D7B98A",
@@ -55,6 +55,34 @@ COLORS = {
 }
 
 
+# For Windows' high-contrast mode: pure tones, every text at least 7:1 on every surface.
+HIGH_CONTRAST = {
+    **dict.fromkeys(("background", "dither", "surface", "surface_alt", "input", "ink", "outline", "shadow",
+                     "scroll_track", "drop_hover", "drop_active", "drop_idle", "row_hover", "surface_hover"), "#000000"),
+    **dict.fromkeys(("foreground", "muted_foreground", "dim_text", "strong_text", "table_text", "border",
+                     "border_hover", "bevel_light", "accent_dark", "primary_dark", "scroll", "scroll_hover"), "#FFFFFF"),
+    **dict.fromkeys(("primary", "primary_hover", "primary_pressed", "primary_light", "math_text", "warning_chip"), "#FFE14D"),
+    **dict.fromkeys(("accent", "accent_hover", "accent_pressed", "accent_light", "success", "success_text"), "#7DFF9B"),
+    "danger": "#FFA08C", "selection": "#003A75",
+}
+
+
+def high_contrast_on() -> bool:
+    """Whether the user has switched on a contrast theme in Windows."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+
+    class HighContrast(ctypes.Structure):
+        _fields_ = [("size", ctypes.c_uint32), ("flags", ctypes.c_uint32), ("scheme", ctypes.c_wchar_p)]
+
+    state = HighContrast(size=ctypes.sizeof(HighContrast))
+    return bool(ctypes.windll.user32.SystemParametersInfoW(0x42, state.size, ctypes.byref(state), 0) and state.flags & 1)
+
+
+if high_contrast_on():
+    COLORS.update(HIGH_CONTRAST)
+
 FONT_FILES = ("PressStart2P-Regular.ttf", "VT323-Regular.ttf")
 
 
@@ -73,6 +101,28 @@ C = COLORS
 APP_STYLESHEET = f"""
 QMainWindow {{
     background-color: {C["background"]};
+}}
+
+QDialog {{
+    background-color: {C["surface"]};
+}}
+
+QMenu {{
+    background-color: {C["surface_alt"]};
+    border: 3px solid {C["outline"]};
+}}
+
+QMenu::item {{
+    padding: 4px 20px;
+}}
+
+QMenu::item:selected {{
+    background-color: {C["selection"]};
+    color: {C["strong_text"]};
+}}
+
+QMenu::item:disabled {{
+    color: {C["dim_text"]};
 }}
 
 QWidget {{
@@ -126,13 +176,9 @@ QPushButton#formatButton:checked {{
     color: {C["strong_text"]};
 }}
 
-QPushButton#formatButton:disabled {{
-    background-color: transparent;
-    color: {C["dim_text"]};
-}}
-
-QPushButton#formatButton:checked:disabled {{
-    background-color: {C["selection"]};
+QPushButton#formatButton:focus {{
+    border-left: 3px solid {C["primary"]};
+    padding-left: 5px;
 }}
 
 QTabWidget::pane {{
@@ -163,11 +209,17 @@ QTabBar::tab:selected {{
     color: {C["primary"]};
 }}
 
-QLabel#errorBanner {{
-    background-color: #302522;
+QTabBar::tab:selected:focus {{
+    border-color: {C["primary"]};
+}}
+
+QFrame#errorBar {{
+    background-color: {C["surface"]};
     border: 3px solid {C["danger"]};
-    color: #E8CFC8;
-    padding: 12px 14px;
+}}
+
+QLabel#errorBanner {{
+    color: {C["strong_text"]};
 }}
 
 QLabel#toast {{
@@ -219,13 +271,13 @@ QPushButton:pressed {{
 
 QPushButton:focus {{
     outline: none;
-    border-color: {C["primary"]};
+    border-color: {C["strong_text"]};
 }}
 
 QPushButton:disabled {{
     background-color: #25231F;
     border-color: #39352F;
-    color: #777166;
+    color: #918979;
 }}
 
 QPushButton#primaryButton {{
@@ -258,10 +310,15 @@ QPushButton#accentButton:pressed {{
     border-color: {C["accent_dark"]} {C["accent_light"]} {C["accent_light"]} {C["accent_dark"]};
 }}
 
+QPushButton#primaryButton:focus, QPushButton#accentButton:focus,
+QPushButton#warningChip:focus, QPushButton#copiedButton:focus {{
+    border-color: {C["strong_text"]};
+}}
+
 QPushButton#primaryButton:disabled, QPushButton#accentButton:disabled {{
     background-color: #25231F;
     border-color: #39352F;
-    color: #777166;
+    color: #918979;
 }}
 
 QPushButton#warningChip {{
@@ -336,6 +393,7 @@ QPlainTextEdit {{
     font-family: "VT323", "Consolas";
     font-size: 21px;
     padding: 10px;
+    placeholder-text-color: {C["muted_foreground"]};
 }}
 
 QTreeWidget {{
@@ -346,6 +404,10 @@ QTreeWidget {{
 QTreeWidget::item {{
     min-height: 40px;
     padding: 2px 8px;
+}}
+
+QTreeWidget::item:focus {{
+    border-bottom: 2px solid {C["primary"]};
 }}
 
 QTreeWidget::item:hover {{
