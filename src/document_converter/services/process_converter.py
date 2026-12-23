@@ -5,18 +5,22 @@ import json
 import math
 import os
 from pathlib import Path
-from shutil import rmtree
+import re
+from secrets import token_hex
+from shutil import disk_usage, rmtree
 import subprocess
 import sys
-from tempfile import mkdtemp
+from tempfile import gettempdir
 from threading import Event, Lock
 from time import monotonic, sleep
+from weakref import finalize
 
 from . import machine
+from .conversion_worker import DISK_FULL
 from ..core.models import ConversionResult, StoredResult
 from ..core.options import ConversionOptions
 
-_KEEP_IN_MEMORY = 4 * 1024 ** 2
+_KEEP_IN_MEMORY = 256 * 1024
 
 
 class ConversionCancelled(RuntimeError):
@@ -28,7 +32,7 @@ class ConversionTimedOut(TimeoutError):
 
 
 class ConversionProcessError(RuntimeError):
-    pass
+    """A failed conversion; its message is written for the user."""
 
 
 class _UsedWorkerFailed(Exception):
@@ -43,6 +47,16 @@ def _patiently(action):
         except PermissionError:
             sleep(0.05)
     return action()
+
+
+def _removed(folder):
+    """Delete the folder of a request; False when a scanner or a parser holds a file in it for too long."""
+    for _ in range(20):
+        rmtree(folder, ignore_errors=True)
+        if not folder.exists():
+            return True
+        sleep(0.05)
+    return False
 
 
 class ProcessConverter:
@@ -69,6 +83,7 @@ class ProcessConverter:
         self.scratch_root = scratch_root
         self._idle = []  # workers waiting for a file; append and pop are safe between threads
         self._preparing = Lock()
+        self._swept = False
 
     def _command(self, request):
         if getattr(sys, "frozen", False):
@@ -80,11 +95,29 @@ class ProcessConverter:
         env = os.environ.copy()
         source_root = str(Path(__file__).resolve().parents[2])
         env["PYTHONPATH"] = source_root + os.pathsep + env.get("PYTHONPATH", "")
-        return subprocess.Popen(
+        worker = subprocess.Popen(
             self._command(request), env=env, stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0,
         )
+        machine.end_with_this_process(worker)
+        return worker
+
+    def _new_folder(self):
+        """A private folder for one request. Its name says which app it belongs to, see ``_sweep``."""
+        # Not mkdtemp: in a folder without write permission it tries two billion names.
+        folder = Path(self.scratch_root or gettempdir()) / f"hybrid-worker-{os.getpid()}-{token_hex(6)}"
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        folder.mkdir(mode=0o700)
+        return folder
+
+    def _sweep(self):
+        """Delete what an app that was killed or lost power left behind: copies of the user's documents."""
+        with suppress(OSError):
+            for folder in list(Path(self.scratch_root or gettempdir()).glob("hybrid-worker-*-*")):
+                owner = re.fullmatch(r"hybrid-worker-(\d{1,9})-[0-9a-f]{12}", folder.name)
+                if owner and not machine.is_running(int(owner[1])):
+                    rmtree(folder, ignore_errors=True)
 
     @staticmethod
     def _tell(worker, message):
@@ -97,6 +130,9 @@ class ProcessConverter:
             worker = self._idle.pop() if self._idle else self._start("-")
             self._tell(worker, {"load": extension})
             self._idle.append(worker)
+        if not self._swept:
+            self._swept = True
+            self._sweep()
 
     def close(self):
         """End the workers that wait for a file."""
@@ -143,31 +179,40 @@ class ProcessConverter:
         """The worker's answer to the request in this folder."""
         limit = self.timeout_seconds * machine.slowness()
         response = folder / "response.json"
-        began = start = monotonic()
-        progress = ()
+        # The time is counted in steps of at most a second, so that the hours a computer
+        # sleeps in the middle of a file do not count.
+        clock, waited, quiet, progress = monotonic(), 0.0, 0.0, ()
         while True:
             ended = worker.poll() is not None
             if response.exists():
                 if response.stat().st_size > 1024 * 1024:
-                    raise ConversionProcessError("Parser returned missing or oversized metadata")
+                    raise ConversionProcessError("The answer of the converter was too large. Split the file into "
+                                                 "smaller ones and convert again.")
                 return json.loads(_patiently(response.read_bytes))
             if ended:
                 if cancelled.is_set():
                     raise ConversionCancelled("Cancelled during conversion")
-                if worker.returncode != 0:
-                    raise ConversionProcessError(
-                        f"Parser process exited with code {worker.returncode}; the file may need more "
-                        "memory than the worker is allowed, or it triggered a parser fault.")
-                raise ConversionProcessError("Parser returned missing or oversized metadata")
-            if cancelled.wait(0.005 if monotonic() - began < 1 else 0.05):
+                if disk_usage(folder).free < 1024 ** 2:
+                    raise ConversionProcessError(DISK_FULL)
+                raise ConversionProcessError(
+                    "The converter stopped unexpectedly at this file. It may be damaged or need more memory than the app "
+                    "may use: open it in its own app, save a new copy or smaller parts, and convert those. "
+                    f"(code {worker.returncode & 0xFFFFFFFF:X})")
+            # An answer is noticed within 2 % of the time it took, at almost no cost for a long file.
+            if cancelled.wait(min(0.25, max(0.005, waited / 50))):
                 raise ConversionCancelled("Cancelled during conversion")
+            now = monotonic()
+            step, clock = min(now - clock, 1.0), now
+            waited, quiet = waited + step, quiet + step
             latest = self._progress(folder)
             if latest and latest != progress:
                 if on_progress is not None and latest[:2] != progress[:2]:
                     on_progress(*latest[:2])
-                start, progress = monotonic(), latest
-            if monotonic() - start >= limit:
-                raise ConversionTimedOut(f"Conversion made no progress for {limit:.0f} seconds")
+                quiet, progress = 0.0, latest
+            if quiet >= limit:
+                raise ConversionTimedOut(
+                    f"Stopped, because nothing of this file was finished for {limit:.0f} seconds. Split it into "
+                    "smaller files, or open it in its own app, save a new copy and convert that.")
 
     def convert(self, source: Path, *, cancelled: Event | None = None, on_progress=None):
         """Convert one file; ``on_progress(done, total)`` follows its pages, slides or sheets."""
@@ -180,39 +225,49 @@ class ProcessConverter:
     def _convert(self, source, cancelled, on_progress, fresh=False):
         if cancelled.is_set():
             raise ConversionCancelled("Cancelled before conversion")
-        folder, worker = Path(mkdtemp(prefix="hybrid-worker-", dir=self.scratch_root)), None
+        folder = worker = answer = None
         try:
-            request = folder / "request.json"
-            request.write_text(json.dumps({"source": str(source.resolve()), "options": asdict(self.options),
-                                           "memory_limit_bytes": self.memory_limit_bytes, "stay": True}), encoding="utf-8")
-            worker, fresh = self._worker_for(request, fresh)
+            try:
+                folder = self._new_folder()
+                request = folder / "request.json"
+                request.write_text(json.dumps(
+                    {"source": str(machine.reachable(source.resolve())), "options": asdict(self.options),
+                     "memory_limit_bytes": self.memory_limit_bytes, "stay": True}), encoding="utf-8")
+            except OSError as exc:
+                raise ConversionProcessError(DISK_FULL if exc.errno == 28 else (
+                    "The app cannot write temporary files. Check that the TEMP folder of your Windows user exists and "
+                    "that you may write there, and convert again.")) from exc
+            try:
+                worker, fresh = self._worker_for(request, fresh)
+            except OSError as exc:
+                raise ConversionProcessError(
+                    "The converter could not be started. A virus scanner may block it, or the computer has no memory "
+                    "left: close other programs, allow this app in the scanner, or extract the zip again.") from exc
             answer = self._wait(worker, folder, cancelled, on_progress)
             if "error" in answer:
                 raise ConversionProcessError(answer["error"])
             output = folder / "document.md"
             size = output.stat().st_size if output.exists() else self.options.max_output_bytes + 1
             if size > self.options.max_output_bytes:
-                raise ConversionProcessError("Parser returned missing or oversized Markdown")
-            facts = source, answer["source_format"]
-            warnings = tuple(answer["warnings"])
+                raise ConversionProcessError("The Markdown of this file is missing or too large. Split the file into "
+                                             "smaller ones and convert again.")
+            facts, warnings = (source, answer["source_format"]), tuple(answer["warnings"])
             if size > _KEEP_IN_MEMORY:
-                result = StoredResult(*facts, output, warnings)
+                result, folder = StoredResult(*facts, output, warnings), None  # the folder goes with the result
             else:
                 result = ConversionResult(*facts, _patiently(output.read_bytes).decode("utf-8"), warnings)
-                try:
-                    _patiently(lambda: rmtree(folder))
-                except OSError:  # the worker still holds a file in it
-                    self._stop(worker)
-                    rmtree(folder)
-            if answer["stays"] and worker.poll() is None:
-                self._idle.append(worker)
-            else:
-                self._stop(worker)
             return result
-        except BaseException as exc:
-            if worker is not None:
-                self._stop(worker)
-            rmtree(folder, ignore_errors=True)
-            if isinstance(exc, ConversionProcessError) and not fresh:
+        except ConversionProcessError as exc:
+            if worker is not None and not fresh and not (answer and answer["final"]):
                 raise _UsedWorkerFailed from exc
             raise
+        finally:
+            if worker is not None and not (answer and answer["stays"]):
+                worker = self._stop(worker)
+            if folder is not None and not _removed(folder):
+                if worker is not None:  # perhaps it holds the file itself
+                    worker = self._stop(worker)
+                if not _removed(folder):  # a result is worth more than a tidy disk
+                    finalize(self, rmtree, folder, ignore_errors=True)
+            if worker is not None:
+                self._idle.append(worker)

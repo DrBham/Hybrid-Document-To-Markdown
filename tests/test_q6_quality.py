@@ -57,17 +57,23 @@ def test_output_contract_rejects_mismatched_format(tmp_path):
         route_broken(tmp_path, result)
 
 
-@pytest.mark.parametrize(
-    "markdown, message",
-    [
-        ("PRESERVEDTABLE" + "A" * 32, "placeholder"),
-        ("\ud800", "UTF-8"),
-    ],
-)
-def test_output_contract_rejects_unsafe_markdown(tmp_path, markdown, message):
-    result = ConversionResult(tmp_path / "source.txt", "txt", markdown)
-    with pytest.raises(ValueError, match=message):
+def test_output_contract_rejects_unresolved_placeholder(tmp_path):
+    result = ConversionResult(tmp_path / "source.txt", "txt", "PRESERVEDTABLE" + "A" * 32)
+    with pytest.raises(ValueError, match="placeholder"):
         route_broken(tmp_path, result)
+
+
+def test_output_contract_repairs_broken_characters_and_removes_control_codes(tmp_path):
+    result = route_broken(tmp_path, ConversionResult(
+        tmp_path / "source.txt", "txt", "half \ud83d whole \ud83d\ude00 \x1b[1mbold\x0cpage\ttab\r\n"))
+    assert result.markdown == "half \ufffd whole \U0001f600 [1mbold page\ttab\r\n"
+    assert len(result.warnings) == 2
+
+
+def test_output_contract_bounds_the_number_of_warnings(tmp_path):
+    result = route_broken(tmp_path, ConversionResult(
+        tmp_path / "source.txt", "txt", "content", tuple(f"picture {number} is broken" for number in range(5000))))
+    assert len(result.warnings) == 201 and result.warnings[-1].startswith("4800 more")
 
 
 def test_output_contract_strips_nul_with_warning(tmp_path):

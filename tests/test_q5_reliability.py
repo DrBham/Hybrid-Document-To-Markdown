@@ -222,7 +222,7 @@ def test_timeout_keeps_batch_running_for_next_file(tmp_path, monkeypatch):
         return [sys.executable, str(script)] if source.endswith("slow.txt") else original(request)
     monkeypatch.setattr(batch._process, "_command", command)
     outcomes = batch.convert([first, second]).outcomes
-    assert "ConversionTimedOut" in outcomes[0].error
+    assert "nothing of this file was finished" in outcomes[0].error
     assert outcomes[1].result.markdown == "next"
 
 

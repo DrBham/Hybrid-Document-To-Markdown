@@ -1,11 +1,11 @@
 """Portable ZIP export of Markdown and deduplicated embedded assets."""
 import base64
 import hashlib
-import os
 import re
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from zipfile import ZipFile, ZIP_DEFLATED
+
+from .markdown_exporter import new_file
 
 
 def rewrite_image_uris(markdown, replace_uri):
@@ -52,9 +52,6 @@ class AssetPackageExporter:
     def export(self, markdown: str, output_path: Path, overwrite: bool = False) -> Path:
         if output_path.suffix.lower() != ".zip":
             raise ValueError("Asset package must have a .zip extension")
-        if output_path.exists() and not overwrite:
-            raise FileExistsError(output_path)
-        temporary = None
         assets = {}
         extensions = {"png": "png", "jpeg": "jpg", "gif": "gif", "webp": "webp",
                       "bmp": "bmp", "tiff": "tiff", "svg+xml": "svg"}
@@ -66,18 +63,8 @@ class AssetPackageExporter:
             assets[name] = data
             return name
         content = rewrite_image_uris(markdown, replace)
-        try:
-            with NamedTemporaryFile(dir=output_path.parent, prefix=".assets-", suffix=".tmp", delete=False) as file:
-                temporary = Path(file.name)
-            with ZipFile(temporary, "w", ZIP_DEFLATED) as archive:
-                archive.writestr("document.md", content.encode("utf-8"))
-                for name, data in assets.items():
-                    archive.writestr(name, data)
-            if overwrite:
-                os.replace(temporary, output_path)
-            else:
-                os.link(temporary, output_path)
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
+        with new_file(output_path, overwrite) as file, ZipFile(file, "w", ZIP_DEFLATED) as archive:
+            archive.writestr("document.md", content.encode("utf-8"))
+            for name, data in assets.items():
+                archive.writestr(name, data)
         return output_path

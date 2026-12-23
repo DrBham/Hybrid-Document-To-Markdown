@@ -12,7 +12,9 @@ from ..core.models import (
 )
 from ..core.router import ConverterRouter
 from . import machine
-from .process_converter import ProcessConverter
+from .process_converter import (
+    ConversionCancelled, ConversionProcessError, ConversionTimedOut, ProcessConverter,
+)
 
 
 class BatchConverter:
@@ -78,28 +80,29 @@ class BatchConverter:
         outcomes: list[FileConversionOutcome | None] = [None] * len(paths)
         events: SimpleQueue = SimpleQueue()
         workers = 1 if self._process is None else min(len(paths), self._workers or machine.workers())
-        with ThreadPoolExecutor(workers) as pool:
-            for index, path in enumerate(paths):
-                pool.submit(self._work, index, path, events)
-            left = len(paths)
-            try:
-                while left:
-                    kind, *event = events.get()
-                    if kind == "done":
-                        index, outcome = event
-                        outcomes[index] = outcome
-                        left -= 1
-                        if on_outcome is not None:
-                            on_outcome(outcome)
-                    elif kind == "start" and on_start is not None:
-                        on_start(*event)
-                    elif kind == "progress" and on_progress is not None:
-                        on_progress(*event)
-            except BaseException:
-                pool.shutdown(wait=False, cancel_futures=True)
-                raise
-            finally:
-                self.close()
+        try:
+            with ThreadPoolExecutor(workers) as pool:
+                try:
+                    for index, path in enumerate(paths):
+                        pool.submit(self._work, index, path, events)
+                    left = len(paths)
+                    while left:
+                        kind, *event = events.get()
+                        if kind == "done":
+                            index, outcome = event
+                            outcomes[index] = outcome
+                            left -= 1
+                            if on_outcome is not None:
+                                on_outcome(outcome)
+                        elif kind == "start" and on_start is not None:
+                            on_start(*event)
+                        elif kind == "progress" and on_progress is not None:
+                            on_progress(*event)
+                except BaseException:
+                    self.cancel()  # nobody waits for the other files any more
+                    raise
+        finally:
+            self.close()  # after the last thread has given its worker back
 
         return BatchConversionResult(
             extension=extension,
@@ -114,6 +117,7 @@ class BatchConverter:
                 if not self._running or machine.memory()[1] > 500 * machine.MIB:
                     self._running += 1
                     break
+            self.close()  # a worker without a file holds memory that the others need
             self._cancelled.wait(0.2)
         else:
             events.put(("done", index, FileConversionOutcome(source_path=path, error="Cancelled before conversion")))
@@ -130,6 +134,8 @@ class BatchConverter:
         try:
             result = (self._process.convert(path, cancelled=self._cancelled, on_progress=inside)
                       if self._process is not None else self._router.convert(path))
+        except (ConversionCancelled, ConversionProcessError, ConversionTimedOut) as exc:  # written for the user
+            return FileConversionOutcome(source_path=path, error=str(exc))
         except Exception as exc:
             return FileConversionOutcome(source_path=path, error=f"{type(exc).__name__}: {exc}")
         return FileConversionOutcome(source_path=path, result=result)

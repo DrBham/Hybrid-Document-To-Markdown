@@ -13,6 +13,8 @@ _INTERNAL_PLACEHOLDER = re.compile(
     r"(?:HYBRIDIMAGE|HYBRIDPAGE|PRESERVEDTABLE|PRESERVED|"
     r"OFFICEBLOCK|OFFICEREFERENCE|EMBEDDEDPART)[A-F0-9]{32}"
 )
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_MOST_WARNINGS = 200
 
 
 def finalize_result(
@@ -40,31 +42,36 @@ def finalize_result(
     if not isinstance(result.markdown, str):
         raise TypeError("Converter markdown must be text")
     source_warnings = tuple(result.warnings)
-    if "\x00" in result.markdown:
-        # NUL breaks Markdown tools; one stray byte must not fail the whole file.
-        result = replace(result, markdown=result.markdown.replace("\x00", ""))
-        source_warnings += ("NUL characters in the source were removed.",)
+    if _CONTROL.search(result.markdown):
+        # They break Markdown tools; one stray byte must not fail the whole file.
+        text = re.sub("[\x0b\x0c]", " ", result.markdown)  # these two keep words apart
+        result = replace(result, markdown=_CONTROL.sub("", text))
+        source_warnings += ("NUL and other control characters in the source were removed.",)
     if _INTERNAL_PLACEHOLDER.search(result.markdown):
         raise ValueError("Markdown contains an unresolved internal placeholder")
 
     try:
         encoded = result.markdown.encode("utf-8")
-    except UnicodeEncodeError as exc:
-        raise ValueError("Markdown is not valid UTF-8 text") from exc
+    except UnicodeEncodeError:  # half of a surrogate pair, from a source that was cut
+        text = result.markdown.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+        result, encoded = replace(result, markdown=text), text.encode("utf-8")
+        source_warnings += ("Broken characters in the source were replaced by \ufffd.",)
     if len(encoded) > max_output_bytes:
         raise ValueError("Markdown exceeds max_output_bytes")
 
-    warnings: list[str] = []
+    warnings: dict[str, None] = {}  # keeps the order, finds repetitions at once
     for warning in source_warnings:
         if not isinstance(warning, str):
             raise TypeError("Converter warnings must be text")
-        normalized = " ".join(warning.split())
-        if normalized and normalized not in warnings:
-            warnings.append(normalized)
+        warnings[" ".join(warning.split())] = None
+    warnings.pop("", None)
+    shown = list(warnings)[:_MOST_WARNINGS]
+    if len(warnings) > len(shown):
+        shown.append(f"{len(warnings) - len(shown)} more notes about this file are not shown.")
 
     return replace(
         result,
         source_path=source,
         source_format=expected_format,
-        warnings=tuple(warnings),
+        warnings=tuple(shown),
     )

@@ -83,7 +83,7 @@ def test_atomic_publish_race_preserves_other_writer(tmp_path, monkeypatch):
     def race(source, destination):
         destination.write_text("other writer")
         raise FileExistsError(destination)
-    monkeypatch.setattr(os, "link", race)
+    monkeypatch.setattr(os, "rename" if os.name == "nt" else "link", race)
     with pytest.raises(FileExistsError):
         MarkdownExporter().export("new", target)
     assert target.read_text() == "other writer"
