@@ -78,8 +78,8 @@ def test_odt_keeps_structure_notes_comments_and_floating_text(tmp_path):
               [("Pictures/a.png", picture.getvalue())])
     markdown = convert(source).markdown
     assert "## Scope" in markdown
-    assert r"Costs **rose** to \<b>5[^1]" in re.sub(" +", " ", markdown)
-    assert "[^1]: Audited" in markdown and "(Rina) Check this" in markdown
+    assert r'Costs **rose** to \<b>5<sup><a href="#footnote-1" id="footnote-ref-1">[1]</a></sup>' in re.sub(" +", " ", markdown)
+    assert '<li id="footnote-1"> Audited ' in markdown and "- (Rina): Check this" in markdown
     assert re.search(r"1\. One\n\s+[*+-] Inner\n2\. Two", markdown)
     assert "In a box" in markdown and "![Red dot](data:image/png;base64," in markdown
     assert "| A | B |\n| --- | --- |\n| 1 |  |" in markdown
@@ -107,7 +107,7 @@ def test_odp_slides_have_titles_and_notes(tmp_path):
 <draw:frame><draw:text-box><text:p>Up 4%</text:p></draw:text-box></draw:frame>
 <presentation:notes><draw:frame presentation:class="notes"><draw:text-box><text:p>Say thanks</text:p></draw:text-box></draw:frame></presentation:notes></draw:page></office:presentation>""")
     markdown = convert(source).markdown
-    assert markdown.index("## Slide 1: Results") < markdown.index("Up 4%") < markdown.index("### Speaker notes") < markdown.index("Say thanks")
+    assert markdown.index("<!-- Slide number: 1 -->\n\n# Results") < markdown.index("Up 4%") < markdown.index("### Notes:") < markdown.index("Say thanks")
 
 
 def test_epub_follows_the_spine_and_embeds_pictures(tmp_path):

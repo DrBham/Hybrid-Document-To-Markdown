@@ -22,8 +22,10 @@ def _reader(kind):
     """
     if kind == ".epub":
         from ..converters.open_documents import epub_to_html as read
-    elif kind in {".odt", ".ods", ".odp"}:
-        from ..converters.open_documents import odf_to_html as read
+    elif kind in {".odt", ".odp"}:
+        from ..converters.open_text import odf_to_html as read
+    elif kind == ".ods":
+        from ..converters.open_sheets import ods_to_xlsx as read
     elif kind in {".doc", ".dot"}:
         from ..converters.legacy_word import doc_to_html as read
     elif kind in {".ppt", ".pps", ".pot"}:

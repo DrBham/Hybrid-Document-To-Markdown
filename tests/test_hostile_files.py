@@ -18,7 +18,6 @@ from pdfminer.cmapdb import CMapDB
 from pptx import Presentation
 
 from document_converter.converters.office_package import DAMAGED, REPAIRED, real_format
-from document_converter.converters.open_documents import NS
 from document_converter.converters.pdf_text import _finish, _literal
 from document_converter.core.models import UnsupportedSource
 from document_converter.core.options import ConversionOptions
@@ -33,6 +32,22 @@ TEXTS = [IMAGE, "\\" + IMAGE, "\\\\" + IMAGE, LINK, "\\[a\\](javascript:alert(1)
          "```\n" + IMAGE, "~~~ " + IMAGE, "&lt;img&gt;", "[a](&#106;avascript:alert(1))", "</pre></table>" + IMAGE, "<javascript:alert(1)>"]
 WORD = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
         'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"')
+
+NS = {
+    "office": "urn:oasis:names:tc:opendocument:xmlns:office:1.0",
+    "style": "urn:oasis:names:tc:opendocument:xmlns:style:1.0",
+    "text": "urn:oasis:names:tc:opendocument:xmlns:text:1.0",
+    "table": "urn:oasis:names:tc:opendocument:xmlns:table:1.0",
+    "draw": "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0",
+    "presentation": "urn:oasis:names:tc:opendocument:xmlns:presentation:1.0",
+    "fo": "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0",
+    "svg": "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0",
+    "chart": "urn:oasis:names:tc:opendocument:xmlns:chart:1.0",
+    "manifest": "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0",
+    "math": "http://www.w3.org/1998/Math/MathML",
+    "xlink": "http://www.w3.org/1999/xlink",
+    "dc": "http://purl.org/dc/elements/1.1/",
+}
 
 
 def unsafe(address):
@@ -237,7 +252,7 @@ def test_open_document_text(tmp_path, text):
             f"</text:note>{html.escape(text[:1])}<text:span></text:span>{html.escape(text[1:])}<office:annotation><dc:creator>{shown}</dc:creator>"
             f"<text:p>{shown}</text:p></office:annotation></text:p>")
     markdown = convert(opened(tmp_path, "a.odt", "text", body)).markdown
-    assert not active(re.sub(r"\[\^1\]:?", "", markdown)) and "a[^1]" in markdown and "\n[^1]: " in markdown
+    assert not active(markdown) and 'id="footnote-ref-1"' in markdown and 'href="#footnote-ref-1"' in markdown
 
 
 def test_sheet_and_part_names(tmp_path):

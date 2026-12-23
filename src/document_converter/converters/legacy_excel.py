@@ -33,6 +33,7 @@ class Sheet:
         self.cells = {}  # (row, column): (value, number format)
         self.formulas, self.arrays = {}, set()  # (row, column): text without "="; the cells whose formula is an array
         self.hidden_rows, self.hidden_columns = set(), []  # the columns as (first, last)
+        self.merges = []  # (first row, first column, last row, last column)
         self.links = []  # (first row, last row, first column, last column, target, place in the target)
         self.comments = {}  # (row, column): (author, text)
         self.objects = []  # (row, column, "picture", bytes or None, description), (.., "chart", names), (.., "text", text)
@@ -166,7 +167,7 @@ def _write_sheet(page, sheet, style, chart, book):
     """Fill one worksheet; returns how many pictures could not be written."""
     from xlsxwriter.url import Url, UrlTypes
     page.xls_strmax = 1 << 31  # XML spreadsheets may hold longer texts than Excel
-    page._prepare_formula = lambda formula, *_: formula  # it is ready; XlsxWriter would look for new functions, slowly
+    page._prepare_formula = lambda formula, *_: formula.removeprefix("=")  # it is ready; XlsxWriter would look for new functions, slowly
 
     steps, linked = 0, set()
     for top, bottom, left, right, target, place in sheet.links:
@@ -194,7 +195,7 @@ def _write_sheet(page, sheet, style, chart, book):
                 value = str(value).upper() if isinstance(value, bool) else value
                 page.write_array_formula(row, column, row, column, formula, look, "" if value is None else value)
             else:
-                page.write_formula(row, column, formula, look, "" if value is None else value)
+                page.write_formula(row, column, "=" + formula, look, "" if value is None else value)
         elif isinstance(value, bool):
             page.write_boolean(row, column, value, look)
         elif isinstance(value, str):
@@ -215,6 +216,7 @@ def _write_sheet(page, sheet, style, chart, book):
         if first <= final:
             page.set_column(first, final, None, None, {"hidden": True})
             column = final + 1
+    page.merge += sheet.merges  # merge_range() would write their first cells again
     for (row, column), (author, text) in sheet.comments.items():
         page.write_comment(row, column, _CONTROL.sub("", text), {"author": _CONTROL.sub("", author)})
 

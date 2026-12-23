@@ -98,7 +98,7 @@ _MAX_OBJECTS = 50
 _MAX_FIELDS = 50  # inside each other
 _KINDS = {".xls": "Excel sheet", ".xlsx": "Excel sheet", ".xlsm": "Excel sheet", ".xlsb": "Excel sheet", ".doc": "Word document",
           ".docx": "Word document", ".docm": "Word document", ".ppt": "PowerPoint presentation", ".pptx": "PowerPoint presentation",
-          ".pptm": "PowerPoint presentation"}
+          ".pptm": "PowerPoint presentation", ".odt": "text document", ".ods": "spreadsheet", ".odp": "presentation"}
 
 
 def _u16(data, position):
@@ -1464,6 +1464,11 @@ def _list_html(items):
     """Nested lists; labels that Markdown cannot count stand as text, as in docx_structure.restore_structure."""
     root, stack = [], []
     for kind, label, level, number, text in items:
+        if kind == "more":  # another paragraph of the item before it
+            while stack and stack[-1][0] > level:
+                stack.pop()
+            (stack[-1][2] if stack else root).append(f"<p>{text}</p>")
+            continue
         native = kind == "ordered" and NATIVE_ORDERED.fullmatch(label)
         custom = kind != "bullet" and not native
         while stack and (stack[-1][0] >= level or custom and stack[-1][1] != number):
