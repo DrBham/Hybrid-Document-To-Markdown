@@ -27,7 +27,8 @@ HEADINGS = ["h1", "h2", "h3", "h4", "h5", "h6"]
 INLINE = re.compile(r"(?:OFFICEINLINE|PRESERVEDSCRIPT)[0-9A-F]{32}")
 # Mammoth reports unknown styles and every drawing detail it skips; none of these hold text.
 HARMLESS = re.compile(r"Unrecognised (paragraph|run) style|(Paragraph|Run|Table) style with ID .* was referenced but not defined"
-                      r"|An unrecognised element was ignored: (v:|office-word:|\{urn:schemas-microsoft-com:|w:tblPrEx|w:smartTagPr)")
+                      r"|An unrecognised element was ignored: (v:|office-word:|\{urn:schemas-microsoft-com:|w:tblPrEx|w:smartTagPr)"
+                      r"|Image of type .* is unlikely to display")  # converter.py redraws such pictures or names them
 # Paragraph text that Markdown would read as a heading, quote, fence, rule or link definition.
 LINE_START = re.compile(r"^((?:HDMLIST[0-9A-F]{32})?\s*)(#{1,6}(?=\s|$)|>|`{3}|~{3}|\[(?=[^\]]*\]:)|(?:=+|-+)(?=\s*$))")
 

@@ -1,6 +1,7 @@
 """Source-order, portability and failure acceptance for contextual media."""
 import base64
 import hashlib
+from io import BytesIO
 import os
 import re
 from zipfile import ZipFile
@@ -183,6 +184,24 @@ def test_unsupported_inline_image_is_disclosed(tmp_path):
     result = EmbeddedMediaDocumentConverter(Base(), Empty()).convert(tmp_path / "fake.docx")
     assert "Unsupported image" in result.markdown
     assert result.warnings and "TOKEN" not in result.markdown
+
+
+def test_metafiles_and_tiff_are_redrawn_as_png():
+    import struct
+    from document_converter.embedded_media.pictures import as_png
+    # A WMF as Office stores it, without a size: a 400 by 200 window with a black box.
+    records = b"".join(struct.pack("<IH", 3 + len(values), function) + struct.pack(f"<{len(values)}h", *values) for function, values in (
+        (0x020B, (0, 0)), (0x020C, (200, 400)), (0x02FC, (0, 0, 0, 0)), (0x012D, (0,)), (0x041B, (150, 300, 50, 100)), (0, ())))
+    wmf = struct.pack("<HHHIHIH", 1, 9, 0x300, 9 + len(records) // 2, 1, 7, 0) + records
+    with Image.open(BytesIO(as_png(wmf))) as drawn:
+        assert drawn.format == "PNG" and drawn.width == 2 * drawn.height
+        assert drawn.convert("L").getpixel((drawn.width // 2, drawn.height // 2)) < 50
+        assert drawn.convert("L").getpixel((3, 3)) > 200
+    tiff = BytesIO()
+    Image.new("CMYK", (4, 4), (0, 255, 255, 0)).save(tiff, "TIFF")
+    with Image.open(BytesIO(as_png(tiff.getvalue()))) as shown:
+        assert shown.format == "PNG" and shown.convert("RGB").getpixel((1, 1))[0] > 200
+    assert as_png(b"wmf") is None and as_png(b"\x1f\x8bbroken") is None
 
 
 def test_contextual_image_budget_is_enforced(tmp_path):

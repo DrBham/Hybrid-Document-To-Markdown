@@ -15,6 +15,7 @@ from lxml import etree
 
 from ..core.models import UnsupportedSource
 from ..embedded_media.converter import MIME_TYPES
+from ..embedded_media.pictures import as_png
 
 NS = {
     "office": "urn:oasis:names:tc:opendocument:xmlns:office:1.0",
@@ -61,7 +62,12 @@ class _Media:
 
     def tag(self, part, alt=""):
         suffix = Path(part).suffix.lower()
-        if part not in self.names or suffix not in MIME_TYPES:
+        if part in self.names and part not in self.saved and (suffix not in MIME_TYPES or suffix in {".tif", ".tiff"}):
+            drawn = as_png(self.archive.read(part))
+            if drawn is not None:
+                self.saved[part] = f"image{len(self.saved) + 1}.png"
+                (self.folder / self.saved[part]).write_bytes(drawn)
+        if part not in self.saved and (part not in self.names or suffix not in MIME_TYPES):
             self.skipped += 1
             return escape(f"[Picture not included: {alt or posixpath.basename(part)}]")
         if part not in self.saved:

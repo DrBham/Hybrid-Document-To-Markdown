@@ -12,6 +12,7 @@ from ..core.base_converter import BaseConverter
 from ..core.models import ConversionResult
 from ..core.options import ConversionOptions
 from .extractor import DocumentImageExtractor, ExtractedImage
+from .pictures import as_png
 
 
 MIME_TYPES = {
@@ -117,12 +118,17 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
 
         def render(data, mime, label, as_html=False):
             nonlocal used
-            if mime not in MIME_TYPES.values():
-                warnings.append(f"Unsupported embedded image type: {mime}. Image could not be rendered.")
-                return "[Unsupported image: " + _safe_alt_text(label) + "]"
             digest = hashlib.sha256(data).hexdigest()
-            seen.add(digest)
             key = (digest, mime)
+            if key not in uri_cache and (mime not in MIME_TYPES.values() or mime == "image/tiff"):
+                drawn = as_png(data)
+                if drawn is not None:
+                    data, mime = drawn, "image/png"
+                    warnings.append("Pictures that browsers cannot show (EMF, WMF, TIFF) were redrawn as PNG.")
+                elif mime not in MIME_TYPES.values():
+                    warnings.append(f"Unsupported embedded image type: {mime}. Image could not be rendered.")
+                    return "[Unsupported image: " + _safe_alt_text(label) + "]"
+            seen.add(digest)
             if key not in uri_cache:
                 expected = 4 * ((len(data) + 2) // 3)
                 if used + expected > self.options.max_output_bytes:
