@@ -185,7 +185,10 @@ def plain_package(source: Path, folder: Path) -> Path:
         copy = folder / ("document" + target)
         with ZipFile(copy, "w", ZIP_DEFLATED) as output:
             for entry in archive.infolist():
-                data = archive.read(entry)
+                try:
+                    data = archive.read(entry)
+                except Exception as exc:
+                    raise UnsupportedSource(DAMAGED) from exc
                 if entry.filename == "[Content_Types].xml":
                     data = _VARIANT_TYPE.sub(_MAIN_TYPE[target], data)
                 if strict and entry.filename.endswith((".xml", ".rels")):

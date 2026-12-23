@@ -18,7 +18,7 @@ from docx.oxml.ns import qn
 from pdfminer.cmapdb import CMapDB
 from pptx import Presentation
 
-from document_converter.converters.office_package import DAMAGED, REPAIRED, real_format
+from document_converter.converters.office_package import DAMAGED, real_format
 from document_converter.converters.pdf_text import _finish, _literal
 from document_converter.core.models import UnsupportedSource
 from document_converter.core.options import ConversionOptions
@@ -521,7 +521,7 @@ def damaged(tmp_path, name, part, change, checksum=True):
 ])
 def test_a_damaged_part_does_not_cost_the_document(tmp_path, name, part, change, checksum, kept):
     result = convert(damaged(tmp_path, name, part, change, checksum))
-    assert kept in result.markdown and REPAIRED in result.warnings
+    assert kept in result.markdown and any("damaged" in warning for warning in result.warnings)
 
 
 def test_a_document_without_readable_parts_is_called_damaged(tmp_path):

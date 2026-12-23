@@ -1,6 +1,7 @@
 """Q6-C P0: Word equations, table headers, and numbering labels."""
 import re
 
+import pytest
 from docx import Document
 from docx.oxml import parse_xml
 from docx.oxml.ns import nsdecls, qn
@@ -553,3 +554,121 @@ def test_inline_code_stays_on_one_line_so_its_tags_stay_text(tmp_path):
     markdown = ConverterRouter().convert(source).markdown
     assert "`a <script>alert(1)</script>`" in markdown and "`b <script>alert(2)</script>`" in markdown
     assert not re.search(r"^\s*<script", markdown, re.M)
+
+
+# --- Labels across list definitions, hidden text, tabs, page numbers ---
+
+
+def indented(document, value, left):
+    paragraph = document.add_paragraph(value)
+    paragraph._p.get_or_add_pPr().append(w_xml(f'<w:ind w:left="{left}"/>'))
+    return paragraph
+
+
+def test_items_of_another_list_nest_by_indent(tmp_path):
+    document = Document()
+    add_numbering(document, 90, [("decimal", "%1.", 1), ("decimal", "%1.%2", 1)], 901)
+    add_numbering(document, 91, [("lowerLetter", "(%1)", 1)], 911)
+    add_numbering(document, 91, [("lowerLetter", "(%1)", 1)], 912, start_override=1)
+    for value, num_id, level, left in (("Terms", 901, 0, 360), ("Meaning:", 901, 1, 720), ("Day", 911, 0, 1440)):
+        numbered(document, value, num_id, level)._p.pPr.append(w_xml(f'<w:ind w:left="{left}"/>'))
+    indented(document, "Still about the day.", 1440)
+    for value, num_id, level, left in (("Cost", 911, 0, 1440), ("Titles", 901, 1, 720), ("Again", 912, 0, 1440), ("Duties", 901, 0, 360)):
+        numbered(document, value, num_id, level)._p.pPr.append(w_xml(f'<w:ind w:left="{left}"/>'))
+    document.add_paragraph("Signed in Jakarta.")
+    markdown = convert(document, tmp_path / "contract.docx").markdown
+    assert markdown.strip() == (
+        "1. Terms\n   - 1.1 Meaning:\n     - (a) Day\n\n       Still about the day.\n\n     - (b) Cost\n"
+        "   - 1.2 Titles\n     - (a) Again\n2. Duties\n\nSigned in Jakarta.")
+
+
+def test_every_number_format_shows_what_word_shows(tmp_path):
+    formats = {"upperLetter": "BB", "lowerRoman": "xxviii", "ordinal": "28th", "ordinalText": "Twenty-eighth",
+               "cardinalText": "Twenty-eight", "decimalZero": "28", "chicago": "§" * 7, "hebrew1": "כח",
+               "chineseCountingThousand": "二十八", "hindiNumbers": "२८", "unknownFormat": "28"}
+    from document_converter.converters.docx_structure import _format
+    assert {name: _format(28, name) for name in formats} == formats
+    assert [_format(value, "lowerLetter") for value in (1, 26, 27, 781)] == ["a", "z", "aa", "781"]
+    assert _format(3, "decimalZero") == "03" and _format(5, "%03d") == "005"
+
+
+def test_numbered_heading_keeps_its_number(tmp_path):
+    document = Document()
+    add_numbering(document, 90, [("decimal", "%1", 1), ("decimal", "%1.%2", 1)], 901)
+    for value, level in (("Aims", 0), ("Scope", 1)):
+        numbered(document, value, 901, level).style = f"Heading {level + 1}"
+    markdown = convert(document, tmp_path / "heading.docx").markdown
+    assert "# 1 Aims\n" in markdown and "## 1.1 Scope" in markdown
+
+
+def test_hidden_text_is_left_out_or_marked(tmp_path):
+    document = Document()
+    paragraph = document.add_paragraph("This stays.")
+    paragraph.add_run("Secret.").font.hidden = True
+    document.add_paragraph("Joined ")._p.get_or_add_pPr().append(w_xml("<w:rPr><w:vanish/></w:rPr>"))
+    document.add_paragraph("line.")
+    path = tmp_path / "hidden.docx"
+    result = convert(document, path)
+    assert result.markdown.strip() == "This stays.\n\nJoined line."
+    assert "Hidden Word text was skipped." in result.warnings
+    from document_converter.core.options import ConversionOptions
+    shown = ConverterRouter(options=ConversionOptions(include_hidden=True)).convert(path)
+    assert "This stays.[Hidden: Secret.]" in shown.markdown and "Hidden Word text was skipped." not in shown.warnings
+
+
+def test_footer_drops_page_numbers_only(tmp_path):
+    document = Document()
+    footer = document.sections[0].footer
+    field(footer.paragraphs[0], "PAGE", "3")
+    line = footer.add_paragraph("Halaman ")
+    field(line, "PAGE", "3")
+    line.add_run(" dari ")
+    field(line, "NUMPAGES", "9")
+    line = footer.add_paragraph("Contract 12")
+    line._p.append(w_xml('<w:r><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/><w:t>Page </w:t></w:r>'))
+    field(line, "PAGE", "3")
+    footer.add_paragraph("Form 7")
+    document.add_paragraph("Body.")
+    markdown = convert(document, tmp_path / "footer.docx").markdown
+    assert markdown.split("## Headers and footers")[1].strip() == "- Contract 12\n- Form 7"
+
+
+def test_tabs_become_columns_or_a_gap(tmp_path):
+    document = Document()
+    for value in ("Name\tCity\tAge", "Budi\tJakarta\t31", "Nama\t: Budi", "Buyer\t\tSeller"):
+        document.add_paragraph(value)
+    markdown = convert(document, tmp_path / "tabs.docx").markdown
+    assert "| Name | City | Age |\n| --- | --- | --- |\n| Budi | Jakarta | 31 |" in markdown
+    assert "\nNama : Budi\n" in markdown and "Buyer\u2003Seller" in markdown
+
+
+def test_table_with_only_pictures_stays(tmp_path):
+    document = Document()
+    document.add_table(1, 2)
+    table = document.add_table(1, 2)
+    (tmp_path / "dot.png").write_bytes(png_bytes(40, 40))
+    table.cell(0, 0).paragraphs[0].add_run().add_picture(str(tmp_path / "dot.png"))
+    markdown = convert(document, tmp_path / "pictures.docx").markdown
+    assert markdown.count("| --- |") == 1 and "<img" in markdown
+
+
+def test_damaged_parts_cost_only_themselves(tmp_path):
+    from document_converter.core.models import UnsupportedSource
+    document = Document()
+    for number in range(300):
+        document.add_paragraph(f"Line {number}.")
+    path = tmp_path / "cut.docx"
+    document.save(path)
+    rewrite(path, lambda name, data: data and (data[:-9000] if name == "word/document.xml" else data[:50] if name == "word/numbering.xml" else data))
+    result = ConverterRouter().convert(path)
+    assert "Line 0.\n\nLine 1." in result.markdown
+    assert any("damaged" in warning for warning in result.warnings)
+    rewrite(path, lambda name, data: data and (b"no" if name == "word/document.xml" else data))
+    with pytest.raises(UnsupportedSource, match="damaged"):
+        ConverterRouter().convert(path)
+
+
+def test_reference_to_a_missing_note_does_not_stop_the_document(tmp_path):
+    document = Document()
+    document.add_paragraph("Text")._p.append(w_xml('<w:r><w:footnoteReference w:id="7"/></w:r>'))
+    assert convert(document, tmp_path / "note.docx").markdown.strip() == "Text"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import posixpath
+import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -87,7 +88,10 @@ class DocumentImageExtractor:
                     owner = base + "/" + filename[:-5]
                     if owner not in archive.namelist():
                         continue
-                    relationships = parse_xml(archive.read(rel_name))
+                    try:
+                        relationships = parse_xml(archive.read(rel_name))
+                    except (ParseError, BadZipFile, zlib.error):
+                        continue
                     lookup = {}
                     for relation in relationships:
                         if relation.get("TargetMode") == "External":
@@ -99,7 +103,7 @@ class DocumentImageExtractor:
                         continue
                     try:
                         owner_xml = parse_xml(archive.read(owner))
-                    except ParseError:
+                    except (ParseError, BadZipFile, zlib.error):
                         continue  # a damaged part only costs its pictures their place in the order
                     for element in owner_xml.iter():
                         for key, value in element.attrib.items():
@@ -113,7 +117,10 @@ class DocumentImageExtractor:
                     original = Path(member).name
                     safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", original)
                     target = output_directory / f"{index:04d}-{safe_name}"
-                    target.write_bytes(archive.read(member))
+                    try:
+                        target.write_bytes(archive.read(member))
+                    except (BadZipFile, zlib.error):
+                        continue  # a damaged picture costs only itself
                     extracted.append(
                         ExtractedImage(target, f"Embedded image: {original}" + (
                             " — " + ", ".join(dict.fromkeys(contexts[member])) if member in contexts else ""

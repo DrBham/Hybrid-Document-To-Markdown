@@ -7,8 +7,11 @@ HTML-to-Markdown conversion so LaTeX and labels are never escaped.
 import posixpath
 import re
 import unicodedata
+import zlib
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import cache
 from io import BytesIO
 from itertools import islice
 from uuid import uuid4
@@ -17,8 +20,10 @@ from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
 from lxml import etree
 
-from ..core.serialization import escape_inline, escape_text, put_back, without_path
+from ..core.models import UnsupportedSource
+from ..core.serialization import escape_inline, escape_text, without_path
 from .local_html_converter import REMOTE_PICTURE, url_scheme
+from .office_package import DAMAGED
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
@@ -32,15 +37,16 @@ LINK_FIELD = re.compile(r"\s*HYPERLINK\b(.*)", re.I | re.S)
 FIELD_ARGUMENT = re.compile(r'"([^"]*)"|([^\s"]+)')
 PAGE_NUMBER = re.compile(r"\d+|[ivxlc]+", re.I)
 CODE_FONTS = {"consolas", "courier", "courier new", "lucida console", "menlo", "monaco", "cascadia code",
-              "cascadia mono", "source code pro", "fira code", "dejavu sans mono", "liberation mono", "jetbrains mono"}
+              "cascadia mono", "sf mono", "roboto mono", "ubuntu mono", "andale mono", "inconsolata", "source code pro", "fira code", "dejavu sans mono", "liberation mono", "jetbrains mono"}
 COURIER = {"courier", "courier new"}
-CODE_LINE = re.compile(r"^( {2,}|\t)\S|[;{}]\s*$|\(\)|[=!<>+-]=|[=-]>| = |^\s*(#|//|\$ |>>> |</?\w)")
+CODE_LINE = re.compile(r"^( {2,}|\t)\S|[;{}]\s*$|\(\)|^\s*[\w.]+\(.*\):?\s*$|[=!<>+-]=|[=-]>| = |^\s*(#|//|\$ |>>> |</?\w)")
 CODE_STYLE = re.compile(r"(source ?|inline ?|html ?|program ?)?(code|listing)( ?(block|snippet|text|listing|example|char))?"
                         r"|(html )?preformatted( text)?( char)?|macro text|verbatim( char)?")
 TOKEN = re.compile(r"HDM(?:LIST|MATH)[0-9A-F]{32}")
-NATIVE_ORDERED = re.compile(r"\d{1,9}[.)]")
+NATIVE_ORDERED = re.compile(r"(?:0|[1-9]\d{0,8})[.)]")  # "01." would lose its zero
 
 
+@cache  # called a million times for a long document
 def w(tag):
     return f"{{{W}}}{tag}"
 
@@ -61,16 +67,63 @@ def a(tag):
     return f"{{http://schemas.openxmlformats.org/drawingml/2006/main}}{tag}"
 
 
-def _parse(data):
+def _parse(data, recover=False):
     probe = data.replace(b"\x00", b"").upper()
     if b"<!DOCTYPE" in probe or b"<!ENTITY" in probe:
         raise ValueError("DTD/entity declarations are unsupported in Office XML")
-    parser = etree.XMLParser(resolve_entities=False, no_network=True, remove_blank_text=False)
+    parser = etree.XMLParser(resolve_entities=False, no_network=True, remove_blank_text=False, recover=recover)
     return etree.fromstring(data, parser)
+
+
+DAMAGE = (BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError, OSError, etree.XMLSyntaxError)
+
+
+def _part(archive, name, damaged):
+    """The root of a part; of a broken one what is still there, or None, and damaged notes it."""
+    try:
+        return _parse(archive.read(name))
+    except DAMAGE:
+        kept = b""
+    try:
+        with archive.open(name) as stream:
+            stream._expected_crc = None  # the text before the damage is still good
+            while block := stream.read(1024):
+                kept += block
+    except DAMAGE:
+        pass
+    try:
+        damaged[name] = _parse(kept, recover=True)
+    except etree.XMLSyntaxError:
+        damaged[name] = None
+    return damaged[name]
 
 
 def _val(node, default=None):
     return default if node is None else node.get(w("val"), default)
+
+
+def _int(value, default=0):
+    """A number from the file, or the default for anything else."""
+    return int(value) if re.fullmatch(r"[+-]?[0-9]{1,9}", value or "") else default
+
+
+UNITS = {None: 1, "pt": 20, "in": 1440, "cm": 567, "mm": 56.7, "pc": 240, "pi": 240}
+
+
+def _twips(value):
+    """A length in twentieths of a point, or None."""
+    match = re.match(r"(-?[0-9]{1,6}(?:\.[0-9]{1,6})?)(pt|in|cm|mm|pc|pi)?", value or "")
+    return None if match is None else round(float(match[1]) * UNITS[match[2]])
+
+
+def _indent(properties):
+    """(left indent, first line relative to it) of paragraph properties; None where not set."""
+    node = None if properties is None else properties.find(w("ind"))
+    if node is None:
+        return None, None
+    hanging = _twips(node.get(w("hanging")))
+    left = _twips(node.get(w("left"), node.get(w("start"))))
+    return left, _twips(node.get(w("firstLine"))) if hanging is None else -hanging
 
 
 @dataclass(frozen=True)
@@ -80,16 +133,29 @@ class _Level:
     text: str
     restart: int | None
     legal: bool
+    style: str | None = None  # the paragraph style linked to this level
+    indent: tuple = (None, None)
+    hidden: bool = False
+    tight: bool = False  # nothing between the label and the text
 
 
 def _level(node):
     restart = node.find(w("lvlRestart"))
+    form = next(node.iter(w("numFmt")), None)  # a custom format stands beside a plain one for older versions
+    fmt = _val(form, "decimal")
+    if fmt == "custom":  # "001, 002, 003, ..."
+        fmt = f"%0{min(len((form.get(w('format')) or '').split(',')[0].strip()), 9)}d"
+    legal, vanish = node.find(w("isLgl")), node.find(f"{w('rPr')}/{w('vanish')}")
     return _Level(
-        start=int(_val(node.find(w("start")), "0")),
-        fmt=_val(node.find(w("numFmt")), "decimal"),
-        text=_val(node.find(w("lvlText")), ""),
-        restart=None if restart is None else int(_val(restart, "1")),
-        legal=node.find(w("isLgl")) is not None and _val(node.find(w("isLgl")), "1") not in {"0", "false"},
+        start=_int(_val(node.find(w("start")))),
+        fmt=fmt,
+        text=_val(node.find(w("lvlText")), "")[:255],
+        restart=None if restart is None else _int(_val(restart), 1),
+        legal=legal is not None and _on(legal),
+        style=_val(node.find(w("pStyle"))),
+        indent=_indent(node.find(w("pPr"))),
+        hidden=vanish is not None and _on(vanish),
+        tight=_val(node.find(w("suff"))) == "nothing",
     )
 
 
@@ -111,45 +177,125 @@ def _roman(value):
     return result
 
 
+# Lists that count with a row of signs and double them after the last one.
+SIGNS = {
+    "chicago": "*†‡§",
+    "russianLower": "абвгдежзиклмнопрстуфхцчшщыэюя",
+    "russianUpper": "АБВГДЕЖЗИКЛМНОПРСТУФХЦЧШЩЫЭЮЯ",
+    "arabicAlpha": "أبتثجحخدذرزسشصضطظعغفقكلمنهوي",
+    "arabicAbjad": "أبجدهوزحطيكلمنسعفصقرشتثخذضظغ",
+    "hebrew2": "אבגדהוזחטיכלמנסעפצקרשת",
+    "thaiLetters": "กขคงจฉชซฌญฎฏฐฑฒณดตถทธนบปผฝพฟภมยรลวศษสหฬอฮ",
+    "ganada": "가나다라마바사아자차카타파하",
+    "chosung": "ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎ",
+    "ideographTraditional": "甲乙丙丁戊己庚辛壬癸",
+    "ideographZodiac": "子丑寅卯辰巳午未申酉戌亥",
+    "aiueo": "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワヲン",
+    "iroha": "イロハニホヘトチリヌルヲワカヨタレソツネナラムウヰノオクヤマケフコエテアサキユメミシヱヒモセスン",
+}
+SIGNS.update(aiueoFullWidth=SIGNS["aiueo"], irohaFullWidth=SIGNS["iroha"])
+DIGITS = {
+    "decimalFullWidth": "０１２３４５６７８９", "decimalFullWidth2": "０１２３４５６７８９",
+    "hindiNumbers": "०१२३४५६७८९", "thaiNumbers": "๐๑๒๓๔๕๖๗๘๙",
+    "ideographDigital": "〇一二三四五六七八九", "taiwaneseDigital": "〇一二三四五六七八九", "koreanDigital": "영일이삼사오육칠팔구",
+}
+# Digits, then the signs for ten, hundred and thousand.
+COUNTING = {
+    **dict.fromkeys(("chineseCounting", "chineseCountingThousand", "taiwaneseCounting", "taiwaneseCountingThousand",
+                     "japaneseCounting", "japaneseDigitalTenThousand"), "〇一二三四五六七八九十百千"),
+    "chineseLegalSimplified": "零壹贰叁肆伍陆柒捌玖拾佰仟", "ideographLegalTraditional": "零壹貳參肆伍陸柒捌玖拾佰仟",
+    "japaneseLegal": "〇壱弐参四五六七八九拾百千", "koreanCounting": "영일이삼사오육칠팔구십백천", "koreanLegal": "영일이삼사오육칠팔구십백천",
+}
+CIRCLED = {"decimalEnclosedCircle": 0x2460, "decimalEnclosedCircleChinese": 0x2460, "decimalEnclosedParen": 0x2474,
+           "decimalEnclosedFullstop": 0x2488}
+ONES = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
+        "eighteen nineteen").split()
+TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+ORDINALS = {"one": "first", "two": "second", "three": "third", "five": "fifth", "eight": "eighth", "nine": "ninth", "twelve": "twelfth"}
+
+
+def _in_words(value):
+    if value < 20:
+        return ONES[value]
+    if value < 100:
+        return TENS[value // 10 - 2] + ("-" + ONES[value % 10] if value % 10 else "")
+    size, name = (1000, "thousand") if value >= 1000 else (100, "hundred")
+    return f"{_in_words(value // size)} {name}" + (" " + _in_words(value % size) if value % size else "")
+
+
+def _counted(value, signs):
+    """Chinese, Japanese and Korean numbers below ten thousand."""
+    digits = [value // size % 10 for size in (1000, 100, 10, 1)]
+    text = "".join((signs[digit] + (signs[12 - place] if place < 3 else "") if digit else signs[0])
+                   for place, digit in enumerate(digits))
+    text = re.sub(f"{signs[0]}+", signs[0], text).strip(signs[0])
+    return text[1:] if 10 <= value < 20 else text
+
+
 def _format(value, fmt):
-    if fmt == "lowerLetter":
-        return _letters(value)
-    if fmt == "upperLetter":
-        return _letters(value).upper()
-    if fmt == "lowerRoman":
-        return _roman(value)
-    if fmt == "upperRoman":
-        return _roman(value).upper()
+    if fmt in {"lowerLetter", "upperLetter"}:
+        return _letters(value) if fmt == "lowerLetter" else _letters(value).upper()
+    if fmt in {"lowerRoman", "upperRoman"}:
+        return _roman(value) if fmt == "lowerRoman" else _roman(value).upper()
+    if fmt.startswith("%0"):
+        return fmt % value
     if fmt == "decimalZero":
         return f"{value:02d}"
     if fmt == "ordinal":
         suffix = "th" if 10 <= value % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(value % 10, "th")
         return f"{value}{suffix}"
+    if fmt in {"cardinalText", "ordinalText"} and 0 <= value < 1000000:
+        words = _in_words(value)
+        if fmt == "ordinalText":
+            before, last = re.fullmatch(r"(.*?)(\w+)", words).groups()
+            words = before + ORDINALS.get(last, last[:-1] + "ieth" if last.endswith("y") else last + "th")
+        return words.capitalize()
+    if fmt == "hex":
+        return f"{value:X}"
+    if fmt == "numberInDash":
+        return f"- {value} -"
+    if fmt == "none":
+        return ""
+    if fmt in SIGNS and 0 < value <= 780:
+        signs = SIGNS[fmt]
+        return signs[(value - 1) % len(signs)] * ((value - 1) // len(signs) + 1)
+    if fmt == "hebrew1" and 0 < value < 400:
+        tens = "" if value % 100 in {15, 16} else " יכלמנסעפצ"[value // 10 % 10].strip()
+        ones = {15: "טו", 16: "טז"}.get(value % 100) or " אבגדהוזחט"[value % 10].strip()
+        return " קרש"[value // 100].strip() + tens + ones
+    if fmt in DIGITS:
+        return "".join(DIGITS[fmt][int(digit)] for digit in str(abs(value)))
+    if fmt in COUNTING and 0 < value < 10000:
+        return _counted(value, COUNTING[fmt])
+    if fmt in CIRCLED and 0 < value <= 20:
+        return chr(CIRCLED[fmt] + value - 1)
     return str(value)
 
 
 class _Numbering:
     """Simulate Word list counters in document order."""
 
-    def __init__(self, root):
-        abstract = {}
-        if root is not None:
-            for node in root.findall(w("abstractNum")):
-                abstract[node.get(w("abstractNumId"))] = {int(level.get(w("ilvl"), "0")): _level(level)
-                                                          for level in node.findall(w("lvl"))}
+    def __init__(self, root, styles=None):
+        abstract, instances = {}, [] if root is None else root.findall(w("num"))
+        for node in [] if root is None else root.findall(w("abstractNum")):
+            abstract[node.get(w("abstractNumId"))] = (
+                {_int(level.get(w("ilvl"))): _level(level) for level in node.findall(w("lvl"))}, _val(node.find(w("numStyleLink"))))
+        definitions = {node.get(w("numId")): _val(node.find(w("abstractNumId"))) for node in instances}
         self.nums = {}
-        if root is not None:
-            for node in root.findall(w("num")):
-                abstract_id = _val(node.find(w("abstractNumId")))
-                levels = dict(abstract.get(abstract_id, {}))
-                starts = {}
-                for override in node.findall(w("lvlOverride")):
-                    index = int(override.get(w("ilvl"), "0"))
-                    if override.find(w("lvl")) is not None:
-                        levels[index] = _level(override.find(w("lvl")))
-                    if override.find(w("startOverride")) is not None:
-                        starts[index] = int(_val(override.find(w("startOverride")), "0"))
-                self.nums[node.get(w("numId"))] = (abstract_id, levels, starts)
+        for node in instances:
+            abstract_id = definitions[node.get(w("numId"))]
+            levels, link = abstract.get(abstract_id, ({}, None))
+            if link and not levels and styles is not None:  # the levels stand with the list style
+                abstract_id = definitions.get(styles.numbering(link, "numbering")[0], abstract_id)
+                levels = abstract.get(abstract_id, ({},))[0]
+            levels, starts = dict(levels), {}
+            for override in node.findall(w("lvlOverride")):
+                index = _int(override.get(w("ilvl")))
+                if override.find(w("lvl")) is not None:
+                    levels[index] = _level(override.find(w("lvl")))
+                if override.find(w("startOverride")) is not None:
+                    starts[index] = _int(_val(override.find(w("startOverride"))))
+            self.nums[node.get(w("numId"))] = (abstract_id, levels, starts)
         self.counters = {}
         self.pending = {}
         self.seen = set()
@@ -178,17 +324,18 @@ class _Numbering:
             if restart is None or (restart != 0 and ilvl < restart):
                 del counters[deeper]
         if level.fmt == "bullet":
-            return "bullet", ""
-        if level.fmt == "none" or not level.text:
-            return "none", ""
+            # Words in place of a bullet, such as "Note:", are text to the reader.
+            words = level.text.strip() if len(re.findall(r"[^\W\d_]", level.text)) > 1 else ""
+            return ("ordered", words) if words else ("bullet", "")
 
         def substitute(match):
             index = int(match.group(1)) - 1
             source = levels.get(index)
-            value = counters.get(index, source.start if source else 1)
-            return str(value) if level.legal or source is None else _format(value, source.fmt)
+            value = counters.get(index, pending.get(index, source.start if source else 1))
+            return str(value) if source is None or level.legal and source.fmt != "none" else _format(value, source.fmt)
 
-        return "ordered", re.sub(r"%([1-9])", substitute, level.text).strip()
+        label = "" if level.hidden else re.sub(r"%([1-9])", substitute, level.text).strip()
+        return ("ordered", label) if label else ("none", "")
 
 
 @dataclass
@@ -201,20 +348,31 @@ class DocxStructure:
     warnings: tuple = ()
     appendix: str = ""
 
-    def label(self, token):
-        """The visible text a token stands for."""
-        return self.lists[token][1] + " " if token in self.lists else self.math.get(token, "")
+    def label(self, token, after=""):
+        """The visible text a token stands for, with the space that parts it from the text after it."""
+        if token not in self.lists:
+            return self.math.get(token, "")
+        kind, label, _, tight = self.lists[token]
+        if kind != "ordered":
+            return "• " if kind == "bullet" else ""
+        # No Markdown block, link, code or HTML from a label.
+        label = re.sub(r"^(?=[#>*+]|-.)", r"\\", escape_text(label, after))
+        return label + ("" if not after or tight and re.match(r"[.,:;)\]\u2013\u2014\u3000-\u9fff]", after) else " ")
 
 
 class _Styles:
     """Style lookups that follow basedOn chains."""
 
     def __init__(self, root):
-        self.nodes = {}
+        self.nodes, self.default, self.flags = {}, None, {}
         for style in ([] if root is None else root.findall(w("style"))):
-            self.nodes[(style.get(w("type"), "paragraph"), style.get(w("styleId")))] = style
+            kind, key = style.get(w("type"), "paragraph"), style.get(w("styleId"))
+            self.nodes[(kind, key)] = style
+            if kind == "paragraph" and style.get(w("default")) in {"1", "true", "on"}:
+                self.default = key
 
     def chain(self, kind, style_id):
+        style_id = style_id or (self.default if kind == "paragraph" else None)
         for _ in range(20):
             style = self.nodes.get((kind, style_id))
             if style is None:
@@ -226,8 +384,8 @@ class _Styles:
         style = self.nodes.get((kind, style_id))
         return "" if style is None else (_val(style.find(w("name")), "") or "").lower()
 
-    def numbering(self, style_id):
-        for style in self.chain("paragraph", style_id):
+    def numbering(self, style_id, kind="paragraph"):
+        for style in self.chain(kind, style_id):
             num = style.find(f"{w('pPr')}/{w('numPr')}")
             if num is not None and num.find(w("numId")) is not None:
                 return _val(num.find(w("numId"))), _val(num.find(w("ilvl")))
@@ -244,15 +402,16 @@ class _Styles:
         for style in self.chain("paragraph", style_id):
             node = style.find(f"{w('pPr')}/{w('outlineLvl')}")
             if node is not None:
-                return int(_val(node, "9"))
+                return _int(_val(node), 9)
         return None
 
-    def bold(self, kind, style_id):
-        for style in self.chain(kind, style_id):
-            node = style.find(f"{w('rPr')}/{w('b')}")
-            if node is not None:
-                return _on(node)
-        return None
+    def flag(self, kind, style_id, tag):
+        """Whether a style switches bold, hidden... on or off, or None."""
+        key = kind, style_id, tag
+        if key not in self.flags:
+            nodes = (style.find(f"{w('rPr')}/{w(tag)}") for style in self.chain(kind, style_id))
+            self.flags[key] = next((_on(node) for node in nodes if node is not None), None)
+        return self.flags[key]
 
 
 def _on(node):
@@ -262,6 +421,8 @@ def _on(node):
 WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
 CAPTION = re.compile(r"^\s*[^\W\d_]{2,20}\.?\s+(?:\d+|[IVXLC]+)(?:[.\-–]\d+)*\s*[.:\-–]", re.I)
 NUMERIC_LABEL = re.compile(r"\d+(?:\.\d+)*\.?")
+SECTION_NAME = re.compile(r"(?:pasal|bab|bagian|lampiran|article|section|chapter|part|annex|appendix|schedule|exhibit) "
+                          r"(?:\d+|[ivxlc]+|[a-z])\.?", re.I)
 
 
 def _texts(paragraph):
@@ -278,9 +439,9 @@ def _run_bold(run, paragraph_style, styles):
         if properties.find(w("b")) is not None:
             return _on(properties.find(w("b")))
         character = _val(properties.find(w("rStyle")))
-        if character and styles.bold("character", character) is not None:
-            return styles.bold("character", character)
-    return bool(styles.bold("paragraph", paragraph_style))
+        if character and styles.flag("character", character, "b") is not None:
+            return styles.flag("character", character, "b")
+    return bool(styles.flag("paragraph", paragraph_style, "b"))
 
 
 def _fully_bold(paragraph, paragraph_style, styles):
@@ -344,7 +505,7 @@ def _heading_level(paragraph, label, styles):
     if not text:
         return None
     outline = None if properties is None else properties.find(w("outlineLvl"))
-    outline = int(_val(outline, "9")) if outline is not None else styles.outline(style)
+    outline = _int(_val(outline), 9) if outline is not None else styles.outline(style)
     if outline is not None and 0 <= outline <= 8:
         return min(outline + 1, 6)
     if len(text) > 120 or len(text.split()) > 12 or text.endswith((".", ":", ";", ",")):
@@ -356,6 +517,8 @@ def _heading_level(paragraph, label, styles):
         if depth > 1 or text.isupper() or title:
             return min(depth + 1, 6)
         return None
+    if emphasized and SECTION_NAME.fullmatch(label or text):
+        return 2
     if label:
         return None
     if title:
@@ -373,7 +536,7 @@ def _strip_bold(paragraph, styles):
         for node in properties.findall(w("b")) + properties.findall(w("bCs")):
             properties.remove(node)
         character = properties.find(w("rStyle"))
-        if character is not None and styles.bold("character", _val(character)):
+        if character is not None and styles.flag("character", _val(character), "b"):
             properties.remove(character)
 
 
@@ -449,35 +612,54 @@ def _replace_equations(root, result):
     return fell_back
 
 
+@dataclass
+class _Item:
+    """A numbered paragraph: its label and where Word puts it."""
+
+    kind: str
+    label: str
+    tight: bool
+    key: str  # the list definition it counts in
+    level: int
+    token: object  # the run that holds its token
+
+
+def _shift(properties, style, styles, level=None, direct=False):
+    """(left indent, first line relative to it) of a paragraph; level is its list level, direct unless its style sets it."""
+    found = [_indent(properties)] + ([level.indent] if direct and level else [])
+    for entry in styles.chain("paragraph", style):
+        found.append(_indent(entry.find(w("pPr"))))
+        if level and not direct and entry.find(f"{w('pPr')}/{w('numPr')}") is not None:
+            found.append(level.indent)
+    left, first = (next((value for value in values if value is not None), 0) for values in zip(*found))
+    return left, first
+
+
 def _label_lists(root, numbering, styles, result):
-    """Replace Word numbering with literal label tokens; return ordered labels per paragraph."""
-    labels, joined = {}, None
+    """Replace Word numbering with literal label tokens; return the numbered paragraphs and the indents of all."""
+    items, shifts = {}, {}
     for paragraph in root.iter(w("p")):
         properties = paragraph.find(w("pPr"))
-        if properties is not None and properties.find(f"{w('rPr')}/{w('del')}") is not None:
-            # Its paragraph mark was deleted, so mammoth joins it to the next paragraph.
-            joined = paragraph if joined is None else joined
-            continue
-        first, joined = (paragraph if joined is None else joined), None
+        style = None if properties is None else _val(properties.find(w("pStyle")))
         num = None if properties is None else properties.find(w("numPr"))
-        if num is not None and num.find(w("numId")) is not None:
+        direct = num is not None and num.find(w("numId")) is not None
+        if direct:
             num_id, ilvl = _val(num.find(w("numId"))), _val(num.find(w("ilvl")))
         else:
-            style = None if properties is None else _val(properties.find(w("pStyle")))
             num_id, ilvl = styles.numbering(style)
             if num is not None and num.find(w("ilvl")) is not None:
                 ilvl = _val(num.find(w("ilvl")))
-        if not num_id or num_id == "0":
-            continue
-        level = int(ilvl or "0")
-        label = numbering.next(num_id, level)
+            elif num_id in numbering.nums:  # the level names its style
+                linked = {level.style: index for index, level in numbering.nums[num_id][1].items() if level.style}
+                ilvl = next((str(linked[entry.get(w("styleId"))]) for entry in styles.chain("paragraph", style)
+                             if entry.get(w("styleId")) in linked), ilvl) if linked else ilvl
+        level = _int(ilvl)
+        label = numbering.next(num_id, level) if num_id and num_id != "0" else None
         if label is None:
+            shifts[paragraph] = _shift(properties, style, styles)
             continue
-        # "List Bullet 2" is its own one-level list; the depth is in the style name.
-        depth = re.fullmatch(r"list (?:bullet|number) ([2-5])", styles.name(
-            None if properties is None else _val(properties.find(w("pStyle")))))
-        if depth and level == 0:
-            level = int(depth.group(1)) - 1
+        key, levels, _ = numbering.nums[num_id]
+        shifts[paragraph] = _shift(properties, style, styles, levels[level], direct)
         if properties is None:
             properties = etree.Element(w("pPr"))
             paragraph.insert(0, properties)
@@ -489,11 +671,72 @@ def _label_lists(root, numbering, styles, result):
         etree.SubElement(disabled, w("numId")).set(w("val"), "0")
         style_node = properties.find(w("pStyle"))
         properties.insert(0 if style_node is None else properties.index(style_node) + 1, disabled)
-        token = "HDMLIST" + uuid4().hex.upper()
-        result.lists[token] = (label[0], label[1], level, num_id)
-        labels[paragraph] = label[1] if label[0] == "ordered" else ""
-        (properties if first is paragraph else first.find(w("pPr"))).addnext(_run(token))
-    return labels
+        if label[0] == "none":
+            continue
+        # "List Bullet 2" is its own one-level list; the depth is in the style name.
+        depth = re.fullmatch(r"list (?:bullet|number) ([2-5])", styles.name(style))
+        if depth and level == 0:
+            level = int(depth.group(1)) - 1
+        token = _run("HDMLIST" + uuid4().hex.upper())
+        properties.addnext(token)
+        items[paragraph] = _Item(*label, levels.get(_int(ilvl)).tight, key, level, token)
+        result.lists[token[0].text] = (*label, 0, items[paragraph].tight)
+    return items, shifts
+
+
+STEP = 100  # twentieths of a point; smaller differences between two indents mean nothing
+
+
+def _nest_lists(root, items, shifts, styles, result):
+    """Set how deep each list item lies, also across list definitions, and find the paragraphs that belong to an item."""
+    places = {}
+    for paragraph in root.iter(w("p")):
+        properties = paragraph.find(w("pPr"))
+        style = None if properties is None else _val(properties.find(w("pStyle")))
+        name, item = styles.name(style), items.get(paragraph)
+        parent = paragraph.getparent()
+        while parent.tag in {w("sdt"), w("sdtContent"), w("customXml"), w("ins"), w("moveTo")}:
+            parent = parent.getparent()
+        # The open items as (list, level, place of the label, place of the text), whether other text came after them,
+        # and the indent of that text.
+        place = places.setdefault(parent, [[], False, 0])
+        stack, broken, usual = place
+        if re.match(r"heading \d|title$|toc \d|table of figures", name) or (style or "").startswith("HDMHeading"):
+            stack.clear()
+            if item is not None and item.kind == "bullet":
+                paragraph.remove(item.token)
+            continue
+        left, first = shifts[paragraph]
+        if item is None:
+            if style == "HDMCode" or not any((node.text or "").strip() for node in paragraph.iter(w("t"))) and \
+                    paragraph.find(f".//{w('drawing')}") is None and paragraph.find(f".//{w('pict')}") is None:
+                continue
+            align = None if properties is None else _val(properties.find(w("jc")))
+            owner = next((index for index in reversed(range(len(stack))) if abs(left - stack[index][3]) <= 2 * STEP), None)
+            if owner is None or broken or left <= usual + STEP or align in {"center", "right", "end"}:
+                place[1:] = True, left
+                continue
+            del stack[owner + 1:]
+            token = "HDMLIST" + uuid4().hex.upper()
+            result.lists[token] = ("inside", "", owner, False)
+            if properties is None:
+                paragraph.insert(0, _run(token))
+            else:
+                properties.addnext(_run(token))
+            continue
+        label = left + first
+        if broken and all(entry[0] != item.key for entry in stack):
+            stack.clear()
+        for index, entry in enumerate(stack):
+            if entry[0] == item.key and entry[1] >= item.level:
+                del stack[index:]
+                break
+        while stack and not (item.level > stack[-1][1] if stack[-1][0] == item.key else
+                             label > stack[-1][2] + STEP or label > stack[-1][2] - STEP and item.level > stack[-1][1]):
+            stack.pop()
+        result.lists[item.token[0].text] = (item.kind, item.label, len(stack), item.tight)
+        stack.append((item.key, item.level, label, left))
+        place[1] = False
 
 
 def _apply_bold_overrides(root):
@@ -510,7 +753,7 @@ def _mark_headings(root, labels, styles):
     for paragraph in root.iter(w("p")):
         if _in(paragraph, {w("tbl"), w("txbxContent"), w("footnote"), w("endnote")}):
             continue
-        level = _heading_level(paragraph, labels.get(paragraph, ""), styles)
+        level = _heading_level(paragraph, labels[paragraph].label if paragraph in labels else "", styles)
         if level is None:
             continue
         _set_style(paragraph, "pPr", "pStyle", f"HDMHeading{level}")
@@ -529,16 +772,129 @@ def _fill_alt_text(root, styles):
             del description.attrib["descr"]
 
 
-def _remove_hidden_runs(root):
-    """Drop w:vanish runs, which Word never shows or prints."""
-    removed = False
+def _hidden(properties):
+    vanish = None if properties is None else properties.find(w("vanish"))
+    return None if vanish is None else _on(vanish)
+
+
+def _remove_hidden_text(root, styles, include_hidden):
+    """Drop hidden text, which Word never shows or prints, or mark it; True when there was some."""
+    if root.find(f".//{w('vanish')}") is None and all(style.find(f".//{w('vanish')}") is None for style in styles.nodes.values()):
+        return False
+    found, end = False, None
     for run in list(root.iter(w("r"))):
         properties = run.find(w("rPr"))
-        vanish = None if properties is None else properties.find(w("vanish"))
-        if vanish is not None and _on(vanish):
-            run.getparent().remove(run)
-            removed = True
-    return removed
+        hidden = _hidden(properties)
+        if hidden is None:
+            paragraph = next((parent for parent in run.iterancestors() if parent.tag == w("p")), None)
+            style = None if paragraph is None else _val(paragraph.find(f"{w('pPr')}/{w('pStyle')}"))
+            character = None if properties is None else _val(properties.find(w("rStyle")))
+            # Two styles that both hide the text show it again.
+            hidden = bool(styles.flag("paragraph", style, "vanish")) != bool(character and styles.flag("character", character, "vanish"))
+        if not hidden:
+            continue
+        shown = [node for node in run if node.tag not in {w("rPr"), w("fldChar"), w("instrText")}]
+        text = any((node.text or "").strip() if node.tag == w("t") else node.tag in {w("drawing"), w("pict"), w("object")} for node in shown)
+        found = found or text
+        if not include_hidden:
+            for node in shown:
+                run.remove(node)
+        elif text:
+            if end is None or run.getprevious() is not end:
+                run.addprevious(_run("[Hidden: "))
+                end = _run("]")
+            run.addnext(end)  # also when it closed the run before this one
+    for row in list(root.iter(w("tr"))) if found and not include_hidden else ():
+        marks = [_hidden(paragraph.find(f"{w('pPr')}/{w('rPr')}")) for paragraph in row.iter(w("p"))]
+        if all(marks) and not any((node.text or "").strip() for node in row.iter(w("t"))):
+            row.getparent().remove(row)
+    return found
+
+
+def _join_paragraphs(root, include_hidden):
+    """Join a paragraph to the next one as Word shows it: its mark is deleted, moved away or hidden, or it is a drop cap."""
+    waiting = {}
+    for paragraph in list(root.iter(w("p"))):
+        content = waiting.pop(paragraph, [])
+        properties = paragraph.find(w("pPr"))
+        mark = None if properties is None else properties.find(w("rPr"))
+        frame = None if properties is None else properties.find(w("framePr"))
+        gone = [] if mark is None else mark.findall(w("del")) + mark.findall(w("moveFrom"))
+        if gone or frame is not None and frame.get(w("dropCap"), "none") != "none" or (
+                not include_hidden and _hidden(mark) and mark.find(w("specVanish")) is None):
+            following = paragraph.getnext()
+            while following is not None and following.tag in {w("bookmarkStart"), w("bookmarkEnd"), w("proofErr")}:
+                following = following.getnext()
+            if following is not None and following.tag == w("p"):
+                content += [child for child in paragraph if child is not properties]
+                waiting[following] = content
+                paragraph.getparent().remove(paragraph)
+                continue
+            for node in gone:  # mammoth would wait for the next paragraph too
+                mark.remove(node)
+        if content:
+            index = 0 if properties is None else 1
+            paragraph[index:index] = content
+
+
+def _drop_dangling_notes(parts):
+    """Take out references to notes that are not there; mammoth stops at them."""
+    for kind in ("footnote", "endnote"):
+        notes = parts.get(f"word/{kind}s.xml")
+        known = set() if notes is None else {note.get(w("id")) for note in notes.iter(w(kind))}
+        for name, part in parts.items():
+            for node in list(part.iter(w(kind + "Reference"))):
+                if node.get(w("id")) not in known or name != "word/document.xml":  # a note in a note could go round
+                    node.getparent().remove(node)
+
+
+def _join_bodies(root):
+    """Some programs write several bodies; mammoth reads one."""
+    first, *others = root.findall(w("body")) or [None]
+    for body in others:
+        first.extend(list(body))
+        root.remove(body)
+
+
+PAGE = "\ue000"  # stands for a page number until its line is written
+PAGE_FIELD = re.compile(r"\s*(?:PAGE|NUMPAGES|SECTIONPAGES)\b", re.I)
+PAGE_TEXT = re.compile(rf"(?:\b(?:pages?|pp?|hal(?:aman)?|hlm|lembar|sheet|seite|p[áa]gina|стр(?:аница)?)\b[.:]?|第)?[\s\-–—(\[|]*{PAGE}"
+                       rf"(?:\s*(?:of|dari|von|de|из|/|-|\||{PAGE})\s*(?:{PAGE}|\d+))?[\s\-–—)\]页頁]*", re.I)
+
+
+def _mark_page_numbers(root):
+    """Put PAGE where a header or footer shows a page number."""
+    for node in list(root.iter(w("fldSimple"))):
+        if PAGE_FIELD.match(node.get(w("instr")) or ""):
+            _splice(node, [_run(PAGE)])
+    fields = []  # [code, whether its result follows]
+    for node in list(root.iter(w("fldChar"), w("instrText"), w("t"), w("pgNum"))):
+        kind = node.get(w("fldCharType"))
+        if node.tag == w("pgNum"):
+            node.tag, node.text = w("t"), PAGE
+        elif node.tag == w("instrText"):
+            if fields:
+                fields[-1][0] += node.text or ""
+        elif kind == "begin":
+            fields.append(["", False])
+        elif node.tag == w("t"):
+            if any(shown and PAGE_FIELD.match(code) for code, shown in fields):
+                node.text = ""
+        elif fields:
+            code, shown = fields[-1]
+            if not shown and PAGE_FIELD.match(code):
+                node.addprevious(_run(PAGE)[0])
+            fields[-1][1] = True
+            if kind == "end":
+                fields.pop()
+
+
+def _without_page_number(text):
+    """A line of a header or footer without its page number."""
+    if PAGE not in text:
+        return text
+    text = PAGE_TEXT.sub(" ", text).strip(" \t|\u00b7\u2022-\u2013\u2014/,")
+    return text if re.search(r"\w", text) else ""
 
 
 def _splice(node, replacements):
@@ -622,15 +978,23 @@ def _unwrap_mammoth_gaps(root):
     for choice in list(root.iter(w("ddList"))):
         entries = [_val(entry, "") for entry in choice.findall(w("listEntry"))]
         selected = choice.find(w("result"))
-        index = int(_val(choice.find(w("default")) if selected is None else selected, "0"))
+        index = _int(_val(choice.find(w("default")) if selected is None else selected))
         run = next((parent for parent in choice.iterancestors() if parent.tag == w("r")), None)
-        if run is not None and index < len(entries):
+        if run is not None and 0 <= index < len(entries):
             run.addprevious(_run(entries[index]))
     for tag, replacement in (("cr", "br"), ("ptab", "tab")):
         for node in root.iter(w(tag)):
             node.tag = w(replacement)
-    for node in list(root.iter(w("softHyphen"))):
-        node.getparent().remove(node)
+    for node in list(root.iter(w("br"))):
+        if node.get(w("type")) in {"page", "column"}:  # mammoth drops it: two words would become one
+            paragraph = next((parent for parent in node.iterancestors() if parent.tag == w("p")), None)
+            nodes = [] if paragraph is None else _own_nodes(paragraph)
+            place = nodes.index(node) if node in nodes else 0
+            if all(any((other.text or "").strip() for other in side) for side in (nodes[:place], nodes[place:])):
+                del node.attrib[w("type")]
+    for node in list(root.iter(w("softHyphen"), w("sym"))):
+        if node.tag == w("softHyphen") or not re.fullmatch(r"[0-9A-Fa-f]{1,6}", node.get(w("char")) or ""):
+            node.getparent().remove(node)
 
 
 def _shorten_contents(root, styles, result):
@@ -649,7 +1013,7 @@ def _shorten_contents(root, styles, result):
                 node.getparent().remove(node)
             dropped = True
         token = "HDMLIST" + uuid4().hex.upper()
-        result.lists[token] = ("bullet", "", int(level.group(1) or 1) - 1, "contents")
+        result.lists[token] = ("bullet", "", int(level.group(1) or 1) - 1, False)
         properties.addnext(_run(token))
     return dropped
 
@@ -672,7 +1036,7 @@ def _mark_code(root, labels, styles):
     def font(run, inherited):
         properties = run.find(w("rPr"))
         if properties is None:
-            return inherited
+            return inherited or ""
         fonts, style = properties.find(w("rFonts")), _val(properties.find(w("rStyle")))
         direct = None if fonts is None else fonts.get(w("ascii"))
         return (direct or styles.font("character", style) or inherited or "").lower()
@@ -683,21 +1047,23 @@ def _mark_code(root, labels, styles):
         if runs:
             properties = paragraph.find(w("pPr"))
             style = None if properties is None else _val(properties.find(w("pStyle")))
-            fonts = [font(run, styles.font("paragraph", style)) for run in runs]
-            paragraphs.append((paragraph, styles.name(style), runs, fonts))
+            inherited = styles.font("paragraph", style)
+            paragraphs.append((paragraph, styles.name(style), runs, [font(run, inherited) for run in runs]))
     mono = [all(name in CODE_FONTS for name in fonts) for *_, fonts in paragraphs]
     by_font = sum(mono) * 2 <= len(mono)  # a document typed in Courier is not all code
-    blocks = []
+    blocks, blank = [], {}
     for (paragraph, name, runs, fonts), coded in zip(paragraphs, mono):
         if paragraph in labels or _in(paragraph, {w("tbl"), w("txbxContent")}) or name.startswith(("heading", "title", "toc")):
             continue
         preformatted = "preformatted" in name
-        if CODE_STYLE.fullmatch(name) and not preformatted:
-            _set_style(paragraph, "pPr", "pStyle", "HDMCode")
-        elif preformatted or by_font and coded:
+        named = CODE_STYLE.fullmatch(name) and not preformatted
+        if named or preformatted or by_font and coded:
             # Courier and pasted web text are also used for prose.
-            doubtful = preformatted or bool(COURIER.intersection(fonts))
-            if blocks and paragraph.getprevious() is blocks[-1][-1][0]:
+            doubtful = not named and (preformatted or bool(COURIER.intersection(fonts)))
+            before = paragraph.getprevious()
+            while before is not None and before.tag == w("p") and not len(before.findall(f".//{w('r')}/*")):
+                before = before.getprevious()  # an empty line
+            if blocks and before is blocks[-1][-1][0]:
                 blocks[-1].append((paragraph, doubtful))
             else:
                 blocks.append([(paragraph, doubtful)])
@@ -706,8 +1072,13 @@ def _mark_code(root, labels, styles):
         # Doubtful text itself has to look like code.
         if not any(doubtful for _, doubtful in block) or (
                 max(map(len, lines)) <= 120 and any(map(CODE_LINE.search, lines))):
-            for paragraph, _ in block:
+            for (paragraph, _), first in zip(block, [True] + [False] * len(block)):
                 _set_style(paragraph, "pPr", "pStyle", "HDMCode")
+                before = paragraph.getprevious()
+                while not first and before.find(f"{w('pPr')}/{w('pStyle')}[@{w('val')}='HDMCode']") is None:
+                    _set_style(before, "pPr", "pStyle", "HDMCode")
+                    before.append(_run(" "))
+                    before = before.getprevious()
     for (paragraph, _, runs, fonts), coded in zip(paragraphs, mono):
         for run, name in zip(runs, fonts):
             named = CODE_STYLE.fullmatch(styles.name(_val(run.find(f"{w('rPr')}/{w('rStyle')}")), "character"))
@@ -719,9 +1090,89 @@ def _mark_code(root, labels, styles):
 
 def _own_text(paragraph):
     """Text of one paragraph without the text boxes anchored in it."""
-    return "".join((node.text or "") if node.tag == w("t") else " "
-                   for node in paragraph.iter(w("t"), w("tab"), w("br"))
-                   if next((p for p in node.iterancestors() if p.tag in {w("p"), w("tabs")}), None) is paragraph)
+    return "".join((node.text or "") if node.tag == w("t") else " " for node in _own_nodes(paragraph))
+
+
+def _own_nodes(paragraph):
+    return [node for node in paragraph.iter(w("t"), w("tab"), w("br"))
+            if next((p for p in node.iterancestors() if p.tag in {w("p"), w("tabs")}), None) is paragraph]
+
+
+def _columns(paragraph, styles):
+    """The cells of a line that tabs part into columns, each a list of runs, and its tab stops; None when it is anything else."""
+    cells = [[]]
+    for child in paragraph:
+        if child.tag in {w("bookmarkStart"), w("bookmarkEnd"), w("proofErr"), w("pPr")}:
+            continue
+        if child.tag != w("r"):
+            return None
+        properties, part = child.find(w("rPr")), None
+        for node in child:
+            if node.tag == w("tab"):
+                if any("".join(run.itertext()).strip() for run in cells[-1]):  # two tabs in a row are one gap
+                    cells.append([])
+                part = None
+            elif node.tag == w("t"):
+                if part is None:
+                    part = etree.Element(w("r"))
+                    if properties is not None:
+                        part.append(deepcopy(properties))
+                    cells[-1].append(part)
+                part.append(deepcopy(node))
+            elif node.tag not in {w("rPr"), w("lastRenderedPageBreak")}:
+                return None
+    texts = ["".join(text for run in cell for text in run.itertext()).strip() for cell in cells]
+    if len(cells) < 3 or any(len(text) > 60 or not re.search(r"\w", text) for text in texts) or \
+            re.fullmatch(r"\(?[\w.]{1,8}[.)]", texts[0]):  # a typed label: an item, not a row
+        return None
+    properties = paragraph.find(w("pPr"))
+    style = None if properties is None else _val(properties.find(w("pStyle")))
+    stops = [] if properties is None else [(node.get(w("val")), node.get(w("pos"))) for node in properties.iter(w("tab"))]
+    return cells, (len(cells), stops, styles.name(style))
+
+
+def _place_tabs(root, items, styles):
+    """Tabs part words: lines with the same three or more columns become a table, any other tab a visible gap or a space."""
+    tables, after = [], None
+    for paragraph in list(root.iter(w("p"))):
+        tabs = [node for node in paragraph.iter(w("tab")) if node.getparent().tag == w("r")]
+        style = _val(paragraph.find(f"{w('pPr')}/{w('pStyle')}"), "")
+        if not tabs or style == "HDMCode":
+            continue
+        name = styles.name(style)
+        plain = style.startswith("HDMHeading") or re.match(r"heading \d|title$|toc \d|table of figures", name)
+        columns = None if plain or paragraph in items or _in(paragraph, {w("tbl")}) else _columns(paragraph, styles)
+        if columns:
+            if tables and paragraph.getprevious() is after and tables[-1][0][1][1] == columns[1]:
+                tables[-1].append((paragraph, columns))
+            else:
+                tables.append([(paragraph, columns)])
+            after = paragraph
+        nodes = _own_nodes(paragraph)
+        before = ""
+        for index, node in enumerate(nodes):
+            if node.tag != w("tab"):
+                before = "" if node.tag == w("br") else before + (node.text or "")
+                continue
+            following = next((other for other in nodes[index + 1:index + 50] if other.tag == w("br") or (other.text or "").strip()), None)
+            following = "" if following is None or following.tag == w("br") else following.text.strip()
+            # "1.", "a)", "Name:" and a bullet stand beside their text; words apart from words are columns.
+            near = plain or not before.strip() or re.search(r"[^\w\s\"'\u201d%]$|^[\d.]+$", before.strip()) \
+                or following[:1] in ":;,.)"
+            node.tag, node.text = w("t"), "" if not following else " " if near else "\u2003" if before[-1:] != "\u2003" else ""
+            node.set(XML_SPACE, "preserve")
+            before += node.text
+    for lines in tables:
+        if len(lines) < 2:
+            continue
+        table = etree.Element(w("tbl"))
+        for _, (cells, _) in lines:
+            row = etree.SubElement(table, w("tr"))
+            for cell in cells:
+                etree.SubElement(etree.SubElement(row, w("tc")), w("p")).extend(cell)
+        lines[0][0].addprevious(table)
+        for paragraph, _ in lines:
+            table.getparent().remove(paragraph)
 
 
 def _points(node):
@@ -732,7 +1183,7 @@ def _points(node):
     dates = "yy" in (node.findtext(f".//{c('formatCode')}") or "").lower()
     joined = {}
     for depth, level in enumerate(levels):
-        values = {int(point.get("idx")): _number(point.findtext(c("v")) or "", dates) for point in level.iter(c("pt"))}
+        values = {_int(point.get("idx")): _number(point.findtext(c("v")) or "", dates) for point in level.iter(c("pt"))}
         if not depth:
             joined = values
             continue
@@ -799,7 +1250,7 @@ def diagram_items(root):
     children = {}
     for link in root.iter(dgm("cxn")):
         if link.get("type", "parOf") == "parOf":
-            children.setdefault(link.get("srcId"), []).append((int(link.get("srcOrd") or 0), link.get("destId")))
+            children.setdefault(link.get("srcId"), []).append((_int(link.get("srcOrd")), link.get("destId")))
     items, seen = [], set()
 
     def visit(node, level):
@@ -808,23 +1259,27 @@ def diagram_items(root):
         seen.add(node)
         if texts[node]:
             items.append((level, texts[node]))
-        for _, child in sorted(children.get(node, [])):
+        for _, child in sorted(children.get(node, []), key=lambda entry: entry[0]):
             visit(child, level + bool(texts[node]))
 
     for point in root.iter(dgm("pt")):
         if point.get("type") == "doc":
-            for _, child in sorted(children.get(point.get("modelId"), [])):
+            for _, child in sorted(children.get(point.get("modelId"), []), key=lambda entry: entry[0]):
                 visit(child, 0)
     for node in order:
         visit(node, 0)
     return items
 
 
-def _place_graphics(root, archive, names, result):
+RELATIONS = "word/_rels/document.xml.rels"
+
+
+def _place_graphics(root, archive, names, result, damaged):
     """Write chart data and SmartArt text after the paragraph that shows them."""
     targets = {}
-    if "word/_rels/document.xml.rels" in names:
-        for entry in _parse(archive.read("word/_rels/document.xml.rels")):
+    relations = _part(archive, RELATIONS, damaged) if RELATIONS in names else None
+    if relations is not None:
+        for entry in relations.iter("{*}Relationship"):
             target = entry.get("Target") or ""
             targets[entry.get("Id")] = target.lstrip("/") if target.startswith("/") else posixpath.normpath("word/" + target)
     unread, done = False, set()
@@ -838,8 +1293,10 @@ def _place_graphics(root, archive, names, result):
         if part in done:
             continue  # shown before
         done.add(part)
-        source = _parse(archive.read(part))
-        blocks = []
+        source, blocks = _part(archive, part, damaged), []
+        if source is None:
+            unread = True
+            continue
         if chart:
             title, rows = chart_rows(source)
             blocks.append(etree.Element(w("p")))
@@ -854,7 +1311,7 @@ def _place_graphics(root, archive, names, result):
         else:
             for level, text in diagram_items(source):
                 token = "HDMLIST" + uuid4().hex.upper()
-                result.lists[token] = ("bullet", "", level, part)
+                result.lists[token] = ("bullet", "", level, False)
                 blocks.append(etree.Element(w("p")))
                 blocks[-1].extend([_run(token), _run(text)])
         for block in reversed(blocks):
@@ -889,20 +1346,24 @@ def _name_linked_pictures(part, name, archive, names):
     return found
 
 
-def _side_parts(archive, names, root, include_hidden):
+def _side_parts(archive, names, root, styles, include_hidden, damaged):
     """Headers, footers and comments live outside document.xml; list them after the body."""
     sections, warnings = [], []
     edges = []
     for name in sorted((n for n in names if re.fullmatch(r"word/(header|footer)\d*\.xml", n)), key=lambda n: ("footer" in n, n)):
-        part = _parse(archive.read(name))
+        part = _part(archive, name, damaged)
+        if part is None:
+            continue
         _resolve_alternates(part)
-        if not include_hidden:
-            _remove_hidden_runs(part)
-        edges += [text for text in map(_own_text, part.iter(w("p"))) if text.strip()]
+        _remove_hidden_text(part, styles, include_hidden)
+        _mark_page_numbers(part)
+        _unwrap_mammoth_gaps(part)
+        edges += [text for text in (_without_page_number(_own_text(paragraph)) for paragraph in part.iter(w("p"))) if text.strip()]
     if edges:
         sections.append("## Headers and footers\n\n" + "\n".join("- " + escape_inline(t) for t in dict.fromkeys(edges)))
         warnings.append("Word headers and footers are listed at the end.")
-    if "word/comments.xml" in names:
+    comments = _part(archive, "word/comments.xml", damaged) if "word/comments.xml" in names else None
+    if comments is not None:
         anchors, active = {}, set()
         for node in root.iter(w("commentRangeStart"), w("commentRangeEnd"), w("t")):
             key = node.get(w("id"))
@@ -917,7 +1378,7 @@ def _side_parts(archive, names, root, include_hidden):
                         anchors[key] = anchors[key][:500] + "…"
                         active.discard(key)
         notes = []
-        for comment in _parse(archive.read("word/comments.xml")).iter(w("comment")):
+        for comment in comments.iter(w("comment")):
             text = " ".join(t for t in map(_own_text, comment.iter(w("p"))) if t.strip())
             if not text.strip():
                 continue
@@ -939,17 +1400,23 @@ def analyze_docx(data, include_hidden=False):
         names = set(archive.namelist())
         if "word/document.xml" not in names:
             return DocxStructure()
-        parts = {name: _parse(archive.read(name)) for name in
+        damaged = {}
+        parts = {name: _part(archive, name, damaged) for name in
                  ("word/document.xml", "word/footnotes.xml", "word/endnotes.xml", "word/styles.xml") if name in names}
-        root, style_root = parts["word/document.xml"], parts.get("word/styles.xml")
-        numbering = _Numbering(_parse(archive.read("word/numbering.xml")) if "word/numbering.xml" in names else None)
-        styles = _Styles(style_root)
+        parts = {name: part for name, part in parts.items() if part is not None}
+        root, style_root = parts.get("word/document.xml"), parts.get("word/styles.xml")
+        if root is None or root.find(w("body")) is None:
+            raise UnsupportedSource(DAMAGED)
         for style in [] if style_root is None else list(style_root.iter(w("style"))):
             if style.get(w("type")) is None:  # optional in the standard, required by mammoth
                 style.set(w("type"), "paragraph")
             if style.get(w("styleId")) is None:
                 style.getparent().remove(style)  # nothing can refer to it
-        appendix, warnings = _side_parts(archive, names, root, include_hidden)
+        styles = _Styles(style_root)
+        numbering = _Numbering(_part(archive, "word/numbering.xml", damaged) if "word/numbering.xml" in names else None, styles)
+        _join_bodies(root)
+        _drop_dangling_notes(parts)
+        appendix, warnings = _side_parts(archive, names, root, styles, include_hidden, damaged)
         result = DocxStructure(appendix=appendix)
 
         hidden, fell_back, linked = False, False, ()
@@ -957,31 +1424,39 @@ def analyze_docx(data, include_hidden=False):
             if name == "word/styles.xml":
                 continue
             _resolve_alternates(part)
-            hidden = (not include_hidden and _remove_hidden_runs(part)) or hidden
+            hidden = _remove_hidden_text(part, styles, include_hidden) or hidden
+            _join_paragraphs(part, include_hidden)
             fell_back = _replace_equations(part, result) or fell_back
             _simplify_link_fields(part)
             linked += _name_linked_pictures(part, name, archive, names)
-        labels = _label_lists(root, numbering, styles, result)
+        items, shifts = _label_lists(root, numbering, styles, result)
         contents = _shorten_contents(root, styles, result)
         _apply_bold_overrides(root)
-        _mark_headings(root, labels, styles)
-        _mark_code(root, labels, styles)
+        _mark_headings(root, items, styles)
+        _mark_code(root, items, styles)
+        _nest_lists(root, items, shifts, styles, result)
         _fill_alt_text(root, styles)
-        unread = _place_graphics(root, archive, names, result)
+        unread = _place_graphics(root, archive, names, result, damaged)
         for name, part in parts.items():
             _unwrap_mammoth_gaps(part)  # after caption detection, which reads SEQ field instructions
+            if name != "word/styles.xml":
+                _place_tabs(part, items, styles)
 
         output = BytesIO()
         with ZipFile(output, "w", ZIP_DEFLATED) as target:
             for info in archive.infolist():
-                part = parts.get(info.filename)
+                part = parts.get(info.filename, damaged.get(info.filename))
+                if part is None and info.filename in damaged:
+                    continue
                 try:
                     payload = archive.read(info.filename) if part is None else \
                         etree.tostring(part, xml_declaration=True, encoding="UTF-8", standalone=True)
-                except BadZipFile:
+                except DAMAGE:
                     continue  # a damaged part, such as a theme; mammoth fails if it needs it
                 target.writestr(info, payload)
         result.package = output.getvalue()
+        if damaged:
+            warnings += ("Parts of this Word file are damaged; text may be missing. Try a fresh copy.",)
         if fell_back:
             warnings += ("Some Word equations could not be converted to LaTeX; their plain text was kept.",)
         if contents:
@@ -991,18 +1466,10 @@ def analyze_docx(data, include_hidden=False):
         if unread:
             warnings += ("Some charts or diagrams have no readable data and were left out.",)
         warnings += linked[:1]
-        if hidden:
+        if hidden and not include_hidden:
             warnings += ("Hidden Word text was skipped.",)
         result.warnings = warnings
         return result
-
-
-def _marker(kind, label):
-    if kind == "bullet":
-        return "-"
-    if kind == "ordered" and NATIVE_ORDERED.fullmatch(label):
-        return label
-    return "- " + label if label else "-"
 
 
 def restore_structure(markdown, structure):
@@ -1037,7 +1504,7 @@ def restore_structure(markdown, structure):
             while index < len(lines) and lines[index].strip() and not start.match(lines[index]):
                 block.append(lines[index])
                 index += 1
-            group.append((labels[match.group(1)], block))
+            group.append((match.group(1), block))
             lookahead = index
             while lookahead < len(lines) and not lines[lookahead].strip():
                 lookahead += 1
@@ -1045,39 +1512,33 @@ def restore_structure(markdown, structure):
                 index = lookahead
             else:
                 break
-        stack = []
-        previous_plain = True
-        top_marker = None
-        rendered = []
-        for (kind, label, level, num_id), block in group:
+        stack, rendered = [], []  # the open items as (depth, column of their text)
+        apart, expected = True, None  # whether a blank line has to follow, and the marker that would go on with the list
+        for token, block in group:
+            kind, label, depth, _ = structure.lists[token]
             if kind == "bullet" and not "".join(block).strip():
                 continue  # an empty bullet
-            native = kind == "ordered" and NATIVE_ORDERED.fullmatch(label)
-            custom = kind != "bullet" and not native
-            # A custom label never nests under another list's items.
-            while stack and (stack[-1][0] >= level or (custom and stack[-1][2] != num_id)):
+            while stack and stack[-1][0] >= depth + (kind == "inside"):
                 stack.pop()
-            if not stack and custom:
-                # A top-level custom label (a., 2.1., [1]) reads best as a labelled paragraph.
-                text = (label + " " if label else "") + block[0]
-                body = [text.rstrip()] + block[1:]
-                rendered.append(("\n\n" if rendered else "") + "\n".join(body))
-                previous_plain = True
-                continue
-            indent = stack[-1][1] if stack else 0
-            marker = _marker(kind, label)
-            if not stack:
-                # A different top-level marker type starts a separate Markdown list.
-                previous_plain = previous_plain or top_marker != marker.startswith("-")
-                top_marker = marker.startswith("-")
-            # Nested blocks align with the list item's content column.
-            width = 2 if marker.startswith("-") else len(marker) + 1
-            body = [" " * indent + marker + " " + block[0]] + [" " * (indent + width) + line.lstrip() for line in block[1:]]
-            rendered.append(("\n\n" if rendered and previous_plain else "\n" if rendered else "") + "\n".join(body))
-            previous_plain = False
-            stack.append((level, indent + width, num_id))
+            column = stack[-1][1] if stack else 0
+            native = kind == "ordered" and NATIVE_ORDERED.fullmatch(label)
+            text = block[0] if native or kind != "ordered" else structure.label(token, block[0]) + block[0]
+            if kind == "inside" or kind == "ordered" and not native and depth == 0:
+                # A label that Markdown cannot count reads best as a paragraph, unless it lies in a list.
+                body, width, plain = text, 0, True
+            else:
+                marker = label if native else "-"
+                body, width, plain = f"{marker} {text}", len(marker) + 1, False
+                if not column:
+                    # Another kind of marker, or a number out of turn, starts a separate Markdown list.
+                    apart = apart or marker != expected
+                    expected = f"{int(label[:-1]) + 1}{label[-1]}" if native else "-"
+            body = [body.rstrip()] + [" " * width + line.lstrip() for line in block[1:]]
+            rendered.append(("" if not rendered else "\n\n" if plain or apart else "\n")
+                            + "\n".join(" " * column + line for line in body))
+            apart = plain
+            if kind != "inside":
+                stack.append((depth, column + width))
         output.append("".join(rendered))
-    markdown = "\n".join(output)
     # Tokens inside tables or HTML blocks keep their label inline.
-    return put_back(markdown, {token: "• " if kind == "bullet" else label + " " if label else ""
-                               for token, (kind, label, *_) in labels.items()})
+    return TOKEN.sub(lambda match: structure.label(match.group(), match.string[match.end():match.end() + 1]), "\n".join(output))

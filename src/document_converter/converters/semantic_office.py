@@ -7,17 +7,19 @@ from pathlib import Path
 from urllib.parse import quote
 from uuid import uuid4
 from dataclasses import replace
+from xml.parsers.expat import ExpatError
 
 import mammoth
 from bs4 import BeautifulSoup, NavigableString, Tag
 
-from ..core.models import ConversionResult
+from ..core.models import ConversionResult, UnsupportedSource
 from ..core.options import ConversionOptions
 from ..core.serialization import ENTITY, escape, escape_inline, fenced, metadata_section, put_back
 from ..embedded_media.placement import ImageCollector
-from .docx_structure import STYLE_MAP, TOKEN, analyze_docx, equation_markdown, restore_structure
+from .docx_structure import DAMAGE, STYLE_MAP, TOKEN, analyze_docx, equation_markdown, restore_structure
 from .local_html_converter import REMOTE_PICTURE, OfficeWriter, escape_syntax, picture_link, protect_scripts, url_scheme
 from .pptx_source import A, R, SlideWriter, picture_data, prepare_pptx
+from .office_package import DAMAGED
 from .office_structure import presentation_structure
 
 SEMANTIC_NOTICE = "Complex tables/notes use semantic HTML to retain merged cells and reference anchors."
@@ -227,7 +229,7 @@ def _to_markdown(soup, held, brackets=False):
     for node in soup.find_all("pre"):
         for line in node.find_all("br"):
             line.replace_with("\n")
-        node.replace_with(_hold("OFFICEBLOCK", fenced(node.get_text()).rstrip("\n"), blocks))
+        node.replace_with(_hold("OFFICEBLOCK", fenced(re.sub(r"[ \t]+$", "", node.get_text(), flags=re.M)).rstrip("\n"), blocks))
     for node in soup.find_all("code"):
         # One line only: a second line starting with "<script>" would open an HTML block, backticks or not.
         for line in node.find_all("br"):
@@ -240,7 +242,9 @@ def _to_markdown(soup, held, brackets=False):
         warnings += ("Unsupported link scheme removed.",)
     for table in soup.find_all("table"):
         cells = [cell for cell in table.find_all(["td", "th"]) if cell.find_parent("table") is table]
-        if len(cells) == 1 and len(cells[0].find_all(["p", "table", *HEADINGS], recursive=False)) > 1:
+        if not table.get_text(strip=True) and table.find("input") is None:
+            table.decompose()
+        elif len(cells) == 1 and len(cells[0].find_all(["p", "table", *HEADINGS], recursive=False)) > 1:
             cells[0].name = "div"  # a frame around text, not data
             table.replace_with(cells[0].extract())
     semantic = False
@@ -271,6 +275,7 @@ def _to_markdown(soup, held, brackets=False):
         markdown = OfficeWriter(bullets="-").convert_soup(page).strip()
     except RecursionError:
         markdown = page.get_text("\n", strip=True)
+    markdown = re.sub(r"\n(?:[ \t]*\n){2,}", "\n\n", markdown)  # paragraphs of spaces and line breaks
     markdown = re.sub(rf"(?: *{line_break})+ *\|", " |", markdown)  # empty lines at the end of a cell
     markdown = re.sub(f" *{line_break} *", "<br>", markdown)
     markdown = re.sub(r"\n*(OFFICEBLOCK[0-9A-F]{32})\n*", lambda match: "\n\n" + blocks[match.group(1)] + "\n\n", markdown)
@@ -289,7 +294,7 @@ def _link_headings(soup, structure, held):
     for heading in soup.find_all(HEADINGS):
         if heading.find_parent("table") is not None:
             continue
-        text = TOKEN.sub(lambda match: structure.label(match.group()), heading.get_text())
+        text = TOKEN.sub(lambda match: structure.label(match.group(), match.string[match.end():]), heading.get_text())
         slug = re.sub(r"[^\w\- ]", "", text.strip().lower()).replace(" ", "-")
         count = used[slug] = used.get(slug, -1) + 1
         headings[heading] = f"{slug}-{count}" if count else slug
@@ -374,14 +379,23 @@ class SemanticOfficeConverter:
 
         @mammoth.images.img_element
         def collect_image(image):
-            with image.open() as stream:
-                data = stream.read()
+            try:
+                with image.open() as stream:
+                    data = stream.read()
+            except (*DAMAGE, KeyError):
+                return {"alt": "[Image unavailable in source]"}
             return {"src": images.add(data, image.content_type, image.alt_text or "Word document image")}
 
         structure = analyze_docx(source.read_bytes(), include_hidden=self.options.include_hidden)
         with (BytesIO(structure.package) if structure.package else source.open("rb")) as stream:
-            result = mammoth.convert_to_html(stream, style_map=STYLE_MAP, include_embedded_style_map=False, convert_image=collect_image)
+            try:
+                result = mammoth.convert_to_html(stream, style_map=STYLE_MAP, include_embedded_style_map=False, convert_image=collect_image)
+            except (*DAMAGE, ExpatError, LookupError, ValueError, TypeError, AttributeError) as exc:  # a broken package
+                raise UnsupportedSource(DAMAGED) from exc
         soup = BeautifulSoup(result.value, "html.parser")
+        for node in soup.find_all("img"):
+            if not node.get("src"):
+                node.replace_with(node.get("alt", ""))
         shown = {node.get("src"): node for node in soup.find_all("img")}
         for index, item in enumerate(images.images):
             node = shown.get(item.token)
