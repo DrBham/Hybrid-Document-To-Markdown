@@ -5,10 +5,13 @@ Run from the repository root with the project virtual environment active:
     python -m pip install pyinstaller
     python tools/build_release.py
 """
+import gzip
 import hashlib
+from io import BytesIO
 import shutil
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -19,6 +22,24 @@ from document_converter import __version__  # noqa: E402
 NAME = "HybridDocToMarkdown"
 BUILD, DIST, RELEASE = ROOT / "build", ROOT / "dist", ROOT / "release"
 
+# Libraries import these for work this app never asks them for. Without them the download
+# is half as large and the app needs less memory. tools/smoke_release.py checks every format.
+UNUSED_MODULES = (
+    "tkinter", "pytest", "_pytest", "unittest", "doctest", "pydoc", "pydoc_data", "pdb", "asyncio", "multiprocessing", "xmlrpc",
+    "ssl", "_ssl", "_hashlib", "_pydecimal", "_pydatetime", "numpy", "cryptography", "defusedxml", "PySide6.QtNetwork",
+    "PySide6.QtSvg", "PIL.ImageQt", "PIL.ImageTk", "PIL.AvifImagePlugin", "PIL._imagingcms", "PIL._imagingft", "PIL._avif",
+    "lxml.html", "lxml.objectify", "lxml.isoschematron", "lxml.doctestcompare",
+)
+# Collected with Qt whether or not something uses them: software OpenGL, translations,
+# network, a second drawing engine, and picture formats other than the built-in PNG.
+UNUSED_FILES = (
+    "PySide6/opengl32sw.dll", "PySide6/translations", "PySide6/plugins/tls", "PySide6/plugins/networkinformation",
+    "PySide6/plugins/generic", "PySide6/plugins/imageformats", "PySide6/plugins/iconengines",
+    "PySide6/plugins/platforms/qdirect2d.dll", "PySide6/plugins/platforms/qminimal.dll", "PySide6/Qt6Network.dll",
+    "PySide6/Qt6Svg.dll", "PySide6/QtNetwork.pyd", "PySide6/QtSvg.pyd", "libcrypto-3.dll", "libcrypto-3-x64.dll",
+    "libssl-3.dll", "libssl-3-x64.dll", "numpy.libs", "pdfminer/cmap",
+)
+
 
 def icon() -> Path:
     from PIL import Image
@@ -28,6 +49,23 @@ def icon() -> Path:
     Image.open(ROOT / "assets" / "branding" / "app-logo.png").save(
         target, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
     )
+    return target
+
+
+def character_maps() -> Path:
+    """pdfminer's 149 character maps in one file: 0.7 MB instead of 6.4 MB in the zip."""
+    import pdfminer
+
+    target = BUILD / "cmaps.tar.xz"
+    target.parent.mkdir(exist_ok=True)
+    with tarfile.open(target, "w:xz", preset=9) as archive:
+        for path in sorted((Path(pdfminer.__file__).parent / "cmap").iterdir()):
+            data = path.read_bytes()
+            if path.suffix == ".gz":  # stored, so that the maps are compressed together
+                data = gzip.compress(gzip.decompress(data), 0, mtime=0)
+            member = tarfile.TarInfo(path.name)
+            member.size = len(data)
+            archive.addfile(member, BytesIO(data))
     return target
 
 
@@ -61,26 +99,27 @@ def build() -> Path:
         "--name", NAME, "--onedir", "--windowed", "--noconfirm", "--clean",
         "--distpath", str(DIST), "--workpath", str(BUILD / "pyinstaller"), "--specpath", str(BUILD),
         "--paths", str(ROOT / "src"), "--icon", str(icon()), "--version-file", str(version_file()),
-        "--add-data", f"{ROOT / 'assets'};assets",
-        # Data files loaded at runtime by parsers (CMaps, templates).
-        "--collect-data", "pdfminer", "--collect-data", "pptx",
+        "--add-data", f"{ROOT / 'assets'};assets", "--add-data", f"{character_maps()};assets",
+        # Data files loaded at runtime by parsers.
+        "--collect-data", "pptx",
         "--collect-binaries", "pypdfium2_raw", "--collect-data", "pypdfium2_raw",
-        "--exclude-module", "tkinter", "--exclude-module", "pytest",
+        *(part for module in UNUSED_MODULES for part in ("--exclude-module", module)),
     ]
     subprocess.run(command, check=True, cwd=ROOT)
     folder = DIST / NAME
-    # Not used by an offline, English-only widgets app: software OpenGL, Qt
-    # translations, network/TLS/touch plugins, and Pillow's AVIF codec.
-    for relative in (
-        "PySide6/opengl32sw.dll", "PySide6/translations", "PySide6/plugins/tls",
-        "PySide6/plugins/networkinformation", "PySide6/plugins/generic",
-        "PIL/_avif.cp313-win_amd64.pyd",
-    ):
+    for relative in UNUSED_FILES:
         target = folder / "_internal" / relative
         if target.is_dir():
             shutil.rmtree(target)
         elif target.exists():
             target.unlink()
+    # The logo is only a window icon there; decoded at full size it would take 5 MB of memory.
+    from PIL import Image
+
+    logo = folder / "_internal" / "assets" / "branding" / "app-logo.png"
+    with Image.open(logo) as picture:
+        small = picture.resize((256, 256), Image.Resampling.LANCZOS)
+    small.save(logo, optimize=True)
     for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(ROOT / name, folder / name)
     return folder

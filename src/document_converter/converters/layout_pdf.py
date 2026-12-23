@@ -8,12 +8,10 @@ import re
 import statistics
 from uuid import uuid4
 
-import pdfplumber
-
 from ..core import progress
 from ..core.models import ConversionResult, PageMediaSlot
 from ..core.serialization import fenced
-from .pdf_speed import read_objects
+from .pdf_speed import pdfplumber, read_objects, unlocked
 from .pdf_regions import _column_regions, _rotated_lines, _sideways_lines, _slanted, _split_columns
 from .pdf_tables import _aligned_tables, _render_table, _stitch_continued_tables, _table_blocks, _TableBlock
 from .pdf_text import (
@@ -548,7 +546,7 @@ class LayoutPdfConverter:
             pdfium_document = pdfium.PdfDocument(str(source))
         except pdfium.PdfiumError:
             pdfium_document = None
-        with pdfplumber.open(source) as document:
+        with pdfplumber.open(unlocked(source, pdfium_document)) as document:
             for number, page in enumerate(document.pages, 1):
                 if number > self.options.max_pdf_pages:
                     raise ValueError("PDF exceeds max_pdf_pages")

@@ -1,7 +1,15 @@
 """The faster PDF reader must return exactly what pdfplumber and pdfminer return."""
+from hashlib import md5
 from importlib.util import find_spec, module_from_spec
+import os
+from pathlib import Path
 import random
+import subprocess
+import sys
+import tempfile
 
+from pdfminer.arcfour import Arcfour
+from pdfminer.cmapdb import CMapDB
 from pdfminer.psparser import PSBaseParser
 import pdfplumber
 from pdfplumber.page import Page
@@ -136,3 +144,43 @@ def test_table_cells_are_those_of_pdfplumber(seed):
     cells += [(a, b, c - 2, d) for a, b, c, d in cells if draw.random() < 0.05]
     assert pdf_tables._nested(cells) == any(
         a != b and b[0] - 1 < a[0] and a[2] < b[2] + 1 and b[1] - 1 < a[1] and a[3] < b[3] + 1 for a in cells for b in cells)
+
+
+def locked(path):
+    """The same page, encrypted with RC4 for everyone to open: an empty user password."""
+    padding = bytes.fromhex("28BF4E5E4E758A4164004E56FFFA01082E2E00B6D0683E802F0CA9FE6453697A")
+    owner, number = Arcfour(md5(padding).digest()[:5]).process(padding), bytes(16)
+    key = md5(padding + owner + (0xFFFFFFFC).to_bytes(4, "little") + number).digest()[:5]
+    text = b"BT /F1 12 Tf 50 700 Td (Locked but readable) Tj ET"
+    secret = Arcfour(md5(key + (4).to_bytes(3, "little") + bytes(2)).digest()[:10]).process(text)
+    pdf(path, [secret])
+    entry = b"/Encrypt << /Filter /Standard /V 1 /R 2 /P -4 /O <%s> /U <%s> >> /ID [<%s> <%s>] " % (
+        owner.hex().encode(), Arcfour(key).process(padding).hex().encode(), *[number.hex().encode()] * 2)
+    path.write_bytes(path.read_bytes().replace(b"/Root 1 0 R", entry + b"/Root 1 0 R"))
+    return path
+
+
+def test_encrypted_pdf_is_read_without_a_cipher_library(tmp_path):
+    source = locked(tmp_path / "x.pdf")
+    code = ("import sys; from pathlib import Path; from document_converter.core.router import ConverterRouter; "
+            "result = ConverterRouter().convert(Path(sys.argv[1])); print(result.markdown); "
+            "assert not hasattr(sys.modules['cryptography'], '__file__')")
+    done = subprocess.run([sys.executable, "-c", code, str(source)], capture_output=True, text=True, env={
+        **os.environ, "PYTHONPATH": str(Path(__file__).parents[1] / "src")})
+    assert "Locked but readable" in done.stdout, done.stderr
+
+
+def test_packed_character_maps_are_those_of_pdfminer(tmp_path, monkeypatch):
+    from tools import build_release
+    monkeypatch.setattr(build_release, "BUILD", tmp_path)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    names = "90ms-RKSJ-H", "to-unicode-Adobe-Japan1", "UniGB-UTF16-V"
+    expected = [vars(CMapDB._load_data(name)) for name in names]
+    monkeypatch.setattr(pdf_speed, "CMAPS", build_release.character_maps())
+    monkeypatch.setenv("CMAP_PATH", "")
+    for name, facts in zip(names, expected):
+        packed = vars(CMapDB._load_data(name))
+        assert (tmp_path / f"{name}.json.gz").exists()
+        assert {k: v for k, v in packed.items() if k[:2] != "__"} == {k: v for k, v in facts.items() if k[:2] != "__"}
+    with pytest.raises(CMapDB.CMapNotFound):
+        CMapDB._load_data("../x")

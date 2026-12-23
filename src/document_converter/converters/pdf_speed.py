@@ -1,20 +1,40 @@
-"""The same PDF page objects as pdfplumber, several times faster.
+"""The same PDF page objects as pdfplumber, several times faster and with less to load.
 
 pdfminer reads a content stream one token per method call and pdfplumber copies every
 character attribute by attribute. Here one regular expression reads the stream and a
 character becomes its pdfplumber dictionary directly. The results are the same; see
 tests/test_pdf_speed.py.
 """
+from io import BytesIO
+import os
+from pathlib import Path
 import re
+import sys
+import tarfile
+import tempfile
+from types import ModuleType
 
+# pdfminer imports a large cipher library for encrypted files. PDFium decrypts those here,
+# see unlocked(), so an empty stand-in saves memory, start-up time and 5 MB of download.
+for _name in ("cryptography", "cryptography.hazmat", "cryptography.hazmat.backends", "cryptography.hazmat.primitives",
+              "cryptography.hazmat.primitives.ciphers"):
+    sys.modules.setdefault(_name, ModuleType(_name)).__dict__.setdefault("default_backend", None)
+sys.modules[_name].__dict__.update({key: sys.modules[_name].__dict__.get(key) for key in ("Cipher", "algorithms", "modes")})
+
+from pdfminer.cmapdb import CMapDB
 from pdfminer.layout import LTContainer
 from pdfminer.pdffont import PDFUnicodeNotDefined
 from pdfminer.pdfinterp import LITERALS_ASCII85_DECODE, PDFPageInterpreter
 from pdfminer.pdftypes import PDFStream, resolve1, stream_value
 from pdfminer.psparser import KWD, LIT, PSBaseParser, PSKeyword, literal_name
+import pdfplumber
 from pdfplumber.page import PDFPageAggregatorWithMarkedContent, fix_fontname_bytes
 from pdfplumber.utils import resolve_and_decode
 from pdfplumber.utils.exceptions import PdfminerException
+from pypdfium2 import raw as pdfium
+
+# The release packs pdfminer's character maps into one file a tenth of their size.
+CMAPS = Path(getattr(sys, "_MEIPASS", "")) / "assets" / "cmaps.tar.xz"
 
 _TOKEN = re.compile(rb"""[\s\x00]*+(?:
     ((?:[-+]\d*+|\d++)(?!\.))            # 1 integer
@@ -228,6 +248,33 @@ def _quick_token(self):
 
 
 PSBaseParser.nexttoken = _quick_token
+
+
+_load_data = CMapDB._load_data.__func__
+
+
+def _load_packed(cls, name):
+    """CMapDB._load_data; it finds a map of the packed file in the folder for temporary files."""
+    if CMAPS.is_file():
+        os.environ["CMAP_PATH"] = folder = tempfile.gettempdir()
+        with tarfile.open(CMAPS) as archive:
+            for member in archive:
+                if member.name == f"{name}.json.gz":
+                    archive.extract(member, folder, filter="data")
+                    break
+    return _load_data(cls, name)
+
+
+CMapDB._load_data = classmethod(_load_packed)
+
+
+def unlocked(source, document):
+    """What pdfminer reads: the file, or a decrypted copy when ``document``, open in PDFium, is encrypted."""
+    if document is None or pdfium.FPDF_GetSecurityHandlerRevision(document) < 0:
+        return source
+    copy = BytesIO()
+    document.save(copy, flags=pdfium.FPDF_REMOVE_SECURITY)
+    return copy
 
 
 class _Interpreter(PDFPageInterpreter):
