@@ -350,6 +350,7 @@ class MainWindow(QMainWindow):
                     pdf_mode="images",
                     metadata_mode="omit",
                     encoding="auto",
+                    text_mode="readable",
                 )
             )
         )

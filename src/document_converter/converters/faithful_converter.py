@@ -11,6 +11,7 @@ from ..core.encoding import declared_encoding, decode_text
 from ..core.models import ConversionResult, UnsupportedSource
 from ..core.options import ConversionOptions
 from ..core.serialization import TAG_LIKE, escape_inline, escape_tags_outside_fences, fenced, markdown_link, metadata_section, note_lists, table
+from . import plain_text
 
 XML_ENCODING = re.compile(rb"^(?:\xef\xbb\xbf)?<\?xml[^>]*?encoding\s*=\s*[\"']([A-Za-z0-9_.:-]+)")
 
@@ -66,12 +67,16 @@ class FaithfulConverter:
             markdown = fenced(text, suffix[1:])
         elif suffix in {".csv", ".tsv"}:
             markdown, warnings = self._csv(text, "\t" if suffix == ".tsv" else None)
+        elif self.options.text_mode == "readable" and (delimiter := plain_text.delimiter(text)):
+            markdown, warnings = self._csv(text, delimiter)
         else:
             markdown = text
             # Text is kept exactly; an unclosed fence would render the rest as code.
             if len(re.findall(r"^ {0,3}(?:```|~~~)", text, re.M)) % 2:
                 warnings += ("The text has an unclosed ``` or ~~~ line; Markdown viewers show everything after it as code.",)
-            if self.options.text_mode == "prose":
+            if self.options.text_mode == "readable":
+                markdown = plain_text.readable(text)
+            elif self.options.text_mode == "prose":
                 paragraphs = re.split(r"\n[ \t]*\n", text.replace("\r\n", "\n").replace("\r", "\n"))
                 markdown = "\n\n".join(" ".join(line.strip() for line in paragraph.splitlines()) for paragraph in paragraphs if paragraph.strip())
                 warnings += ("Explicit prose mode normalizes whitespace; use preserve mode for code, logs and exact formatting.",)

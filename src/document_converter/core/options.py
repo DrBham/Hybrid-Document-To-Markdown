@@ -24,8 +24,8 @@ class ConversionOptions:
     def __post_init__(self):
         if self.media_placement not in {"context", "appendix"}:
             raise ValueError("media_placement must be context or appendix")
-        if self.text_mode not in {"preserve", "prose"}:
-            raise ValueError("text_mode must be preserve or prose")
+        if self.text_mode not in {"preserve", "prose", "readable"}:
+            raise ValueError("text_mode must be preserve, prose or readable")
         if self.pdf_mode not in {"pages", "images", "text"}:
             raise ValueError("pdf_mode must be pages, images or text")
         if self.pdf_columns not in {"auto", 1, 2}:
