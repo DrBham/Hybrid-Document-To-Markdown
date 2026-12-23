@@ -16,24 +16,24 @@ _GAP = WORD_GAP["x_tolerance_ratio"]
 _UPRIGHT, _X0, _DOWN = itemgetter("upright"), itemgetter("x0"), itemgetter("top", "bottom")
 
 
-def _levels(values):
-    """The number of the line each position is on; a step of more than 3 points starts a new line."""
+def _levels(values, step=3):
+    """The number of the line each position is on; a larger step than this many points starts a new line."""
     numbers, number, last = {}, 0, None
     for value in sorted(set(values)):
-        if last is not None and value > last + 3:
+        if last is not None and value > last + step:
             number += 1
         numbers[value] = number
         last = value
     return numbers
 
 
-def _group(chars):
+def _group(chars, line_step=3):
     """The characters of each word."""
     found = []
     for upright, group in groupby(chars, _UPRIGHT):
         group = list(group)
         across, start, end = ("top", "x0", "x1") if upright else ("x0", "top", "bottom")
-        levels = _levels([c[across] for c in group])
+        levels = _levels([c[across] for c in group], line_step)
         rows = {}
         for c in group:
             rows.setdefault(levels.get(c[across], 0), []).append(c)
@@ -50,7 +50,7 @@ def _group(chars):
                     continue
                 first, position = c[start], c[across]
                 if word:
-                    gap, step = (_GAP * size, 3) if upright else (3, _GAP * size)
+                    gap, step = (_GAP * size, line_step) if upright else (3, _GAP * size)
                     if first < before or first > last + gap or abs(position - line) > step:
                         found.append(word)
                         word = []
@@ -65,10 +65,10 @@ def _word_text(word):
     return "".join([LIGATURES.get(c["text"], c["text"]) for c in word])
 
 
-def text_words(chars):
+def text_words(chars, line_step=3):
     """``extract_words(**WORD_GAP)`` of these characters."""
     found = []
-    for word in _group(chars):
+    for word in _group(chars, line_step):
         first = word[0]
         x0, x1 = min([c["x0"] for c in word]), max([c["x1"] for c in word])
         top, bottom = min([c["top"] for c in word]), max([c["bottom"] for c in word])
@@ -79,12 +79,12 @@ def text_words(chars):
     return found
 
 
-def text_lines(chars):
+def text_lines(chars, line_step=3):
     """``extract_text_lines(layout=False, strip=False, **WORD_GAP)`` of a page with these characters."""
     if any("\n" in c["text"] and not c["text"].isspace() for c in chars):
         return chars_to_textmap(chars, layout_bbox=(0, 0, 0, 0), **WORD_GAP).extract_text_lines(strip=False)
-    words = [(min([c["top"] for c in word]), word) for word in _group(chars)]
-    levels = _levels([top for top, _word in words])
+    words = [(min([c["top"] for c in word]), word) for word in _group(chars, line_step)]
+    levels = _levels([top for top, _word in words], line_step)
     found = []
     for _level, line in groupby(words, key=lambda entry: levels.get(entry[0], 0)):
         text, held = "", []

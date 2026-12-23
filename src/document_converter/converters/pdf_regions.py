@@ -3,6 +3,7 @@ import math
 import statistics
 
 from .pdf_text import _literal
+from .pdf_words import text_lines
 
 
 def _side_lines(words):
@@ -86,6 +87,17 @@ def _bands(words, gutter, edge, top, bottom, word_space):
     return found
 
 
+def _aligned(lines, edge):
+    """Whether these lines start at the edge, or hang from numbers that stand there."""
+    starts = [line[0] for line in lines.values()]
+    at_edge = sum(abs(x - edge) <= 1.6 for x in starts)
+    if 5 * at_edge >= 2 * len(starts):
+        return True
+    outside = sum(x < edge - 1.6 for x in starts)
+    hanging = max((sum(abs(x - other) <= 1.6 for x in starts) for other in starts if other > edge + 1.6), default=0)
+    return 7 * at_edge >= len(starts) and 10 * outside <= len(starts) and 5 * (at_edge + hanging) >= 3 * len(starts)
+
+
 def _middle_gutter(words, left, right):
     """The x near the middle where the most text rows have a clear 5 pt gap with text close on either side."""
     rows: dict[int, list] = {}
@@ -151,7 +163,7 @@ def _column_boxes(words, left, right, top, bottom, depth=0):
     middle = _middle_gutter(words, left, right)
     if middle is not None:
         choices.append((middle, None))
-    best, score = None, 0
+    scored = []
     for gutter, edge in choices:
         bands = _bands(words, gutter, edge, top, bottom, word_space)
         kept = 0
@@ -162,15 +174,17 @@ def _column_boxes(words, left, right, top, bottom, depth=0):
             before, after = (_side_lines([w for w in inside if keep(w)]) for keep in (
                 lambda w: w["x1"] <= gutter, lambda w: w["x0"] >= gutter))
             if edge is not None or depth:
-                aligned = edge is None or 5 * sum(abs(line[0] - edge) <= 1.6 for line in after.values()) >= 2 * len(after)
-                if not (aligned and _is_prose(before) and _is_prose(after)):
+                if not ((edge is None or _aligned(after, edge)) and _is_prose(before) and _is_prose(after)):
                     continue
             kept += min(len(before), len(after))
-        if kept > score:
-            best, score = (gutter, bands), kept
-    if best is None:
+        if kept:
+            scored.append((kept, gutter, bands))
+    if not scored:
         return whole
-    gutter, bands = best
+    kept, gutter, bands = max(scored, key=lambda choice: choice[0])
+    # The numbers of a list stand apart from its text: cut in front of them.
+    _kept, gutter, bands = min((choice for choice in scored if choice[0] >= 0.7 * kept and gutter - 45 < choice[1] <= gutter),
+                               key=lambda choice: choice[1])
     boxes = []
     for start, end, split in bands:
         inside = [w for w in words if start <= (w["top"] + w["bottom"]) / 2 < end]
@@ -185,29 +199,70 @@ def _column_boxes(words, left, right, top, bottom, depth=0):
     return boxes
 
 
+def _is_text_columns(words, bbox):
+    """Whether a suspected table is running text in columns: long stretches of close lines on every side."""
+    x0, top, x1, bottom = bbox
+    words = [w for w in words if x0 <= (w["x0"] + w["x1"]) / 2 <= x1 and top <= (w["top"] + w["bottom"]) / 2 <= bottom]
+    boxes = _column_boxes(words, x0 - 1, x1 + 1, top - 1, bottom + 1)
+    running = 0
+    for left, right, start, end in boxes:
+        lines: dict[int, list] = {}
+        for w in words:
+            if left <= (w["x0"] + w["x1"]) / 2 < right and start <= (w["top"] + w["bottom"]) / 2 < end:
+                lines.setdefault(round(w["bottom"]), []).append(w)
+        if len(lines) < 8 or right - left > 0.7 * (x1 - x0):
+            continue
+        levels = sorted(lines)
+        height = statistics.median(w["bottom"] - w["top"] for line in lines.values() for w in line)
+        close = sum(below - above < 1.6 * height for above, below in zip(levels, levels[1:]))
+        running += 5 * close >= 4 * (len(levels) - 1) and sum(map(len, lines.values())) >= 3 * len(lines)
+    return running >= 2
+
+
 def _slanted(char):
     a, b = abs(char["matrix"][0]), abs(char["matrix"][1])
     return min(a, b) > 0.2 * max(a, b)
 
 
-def _rotated_lines(chars, width, height):
-    """Rebuild reading lines when a page shows its text sideways or upside down."""
-    chars = [c for c in chars if c.get("text", "")]
-    if not chars or sum(1 for c in chars if c.get("upright", True)) >= len(chars) / 2:
-        return None
-    return _sideways_lines(chars, width, height)
+def _page_turn(chars):
+    """Degrees by which to turn a page clockwise so that most of its text stands upright."""
+    turns = {90: 0, 180: 0, 270: 0}
+    inked = [c for c in chars if c["text"].strip()]
+    for c in inked:
+        a, b = c["matrix"][0], c["matrix"][1]
+        if abs(a) < 0.01 * abs(b):
+            turns[90 if b > 0 else 270] += 1
+        elif a < 0 and abs(b) < 0.01 * abs(a) and c["matrix"][3] < 0:
+            turns[180] += 1
+    turn = max(turns, key=turns.get)
+    return turn if 2 * turns[turn] > len(inked) else 0
+
+
+def _turned_back(bbox, turn, width, height):
+    """A box of a turned page on the page as it was, which is ``width`` by ``height``."""
+    x0, top, x1, bottom = bbox
+    if turn == 90:
+        return top, height - x1, bottom, height - x0
+    if turn == 180:
+        return width - x1, height - bottom, width - x0, height - top
+    return width - bottom, x0, width - top, x1
 
 
 def _sideways_lines(chars, width, height):
     """Read rotated characters along their own direction; each char's matrix decides."""
-    mapped = []
+    directions: dict[str, list] = {}
     slanted: list[str] = []
     before = None
     for c in chars:
         a, b = c["matrix"][0], c["matrix"][1]
         if _slanted(c):  # slanted labels cross each other's rows: keep the order they were drawn in
-            near = before is not None and math.dist(before["matrix"][4:], c["matrix"][4:]) < 2 * c["size"]
-            slanted = [*slanted[:-1], slanted[-1] + c["text"]] if near else [*slanted, c["text"]]
+            gap = math.inf
+            if before is not None and abs(before["matrix"][0] * b - before["matrix"][1] * a) < 0.05 * (a * a + b * b):
+                gap = math.dist(before["matrix"][4:], c["matrix"][4:]) - before.get("adv", 0) * math.hypot(a, b)
+            if gap < 2 * c["size"]:
+                slanted[-1] += (" " if gap > 0.15 * c["size"] else "") + c["text"]
+            else:
+                slanted.append(c["text"])
             before = c
             continue
         if b < 0:  # reads top to bottom
@@ -218,19 +273,8 @@ def _sideways_lines(chars, width, height):
             along, across = (width - c["x1"], width - c["x0"]), (height - c["bottom"], height - c["top"])
         else:
             continue
-        mapped.append({**c, "x0": along[0], "x1": along[1], "top": across[0], "bottom": across[1],
-                       "doctop": across[0], "upright": True, "width": along[1] - along[0]})
-    rows: dict[int, list] = {}
-    for c in sorted(mapped, key=lambda c: (c["top"], c["x0"])):
-        rows.setdefault(round(c["top"] / 3), []).append(c)
-    lines = []
-    for key in sorted(rows):
-        row = sorted(rows[key], key=lambda c: c["x0"])
-        text = row[0]["text"]
-        for previous, current in zip(row, row[1:]):
-            if current["x0"] - previous["x1"] > float(current.get("size", 10)) * 0.15:
-                text += " "
-            text += current["text"]
-        lines.append(" ".join(text.split()))
-    lines += [" ".join(text.split()) for text in slanted]
-    return [_literal(line) for line in lines if line]
+        directions.setdefault("down" if b < 0 else "up" if b > 0 else "back", []).append(
+            {**c, "x0": along[0], "x1": along[1], "top": across[0], "bottom": across[1],
+             "doctop": across[0], "upright": True, "width": along[1] - along[0]})
+    lines = [line["text"] for group in directions.values() for line in text_lines(group)]
+    return [_literal(line) for line in (" ".join(text.split()) for text in lines + slanted) if line]

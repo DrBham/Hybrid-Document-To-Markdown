@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 import re
 import statistics
 from uuid import uuid4
@@ -12,11 +12,11 @@ from ..core import progress
 from ..core.models import ConversionResult, PageMediaSlot
 from ..core.serialization import fenced
 from .pdf_speed import pdfplumber, read_objects, unlocked
-from .pdf_regions import _column_boxes, _rotated_lines, _sideways_lines, _slanted
+from .pdf_regions import _column_boxes, _is_text_columns, _page_turn, _sideways_lines, _slanted, _turned_back
 from .pdf_tables import _aligned_tables, _render_table, _stitch_continued_tables, _table_blocks, _TableBlock
 from .pdf_text import (
     _BULLETS, _CJK, _LIST_MARKER, _MARKS, _TEX_LIGATURES, _TEX_TEXT, _WORD, _annotation_markdown, _finish, _font_style,
-    _join_lines, _light_annotations, _literal, _logical_text, _mark_scripts, _pdfium_page_text, _settle_baselines,
+    _join_lines, _light_annotations, _literal, _logical_text, _mark_scripts, _pdfium_page_text, _settle_baselines, _settle_spaces,
 )
 from .pdf_words import text_lines, text_words
 
@@ -36,6 +36,8 @@ class _PageRecord:
     groups: list[list[tuple[float, float, dict | str | _TableBlock]]]
     tables: list[_TableBlock]
     media_token: str | None
+    # Slanted and sideways lines; the same list stands in groups.
+    angled: list[tuple[float, float, str]] = field(default_factory=list)
 
 
 _NUMBERED_HEADING = re.compile(r"^(\d{1,2}(?:\.\d+)*)\.?\s+\S")
@@ -303,6 +305,14 @@ def _drop_running_lines(pages):
                 dropped += 1
             else:
                 kept.add(keys[0])
+    seen = Counter(line for page in pages for line in {text for *_place, text in page.angled})
+    kept = set()
+    for page in pages:  # a watermark
+        for entry in [entry for entry in page.angled if seen[entry[2]] >= 3]:
+            if entry[2] in kept:
+                page.angled.remove(entry)
+                dropped += 1
+            kept.add(entry[2])
     return dropped
 
 
@@ -371,9 +381,19 @@ class LayoutPdfConverter:
             return None
         return "\n\n".join(_literal(line.strip()) for line in text.split("\n") if line.strip())
 
-    def _read_page(self, page, number, pdfium_document, counts, media_slots):
+    def _read_page(self, page, number, pdfium_document, counts, media_slots, turned=False):
         page._objects = read_objects(page)
         chars = [c for c in page.chars if c.get("text", "")]
+        turn = 0 if turned else _page_turn(chars)
+        if turn:  # a page set sideways: read it the way a reader would turn it
+            counts["rotated_pages"] += 1
+            slots = len(media_slots)
+            page.page_obj.rotate = page.page_obj.attrs["Rotate"] = (page.rotation + turn) % 360
+            upright = type(page)(page.pdf, page.page_obj, page.page_number, page.initial_doctop)
+            result = self._read_page(upright, number, pdfium_document, counts, media_slots, turned=True)
+            media_slots[slots:] = [replace(slot, bbox=_turned_back(slot.bbox, turn, page.width, page.height))
+                                   if slot.bbox else slot for slot in media_slots[slots:]]
+            return result
         for c in chars:
             if c["text"] == "\xad":  # a drawn hyphen; some fonts map it to the invisible one
                 c["text"] = "-"
@@ -382,8 +402,11 @@ class LayoutPdfConverter:
             if c["matrix"][1] and _slanted(c):
                 c["upright"] = False
         _settle_baselines(chars)
+        page._objects["char"] = chars = _settle_spaces(chars)
         _mark_scripts(chars)
-        words = [w for w in text_words(page.chars) if w.get("upright", True)]
+        # The lines of very small print stand closer than pdfplumber's 3 points.
+        line_step = min(3, 0.4 * statistics.median([c["size"] for c in chars])) if chars else 3
+        words = [w for w in text_words(page.chars, line_step) if w.get("upright", True)]
         table_blocks = _table_blocks(page, number, words, counts, self.options)
 
         image_blocks: list[tuple[float, float, str]] = []
@@ -425,11 +448,9 @@ class LayoutPdfConverter:
                 for box in taken)]
 
         text = free(page.chars)
-        rotated = _rotated_lines(text, page.width, page.height)
+        # Sideways and slanted characters would be read as reversed lines, or into the lines they cross.
         sideways = [c for c in text if not c.get("upright", True) and c.get("text", "")]
-        if rotated is None and sideways:
-            # A few sideways chars (margin labels) would be read as one reversed line.
-            text = [c for c in text if c.get("upright", True)]
+        text = [c for c in text if c.get("upright", True)]
         text = [((c["x0"] + c["x1"]) / 2, (c["top"] + c["bottom"]) / 2, c) for c in text]
         words = free(words)
         inked = [c for c in chars if c["text"].strip()]
@@ -443,13 +464,11 @@ class LayoutPdfConverter:
         mono_rows = {row for row, styles in rows.items() if all(style[1] for style in styles)}
         bold_page = 2 * bold > len(inked)
 
-        aligned: list[tuple[tuple, str]] = []
-        if rotated is None:
-            # Across the page first: column detection would cut such a table in two. Long
-            # cells there are more likely the columns of the page.
-            aligned = _aligned_tables(words, bold_rows, mono_rows, 3, 5)
-            taken.extend(bbox for bbox, _text in aligned)
-            words = free(words)
+        # Across the page first: column detection would cut such a table in two. Long
+        # cells there are more likely the columns of the page.
+        aligned = [table for table in _aligned_tables(words, bold_rows, mono_rows, 3, 5) if not _is_text_columns(words, table[0])]
+        taken.extend(bbox for bbox, _text in aligned)
+        words = free(words)
 
         page_left, page_top, page_right, page_bottom = page.bbox
         if self.options.pdf_columns == 1:
@@ -469,11 +488,10 @@ class LayoutPdfConverter:
                 y = (obj["top"] + obj["bottom"]) / 2
                 return left <= x < right and region_top <= y < region_bottom
 
-            if rotated is None:
-                narrow = _aligned_tables([w for w in words if inside(w)], bold_rows, mono_rows, 2, 6)
-                aligned.extend(narrow)
-                taken.extend(bbox for bbox, _text in narrow)
-            lines = text_lines(free([c for x, y, c in text if left <= x < right and region_top <= y < region_bottom]))
+            narrow = _aligned_tables([w for w in words if inside(w)], bold_rows, mono_rows, 2, 6)
+            aligned.extend(narrow)
+            taken.extend(bbox for bbox, _text in narrow)
+            lines = text_lines(free([c for x, y, c in text if left <= x < right and region_top <= y < region_bottom]), line_step)
             items: list[tuple[float, float, object]] = []
             for line in lines:
                 facts = _line_facts(line)
@@ -495,12 +513,10 @@ class LayoutPdfConverter:
             return [[item for item in group if isinstance(item[2], _TableBlock)
                      or (isinstance(item[2], str) and item[2].startswith("HYBRIDPAGE"))] for group in groups]
 
-        if rotated is None and sideways:
-            counts["rotated_pages"] += 1
-            groups.append([(page.height, 0.0, "\n\n".join(_sideways_lines(sideways, page.width, page.height)))])
-        elif rotated is not None:
-            counts["rotated_pages"] += 1
-            groups = [[(0.0, 0.0, "\n".join(rotated))]] + without_text()
+        angled = [(page.height, 0.0, line) for line in _sideways_lines(sideways, page.width, page.height)]
+        if angled:
+            counts["rotated_pages"] += not turned
+            groups.append(angled)
         try:
             annots = _light_annotations(page)
         except (KeyError, TypeError, ValueError):  # an annotation without /Rect
@@ -524,7 +540,7 @@ class LayoutPdfConverter:
         common = Counter(round(size * 2) / 2 for size in sizes)
         body_size = (max([statistics.median(sizes)] + [size for size, n in common.items() if 4 * n >= len(sizes)])
                      if len(sizes) >= 400 else 0.0)
-        return _PageRecord(number, float(page.height), body_size, groups, table_blocks, token), Counter(
+        return _PageRecord(number, float(page.height), body_size, groups, table_blocks, token, angled), Counter(
             round(size, 1) for size in sizes)
 
     def _layout(self, source):

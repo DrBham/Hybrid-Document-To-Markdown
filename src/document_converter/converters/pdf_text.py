@@ -50,6 +50,48 @@ def _settle_baselines(chars):
                 c[key] += shift
 
 
+def _settle_spaces(chars):
+    """The characters with the word breaks their gaps show, where the file has none or misplaces them.
+
+    Tightly set words lie closer than WORD_GAP, letterspaced ones wider apart, and in the text
+    layer of a scan a space can stand behind the start of the next word.
+    """
+    found: list[dict] = []
+    run: list[dict] = []  # characters drawn one after the other on a line, without a space
+
+    def close():
+        gaps = [(b["x0"] - a["x1"]) / a["size"] for a, b in zip(run, run[1:])]
+        steps = sorted(gaps)
+        wide = None
+        if len(run) > 12:
+            jump, wide = max((b - a, b) for a, b in zip(steps, steps[1:]))
+            if jump < 0.06 or not 0.08 <= wide < 0.15 or 2 * sum(gap >= wide for gap in gaps) > len(gaps):
+                wide = None
+        if len(run) > 3 and steps[0] > 0.15 and steps[-1] - steps[0] < 0.06 and all(c["text"].isalpha() for c in run):
+            for a, b in zip(run, run[1:]):  # letterspacing
+                a["x1"] = b["x0"]
+        for gap, c in zip([0, *gaps], run):
+            if wide is not None and gap >= wide:
+                found.append({**found[-1], "text": " ", "x0": found[-1]["x1"], "x1": c["x0"]})
+            found.append(c)
+        run.clear()
+
+    for c in chars:
+        before = run[-1] if run else found[-1] if found else None
+        level = before is not None and c.get("upright", True) and abs(c["bottom"] - before["bottom"]) < 0.1 * c["size"]
+        if not c["text"].strip():
+            close()
+            found.append(c)
+            continue
+        if level and before["text"] == " " and 0 < before["x0"] - c["x0"] < 0.5 * c["size"]:
+            before["x0"] = before["x1"] = c["x0"]
+        if not (run and level and c["size"] == before["size"] > 0 and -0.3 < (c["x0"] - before["x1"]) / c["size"] < 0.5):
+            close()
+        run.append(c)
+    close()
+    return found
+
+
 def _mark_scripts(chars):
     """Mark raised and lowered small characters and put them on their base line.
 
@@ -64,7 +106,8 @@ def _mark_scripts(chars):
             continue
         previous = chars[start - 1] if start else None
         base = base_of.get(start - 1, previous)
-        if not (base is not None and base["text"].strip() and c["size"] < 0.8 * base["size"]
+        # A much smaller character follows a drop cap; it is not raised.
+        if not (base is not None and base["text"].strip() and 0.3 * base["size"] < c["size"] < 0.8 * base["size"]
                 and -0.3 * base["size"] < c["x0"] - previous["x1"] < 0.3 * base["size"]
                 and c["top"] < base["bottom"] and c["bottom"] > base["top"]):
             base = None
@@ -77,7 +120,7 @@ def _mark_scripts(chars):
             index += 1
         if base is None and index < len(chars):  # a note mark in front of its text
             following = chars[index]
-            if (c["size"] < 0.8 * following["size"] and following["text"].strip()
+            if (0.3 * following["size"] < c["size"] < 0.8 * following["size"] and following["text"].strip()
                     and -0.1 * c["size"] < following["x0"] - chars[end]["x1"] < 0.3 * following["size"]
                     and c["bottom"] < following["bottom"] - 0.2 * following["size"]
                     and c["bottom"] > following["top"]):
