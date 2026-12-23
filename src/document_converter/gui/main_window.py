@@ -106,11 +106,10 @@ FORMAT_OPTIONS = (
     ("Rich text (.rtf)", (".rtf",)),
     ("Email message (.eml)", (".eml", ".msg")),
     ("Notebook (.ipynb)", (".ipynb",)),
-    ("Picture or scan (.png)", (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".gif")),
 )
 PREFERRED_SIZE = QSize(1280, 820)
 SIDEBAR_SIZE = QSize(1190, 688)  # smallest window with the format list; 1366 x 768 screens have it
-FORMAT_NAMES = ", ".join(extensions[0][1:].upper() for _, extensions in FORMAT_OPTIONS[:-1]) + ", or PNG"
+FORMAT_NAMES = ", ".join(extensions[0][1:].upper() for _, extensions in FORMAT_OPTIONS[:-1]) + f", or {FORMAT_OPTIONS[-1][1][0][1:].upper()}"
 
 
 class DropZone(PixelCard):

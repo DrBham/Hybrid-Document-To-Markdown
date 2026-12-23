@@ -38,7 +38,7 @@ def _reader(kind):
     elif kind == ".fb2":
         from ..converters.fiction_book import fb2_to_html as read
     elif kind in PICTURES:
-        from ..converters.pictures import picture_to_pdf as read
+        raise UnsupportedSource("This file is a picture, and this version does not read the text in pictures.")
     else:
         read = None
     return read

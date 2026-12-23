@@ -24,7 +24,6 @@ SUPPORTED_FORMATS = frozenset({
     ".xhtml",
     ".doc", ".dot", ".xls", ".xlt", ".xlsb", ".ppt", ".pps", ".pot",
     ".rtf", ".eml", ".msg", ".mht", ".mhtml", ".ipynb", ".fb2",
-    ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".gif",
 })
 
 MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024

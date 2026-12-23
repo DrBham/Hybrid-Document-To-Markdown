@@ -616,7 +616,7 @@ def test_every_format_has_an_icon_and_a_browse_entry():
 
     listed = [extension for _, extensions in FORMAT_OPTIONS for extension in extensions]
     assert sorted(listed) == sorted(SUPPORTED_FORMATS)
-    assert set(FILE_TYPES) == set(SUPPORTED_FORMATS)
+    assert set(FILE_TYPES) >= set(SUPPORTED_FORMATS)  # pictures have an icon, but no reader yet
 
 
 def test_small_screens_get_a_selector_instead_of_the_format_list(window, app):

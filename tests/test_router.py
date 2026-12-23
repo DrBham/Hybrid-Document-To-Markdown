@@ -112,3 +112,11 @@ def test_router_has_a_converter_for_every_format():
     router = ConverterRouter()
 
     assert set(router.converters) == SUPPORTED_FORMATS
+
+
+def test_every_offered_format_has_a_reader():
+    from document_converter.core.router import _reader
+    from document_converter.core.validator import SUPPORTED_FORMATS
+
+    for extension in sorted(SUPPORTED_FORMATS):
+        _reader(extension)  # imports the module that reads it
