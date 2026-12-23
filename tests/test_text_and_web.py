@@ -37,8 +37,8 @@ def web(tmp_path, body):
      "| A |\n| --- |\n| 1 |\n| 2 |"),
     # Omitted end tags.
     ("<table><tr><th>A<th>B<tr><td>1<td>2</table>", "| A | B |\n| --- | --- |\n| 1 | 2 |"),
-    ("<ul><li>a<li>b<ul><li>c</ul><li>d</ul>", "* a\n* b\n  + c\n* d"),
-    ("<ul><li>a</li><ul><li>b</li></ul></ul>", "* a\n  + b"),
+    ("<ul><li>a<li>b<ul><li>c</ul><li>d</ul>", "- a\n- b\n  - c\n- d"),
+    ("<ul><li>a</li><ul><li>b</li></ul></ul>", "- a\n  - b"),
 ])
 def test_html_tables_and_lists(tmp_path, body, expected):
     assert web(tmp_path, body).markdown == expected
@@ -70,7 +70,7 @@ def test_html_code_keeps_lines_language_and_list_position(tmp_path):
 
 def test_html_definition_list_is_not_indented_code(tmp_path):
     assert web(tmp_path, "<dl><dt>Term</dt><dd>One</dd><dd>Two<p>more</p></dd></dl>").markdown == (
-        "**Term**\n\n* One\n* Two\n\n  more")
+        "**Term**\n\n- One\n- Two\n\n  more")
 
 
 @pytest.mark.parametrize("body, expected", [

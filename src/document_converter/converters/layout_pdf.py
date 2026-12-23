@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import pdfplumber
 
+from ..core import progress
 from ..core.models import ConversionResult, PageMediaSlot
 from ..core.serialization import fenced
 from .pdf_regions import _column_regions, _rotated_lines, _sideways_lines, _slanted, _split_columns
@@ -558,6 +559,7 @@ class LayoutPdfConverter:
                     record = _PageRecord(number, 0.0, 0.0, [[(0.0, 0.0, _literal(text.strip()))]], [], None)
                 pages.append(record)
                 page.close()
+                progress.report(number, len(document.pages))
 
         total = sum(sizes.values())
         middle = accumulated = 0

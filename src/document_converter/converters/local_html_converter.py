@@ -537,7 +537,7 @@ class LocalHtmlConverter:
         escape_markdown_text(soup)
         escape_tag_text(soup)
         try:
-            markdown = MarkdownWriter(keep_data_uris=True).convert_soup(soup)
+            markdown = MarkdownWriter(keep_data_uris=True, bullets="-").convert_soup(soup)
         except RecursionError:
             markdown = soup.get_text("\n", strip=True)
             warnings.append("The page nests too deeply; its text was kept without headings, lists or tables.")
