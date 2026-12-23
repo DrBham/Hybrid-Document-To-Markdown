@@ -110,6 +110,9 @@ def convert(request_path):
     global _capped
     root = request_path.parent
     request = json.loads(request_path.read_text(encoding="utf-8"))
+    password = request.pop("password", None)
+    if password:
+        request_path.unlink()  # it is on the disk no longer than it takes to read it
     if request.get("memory_limit_bytes") and not _capped:
         cap_memory(request["memory_limit_bytes"])
         _capped = True
@@ -131,7 +134,7 @@ def convert(request_path):
         from ..core.options import ConversionOptions
         from ..core.router import ConverterRouter
         before = _state(source)
-        result = ConverterRouter(options=ConversionOptions(**request["options"])).convert(source)
+        result = ConverterRouter(options=ConversionOptions(**request["options"]), password=password).convert(source)
         (root / "document.md").write_bytes(result.markdown.encode("utf-8"))
         metadata = {"source_format": result.source_format, "warnings": list(result.warnings)}
         with suppress(OSError):

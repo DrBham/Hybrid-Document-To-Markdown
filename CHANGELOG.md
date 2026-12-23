@@ -45,6 +45,7 @@ Window and reliability:
 - The window is new: a writing desk with four steps, the list of files, a reading pane for the result, and one gold key that names the next step. The effects can be switched off.
 - Pictures can be saved in a folder beside the Markdown file instead of inside it.
 - Files of different types and whole folders go into one list. Failed files can be tried again.
+- A locked PDF opens with its password, typed in its row. The app does not store the password.
 - The app asks before it closes or clears results that are not saved.
 - A crashed parser, a locked file, or a sleeping computer no longer costs a finished result, and paths longer than 260 characters work.
 

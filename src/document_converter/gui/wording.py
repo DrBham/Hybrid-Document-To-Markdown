@@ -184,9 +184,12 @@ _TOO_LARGE = Failure("Too large for the memory the app may use.", "This file is 
 _SLOW = Failure("Stopped: no progress for a long time.", "The app stopped this file", _COPY)
 _LOST = Failure("The result is gone. Convert this file again.", "This result is gone", (_AGAIN,))
 _TEMPORARY = "Windows must let the app write in the TEMP folder of your user."
+_TYPE = ("Type the password in the list and press Enter. It is not kept.", "Or add a copy without the password.")
 _STOPPED = Failure("Stopped before it was finished.", "This file was stopped", ("Press Try again to go on with it.",))
 _FAILURES: tuple[tuple[str, Failure], ...] = (  # a part of the error text, in lower case; the first that fits counts
     ("result is gone", _LOST),
+    ("password was not right", Failure("Wrong password", "That password was not right", _TYPE, True)),
+    ("this pdf is password-protected", Failure("Needs a password", "This file needs a password", _TYPE, True)),
     ("password-protected", Failure("Needs a password. Add a copy without one.", "This file needs a password", (
         "Open it in its own program and save a copy without the password.", "Add that copy."), True)),
     ("protected by drm", Failure("Protected by DRM. The app cannot read it.", "This book is protected", (
@@ -238,6 +241,11 @@ def failure(error: str | None, name: str = "") -> Failure:
         return Failure(f"More than {limit[1]} {limit[2]}. Split it.", "This file is too large", _SMALLER)
     plain = text.lower()
     return next((reason for part, reason in _FAILURES if part in plain), _UNREADABLE)
+
+
+def takes_password(error: str | None) -> bool:
+    """Whether the list has a field for the password of this file: the app opens locked PDF files, no others."""
+    return failure(error).steps == _TYPE
 
 
 def was_cancelled(error: str | None) -> bool:

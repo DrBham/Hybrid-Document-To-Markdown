@@ -228,6 +228,17 @@ def test_a_failed_file(panel):
     assert "PermissionError: [Errno 13]" in panel.details_text.toPlainText()
 
 
+@pytest.mark.parametrize("error, title", [
+    ("This PDF is password-protected. Save a copy without the password and convert again.", "This file needs a password"),
+    ("The password was not right. Type it again.", "That password was not right")])
+def test_a_locked_pdf_leads_to_its_field(panel, error, title):
+    panel.show_result(REPORT, bad(error, REPORT), "failed")
+    assert title in said(panel) and "Type the password in the list" in said(panel)
+    assert "Enter password" in keys(panel) and "Try again" not in keys(panel)
+    panel.show_result(BUDGET, bad(LOCKED), "failed")
+    assert "Try again" in keys(panel) and "Type the password" not in said(panel)
+
+
 @pytest.mark.parametrize("problem, words", [
     (MemoryError(), "not enough free memory"), (None, "not enough free memory"), (OSError(), "This result is gone")])
 def test_a_result_that_cannot_be_read(app, problem, words):

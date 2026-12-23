@@ -17,7 +17,7 @@ from document_converter.gui import motion, pictures, rows
 from document_converter.gui.motion import clock
 from document_converter.gui.parts import Key, Meter, Panel, Tabs, Torch, Well
 from document_converter.gui.strip import Strip
-from document_converter.gui.theme import load_theme_fonts
+from document_converter.gui.theme import APP_STYLESHEET, load_theme_fonts
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -36,6 +36,14 @@ def lively():
     moving._steps.clear()
     moving._wind()
     moving._calm = was
+
+
+@pytest.fixture
+def styled():
+    app = QApplication.instance()
+    app.setStyleSheet(APP_STYLESHEET)  # as in the real window
+    yield
+    app.setStyleSheet("")
 
 
 def shown(widget, width, height):
@@ -163,6 +171,22 @@ def test_strip_leads_to_failed_files_and_places_to_check():
     strip.close()
 
 
+def test_thousands_of_files_stay_inside_a_small_strip():
+    strip = Strip()
+    strip.set_compact(True)
+    shown(strip, 984, 96)
+    strip.say("10,000 converted, 135 failed", "Text")
+    strip.count(10000, 0, 0, 0, 0, 10000)
+    image = strip.grab().toImage()
+    light = {pictures.STRONG.lower(), pictures.GOLD.lower()}
+    words, scene = strip._words(), strip._scene()
+    beside = [x for x in range(words.right() - 3, scene.x()) for y in range(12, 50) if image.pixelColor(x, y).name() in light]
+    assert not beside
+    x, y = strip._stations()[2]
+    assert x + 6 * 10 > scene.right() - 16  # the case is real: six small letters end at the edge, large ones would not fit
+    strip.close()
+
+
 def test_rows_show_state_reason_and_progress():
     tree = shown(rows.FileList(), 656, 464)
     items = fill(tree, ("a.pdf", "waiting"), ("b.docx", "failed", "", "Windows blocks this file."), ("c.png", "writing", "", "", 3, 4))
@@ -199,6 +223,21 @@ def test_rows_stop_moving_when_they_are_done_or_gone(lively):
     assert tree._seal(id(first), "converted") == "row_converted_1"
     tree.clear()
     del first, second
+    lively._tick()
+    assert not lively.running
+    tree.close()
+
+
+def test_calm_during_a_batch_shows_final_rows_and_ends_calm_again(lively):
+    tree = shown(rows.FileList(), 656, 464)
+    done, item = fill(tree, ("a.pdf", "converted"), ("b.pdf", "writing"))
+    tree.stamp(done)
+    tree.mark_new([done])
+    lively.set_calm(True)
+    assert not lively.running and not tree._stamps and not tree._new
+    lively.set_calm(False)
+    assert lively.running  # the quill writes on
+    item.setData(0, rows.STATE, "converted")
     lively._tick()
     assert not lively.running
     tree.close()
@@ -321,7 +360,7 @@ def test_saved_rows_follow_one_another(lively):
     tree.close()
 
 
-def test_password_is_handed_on_once_and_not_kept():
+def test_password_is_handed_on_once_and_not_kept(styled):
     tree = shown(rows.FileList(), 656, 464)
     first, locked = fill(tree, ("a.pdf", "converted"), ("Contract.pdf", "failed"))
     heard = []

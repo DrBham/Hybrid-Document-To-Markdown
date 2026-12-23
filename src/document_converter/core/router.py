@@ -45,12 +45,15 @@ def _reader(kind):
     return read
 
 
-def _check_pdf(source, options):
+def _check_pdf(source, options, password, folder):
+    """The PDF to parse: the file itself, or an unlocked copy in the private folder when the user gave the password."""
     import pypdfium2
     try:
-        document = pypdfium2.PdfDocument(str(source))
+        document = pypdfium2.PdfDocument(str(source), password=password)
     except pypdfium2.PdfiumError as exc:
         raise UnsupportedSource(
+            "The password was not right. Type it again."
+            if password and "password" in str(exc).lower() else
             "This PDF is password-protected. Save a copy without the password and convert again."
             if "password" in str(exc).lower() else
             "This PDF is damaged or incomplete. Try a fresh copy, or open it in a PDF reader and print it to a new PDF."
@@ -58,6 +61,10 @@ def _check_pdf(source, options):
     try:
         if len(document) > options.max_pdf_pages:
             raise UnsupportedSource(f"This PDF has more than {options.max_pdf_pages} pages. Split it into smaller files.")
+        if password:
+            source = folder / "unlocked.pdf"
+            document.save(str(source), flags=pypdfium2.raw.FPDF_REMOVE_SECURITY)
+        return source
     finally:
         document.close()
 
@@ -89,8 +96,8 @@ def load(kind):
 class _LazyConverter:
     """Import only the parser needed by this file, especially in short-lived workers."""
 
-    def __init__(self, extension, options):
-        self.extension, self.options = extension, options
+    def __init__(self, extension, options, password=None):
+        self.extension, self.options, self.password = extension, options, password
 
     def convert(self, path):
         if self.extension in PLAIN:
@@ -105,7 +112,7 @@ class _LazyConverter:
             if kind in ZIPPED:
                 check_archive(source, options)
             elif kind == ".pdf":
-                _check_pdf(source, options)
+                source = _check_pdf(source, options, self.password, Path(folder))
             try:
                 result = self._read(kind, source, Path(folder), options)
             except Exception as exc:
@@ -158,12 +165,12 @@ class ConverterRouter:
     def __init__(
         self,
         converters: dict[str, BaseConverter] | None = None,
-        *, options: ConversionOptions | None = None,
+        *, options: ConversionOptions | None = None, password: str | None = None,
     ):
         self.options = options or ConversionOptions()
         if converters is None:
             converters = {
-                extension: _LazyConverter(extension, self.options)
+                extension: _LazyConverter(extension, self.options, password)
                 for extension in SUPPORTED_FORMATS
             }
 

@@ -19,7 +19,7 @@ from ..core.models import FileConversionOutcome
 from . import pictures as art
 from .parts import RING, Key, Panel, Tabs, Well
 from .rows import kind_picture
-from .wording import breakable, count, failure, middle, one_line, places, step, tip
+from .wording import breakable, count, failure, middle, one_line, places, step, takes_password, tip
 
 SHOWN_CHARACTERS, SHOWN_LINES = 200_000, 5_000  # more would freeze the window of an old computer
 SHOWN_NOTES = 200
@@ -244,7 +244,10 @@ class Page(QScrollArea):
         self.column.setContentsMargins(self.edge, self.edge - 2, self.edge, self.edge - 2)
         self.column.setSpacing(0)
         self._said: list[str] = []
-        self.setWidget(body)  # deletes the page before
+        if (before := self.takeWidget()) is not None:  # setWidget() would delete it while one of its keys is still pressed
+            before.hide()
+            before.deleteLater()
+        self.setWidget(body)
 
     def say(self, text: str, colour: str = art.TEXT, above: int = 0, before: str | QWidget = "") -> QLabel:
         """A paragraph, with a number or a picture before it if there is one."""
@@ -741,8 +744,11 @@ class ResultPanel(Panel):
         for number, text in enumerate(reason.steps, 1):
             page.say(text, above=6 if number == 1 else 4, before=str(number))
         path = str(self._path)
+        again = (("Enter password", "next", "Go to the field in the list")
+                 if not self._problem and self._outcome and takes_password(self._outcome.error) else
+                 ("Try again", "retry", "Convert this file once more"))
         page.keys(
-            self._key("Try again", "retry", "Convert this file once more", lambda: self.retry.emit(path)),
+            self._key(*again, lambda: self.retry.emit(path)),
             self._key("Remove", "trash", "Remove this file from the list; the document stays where it is",
                       lambda: self.remove.emit(path)))
 

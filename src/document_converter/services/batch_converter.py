@@ -29,11 +29,16 @@ class BatchConverter:
         self._cancelled = Event()
         self._workers = workers
         self._running, self._lock = 0, Lock()
+        self._passwords: dict[Path, str] = {}
 
     def prepare(self, extension: str) -> None:
         """Load the parser of this format in the background, so that the first file starts at once."""
         if self._process is not None:
             Thread(target=self._process.prepare, args=(extension.lower(),), daemon=True).start()
+
+    def unlock(self, path: Path, password: str) -> None:
+        """Use this password for the file, in its next conversion only."""
+        self._passwords[path] = password
 
     def close(self) -> None:
         """End the parser processes that wait for a file."""
@@ -124,8 +129,10 @@ class BatchConverter:
         events.put(("done", index, outcome))
 
     def _convert_one(self, path: Path, inside=None) -> FileConversionOutcome:
+        password = self._passwords.pop(path, None)
         try:
-            result = (self._process.convert(path, cancelled=self._cancelled, on_progress=inside)
+            result = (self._process.convert(path, cancelled=self._cancelled, on_progress=inside,
+                                            **({"password": password} if password else {}))
                       if self._process is not None else self._router.convert(path))
         except (ConversionCancelled, ConversionProcessError, ConversionTimedOut) as exc:  # written for the user
             return FileConversionOutcome(source_path=path, error=str(exc))

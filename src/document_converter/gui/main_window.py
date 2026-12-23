@@ -72,6 +72,7 @@ class MainWindow(QMainWindow):
         self._pictures: dict[str, tuple[bool, int]] = {}  # of saved files: in a folder beside it, and how many
         self._beside = QSettings().value("window/pictures") == "beside"
         self._noted: dict[str, tuple[Path, int]] = {}  # the files with places worth a look, and how many
+        self._locked: dict[str, bool] = {}  # PDF files that wait for their password
         self._states: Counter = Counter()  # how many rows are in each state; counting them again takes too long
         self._bytes = 0
         self._running: dict[str, tuple[str, int, int]] = {}  # name, parts done, all parts
@@ -156,11 +157,12 @@ class MainWindow(QMainWindow):
         log.failed_key.clicked.connect(self._show_next_failure)
         self.list.itemSelectionChanged.connect(self._selection_changed)
         self.list.itemActivated.connect(self._read_result)
+        self.list.password_given.connect(self._unlock)
         self.list.word_clicked.connect(self._word_clicked)
         self.strip.failed_clicked.connect(self._show_next_failure)
         self.strip.check_clicked.connect(self._show_next_check)
         self.result.show_file.connect(self._show_file)
-        self.result.retry.connect(lambda path: self._convert([Path(path)]))
+        self.result.retry.connect(self._retry)
         self.result.remove.connect(self._remove_selected)
         self.result.said.connect(self._copy_said)
         footer.change.clicked.connect(self._choose_output_directory)
@@ -403,11 +405,17 @@ class MainWindow(QMainWindow):
     def _show_state(self, key: str) -> None:
         """The row of a file whose outcome is known."""
         item, outcome = self._items[key], self._outcomes.get(key)
+        if key not in self._locked:
+            self.list.unlock(item)
         if outcome is None:
             self._set_state(item, "waiting", "Waiting")
         elif not outcome.succeeded:
             reason = wording.failure(outcome.error, item.text(0))
-            self._set_state(item, "failed", "Failed", reason.row, wording.plain_error(outcome.error, item.text(0)))
+            words = "Wrong password" if self._locked.get(key) else "Needs a password"
+            self._set_state(item, "failed", "Failed", "" if key in self._locked else reason.row, wording.plain_error(outcome.error, item.text(0)))
+            if key in self._locked:
+                self.list.lock(item, words)  # the line with the field shows the words
+                item.setData(0, Qt.ItemDataRole.AccessibleTextRole, f"{item.text(0)}, Failed, {words}")
         else:
             notes = outcome.result.warnings
             places = f"{len(notes):,} to check" if notes else ""
@@ -480,7 +488,7 @@ class MainWindow(QMainWindow):
                 key = self._path_key(self._item_path(item))
                 self._states[item.data(0, STATE)] -= 1
                 self._bytes -= item.data(0, SIZE) or 0
-                for known in (self._items, self._outcomes, self._saved, self._pictures, self._noted):
+                for known in (self._items, self._outcomes, self._saved, self._pictures, self._noted, self._locked):
                     known.pop(key, None)
             # All out and the others in again: taking thousands of rows one by one froze the window.
             self.list.invisibleRootItem().takeChildren()
@@ -508,7 +516,7 @@ class MainWindow(QMainWindow):
         self._incoming = None
         with QSignalBlocker(self.list):
             self.list.clear()
-        for known in (self._files, self._items, self._outcomes, self._saved, self._pictures, self._noted, self._states):
+        for known in (self._files, self._items, self._outcomes, self._saved, self._pictures, self._noted, self._locked, self._states):
             known.clear()
         self._bytes = 0
         self._prepared = False
@@ -575,12 +583,37 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _retry_failed(self) -> None:
-        self._convert(self._in_state("failed"))
+        """All that failed, but not what would only ask for its password again."""
+        self._convert([path for path in self._in_state("failed") if self._path_key(path) not in self._locked])
+
+    @Slot(str)
+    def _retry(self, path: str) -> None:
+        """The key in the panel; a locked file needs its password first."""
+        if self._path_key(Path(path)) in self._locked:
+            self._ask_password()
+        else:
+            self._convert([Path(path)])
+
+    @Slot(object, str)
+    def _unlock(self, item: QTreeWidgetItem, password: str) -> None:
+        """Convert this PDF with its password, which nothing here keeps."""
+        if not self._busy():
+            path = self._item_path(item)
+            self._batch_converter.unlock(path, password)
+            self._convert([path])
+
+    @Slot()
+    def _ask_password(self) -> None:
+        """Go to the field of the selected locked file, or of the first one."""
+        shown = self._shown_item()
+        key = self._path_key(self._item_path(shown)) if shown is not None else ""
+        item = self._items[key if key in self._locked else next(iter(self._locked))]
+        self._select(item, "happened")
+        self.list.to_field(item)
 
     @Slot()
     def _start_conversion(self) -> None:
-        """What waits; without that, what failed."""
-        self._convert(self._in_state("waiting") or self._in_state("failed"))
+        self._convert(self._in_state("waiting"))
 
     def _convert(self, paths: Iterable[Path]) -> None:
         if self._busy():
@@ -592,7 +625,7 @@ class MainWindow(QMainWindow):
         self._running.clear()
         for path in self._batch:
             key = self._path_key(path)
-            for known in (self._outcomes, self._saved, self._pictures, self._noted):
+            for known in (self._outcomes, self._saved, self._pictures, self._noted, self._locked):
                 known.pop(key, None)
             self._show_state(key)
 
@@ -673,6 +706,9 @@ class MainWindow(QMainWindow):
             self._outcomes.pop(key, None)
         else:
             self._outcomes[key] = outcome
+            wrong = "password was not right" in (outcome.error or "")
+            if wrong or "This PDF is password-protected" in (outcome.error or ""):
+                self._locked[key] = wrong
             if outcome.succeeded and outcome.result.warnings:
                 self._noted[key] = outcome.source_path, len(outcome.result.warnings)
         self._show_state(key)
@@ -863,6 +899,7 @@ class MainWindow(QMainWindow):
                 row, sentence = wording.save_failure(cause, targets[key].parent)
                 failures.append(sentence)
                 self._saved.pop(key, None)
+                self._pictures.pop(key, None)
                 self._set_state(self._items[key], "not_saved", "Not saved", row, f"{targets[key]}: {exc.strerror or exc}")
             else:
                 saved += 1
@@ -884,7 +921,7 @@ class MainWindow(QMainWindow):
 
     def _do(self, step: str) -> None:
         action = {"convert": self._start_conversion, "save": self._save_all, "open": self._open_output_folder,
-                  "retry": self._retry_failed, "clear": self._clear_files, "cancel": self._cancel_pressed}.get(step)
+                  "retry": self._retry_failed, "clear": self._clear_files, "unlock": self._ask_password, "cancel": self._cancel_pressed}.get(step)
         if action:
             action()
 
@@ -900,7 +937,8 @@ class MainWindow(QMainWindow):
         self.result.set_busy(self._busy())
 
         footer = self.footer
-        again = (f"Try {failed:,} again", "retry", "Convert the failed files once more (F5)") if failed else None
+        locked = len(self._locked)
+        again = (f"Try {failed - locked:,} again", "retry", "Convert the failed files once more (F5)") if failed > locked else None
         if self._busy():
             self._step, self._second = "", "cancel"
             footer.show_second(
@@ -930,9 +968,13 @@ class MainWindow(QMainWindow):
             footer.show_step("Open folder", "open", "Show the saved files in Windows Explorer (Ctrl+Enter)")
             self._show_other(("retry", *again) if again else (
                 "clear", "New batch", "file", "Empty the list and start again; the documents stay where they are"))
-        else:
+        elif again:
             self._step = "retry"
             footer.show_step(*again)
+            self._show_other(None)
+        else:
+            self._step = "unlock"
+            footer.show_step("Enter password", "next", "Go to the password field in the list (Ctrl+Enter)")
             self._show_other(None)
 
     def _show_other(self, other: tuple[str, str, str, str] | None) -> None:
@@ -953,15 +995,19 @@ class MainWindow(QMainWindow):
         log.count.setVisible(not (self.compact and stuck and selected < 2))
         log.remove_key.set_off(LATER if busy else "" if selected else "Select a file in the list first.")
         log.clear_key.set_off(LATER if busy else "")
+        self.list.set_locks_off(LATER if busy else "")
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt override
         event.ignore()
         if self._busy():
             if self._closing:  # it closes by itself as soon as the work has stopped
                 return
+            unsaved = self._unsaved()
+            lost = (f" {count(unsaved, 'converted file')} {'is' if unsaved == 1 else 'are'} not saved yet; "
+                    "the app asks about that next.") if unsaved else ""
             if self._thread is not None and self._ask(
                 "Files are still converting",
-                f"{self._finished:,} of {count(len(self._batch), 'file')} done. Stop the rest and close?",
+                f"{self._finished:,} of {count(len(self._batch), 'file')} done.{lost} Stop the rest and close?",
                 "Stop and close", "Keep converting", enter=1,
             ):
                 return
@@ -974,7 +1020,7 @@ class MainWindow(QMainWindow):
         if unsaved:
             answer = self._ask(
                 "Save before closing?",
-                f"{count(unsaved, 'converted file')} {'is' if unsaved == 1 else 'are'} not saved yet. Save in {self._output}?",
+                f"{count(unsaved, 'converted file')} {'is' if unsaved == 1 else 'are'} not saved yet. Save in {self.footer.path.text()}?",
                 "Save and close", "Close without saving", "Go back",
             )
             if answer == 0:

@@ -73,7 +73,7 @@ def test_attachments_and_objects_in_cells_are_listed_at_the_end(tmp_path):
     result = convert(document, tmp_path / "a.docx")
     body, files = result.markdown.split("## Embedded files")
     assert "[Embedded file: notes\\_1.txt]" in body and "[Embedded file: Excel sheet 2] |" in body and "tool.exe" in body
-    assert "### notes_1.txt" in files and "\\<script>x" in files and "![a]\\(file" in files and "[b](https" in files and "### Excel sheet 2\n\n#### Data" in files
+    assert "### notes_1.txt" in files and "\\<script>x" in files and r"\(file:///C:/x)" in files and "[b](https" in files and "### Excel sheet 2\n\n#### Data" in files
     assert result.warnings[-1] == "tool.exe: files of this type are not converted."
 
 

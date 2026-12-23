@@ -11,7 +11,7 @@ from PySide6.QtCore import QCoreApplication, QMimeData, QPoint, QPointF, QSettin
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QTreeWidgetItem
+from PySide6.QtWidgets import QLineEdit, QTreeWidgetItem
 
 from document_converter.core.validator import SUPPORTED_FORMATS
 from document_converter.core.models import (
@@ -453,7 +453,7 @@ def served(app):
 
 
 def finish(window, app):
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 60  # a parser may start cold on a busy computer
     while window._thread is not None and time.monotonic() < deadline:
         app.processEvents()
     assert window._thread is None
@@ -947,3 +947,76 @@ def test_another_output_folder_offers_to_save_there(window, tmp_path):
     assert window.footer.next.text() == "Save 1 file"
     window._next()
     assert (tmp_path / "two" / "report.md").exists() and window.footer.next.text() == "Open folder"
+
+
+def _locked_pdf(path: Path, password: str) -> None:
+    """A page with one line, encrypted as PDF 1.4 does it (standard handler, revision 2)."""
+    from hashlib import md5
+
+    def rc4(key, data):
+        box, j = list(range(256)), 0
+        for i in range(256):
+            j = (j + box[i] + key[i % len(key)]) % 256
+            box[i], box[j] = box[j], box[i]
+        i, j, out = 0, 0, bytearray()
+        for byte in data:
+            i = (i + 1) % 256
+            j = (j + box[i]) % 256
+            box[i], box[j] = box[j], box[i]
+            out.append(byte ^ box[(box[i] + box[j]) % 256])
+        return bytes(out)
+
+    fill = bytes.fromhex("28BF4E5E4E758A4164004E56FFFA01082E2E00B6D0683E802F0CA9FE6453697A")
+    padded = (password.encode("latin-1") + fill)[:32]
+    owner = rc4(md5(padded).digest()[:5], padded)
+    key = md5(padded + owner + (-4 & 0xFFFFFFFF).to_bytes(4, "little") + b"0123456789abcdef").digest()[:5]
+    page = b"BT /F1 24 Tf 72 700 Td (The secret plan) Tj ET"
+    page = rc4(md5(key + (4).to_bytes(3, "little") + b"\0\0").digest()[:10], page)
+    objects = [b"<</Type/Catalog/Pages 2 0 R>>", b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+               b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+               b"<</Length %d>>stream\n%s\nendstream" % (len(page), page),
+               b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+               b"<</Filter/Standard/V 1/R 2/P -4/O<%s>/U<%s>>>" % (owner.hex().encode(), rc4(key, fill).hex().encode())]
+    out, places = bytearray(b"%PDF-1.4\n"), []
+    for number, body in enumerate(objects, 1):
+        places.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    start = len(out)
+    out += b"xref\n0 7\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % place for place in places)
+    ident = b"0123456789abcdef".hex().encode()
+    out += b"trailer<</Size 7/Root 1 0 R/Encrypt 6 0 R/ID[<%s><%s>]>>\nstartxref\n%d\n%%%%EOF" % (ident, ident, start)
+    path.write_bytes(out)
+
+
+def test_a_locked_pdf_asks_for_its_password_and_forgets_it(window, app, tmp_path):
+    _locked_pdf(tmp_path / "plan.pdf", "s3cret")
+    window._batch_converter._process.scratch_root = tmp_path / "work"
+    window.show()
+    window.add_files([tmp_path / "plan.pdf"])
+    window._next()
+    finish(window, app)
+    field = window.list.findChild(QLineEdit)
+    assert _statuses(window) == ["Failed"] and field.isVisible()
+    assert window.footer.next.text() == "Enter password"
+    window._retry_failed()
+    assert window._thread is None  # it would only ask again
+    for password, right in (("wrong", False), ("s3cret", True)):
+        window._next()
+        field = window.focusWidget()
+        assert isinstance(field, QLineEdit)
+        QTest.keyClicks(field, password)
+        QTest.keyClick(field, Qt.Key.Key_Return)
+        finish(window, app)
+        assert (_statuses(window) != ["Failed"]) == right
+        outcome = window._outcomes[window._path_key(window._files[0])]
+        assert password not in repr(outcome) and not window._batch_converter._passwords
+    assert "The secret plan" in outcome.result.markdown
+    assert window.list.itemWidget(window.list.topLevelItem(0), 0) is None and window.footer.next.text() == "Save 1 file"
+    assert not [path for path in (tmp_path / "work").rglob("*") if path.is_file()]
+
+
+def test_a_locked_office_file_has_no_password_field(window, tmp_path):
+    window.add_files(create_files(tmp_path, "locked.docx"))
+    window._conversion_finished(BatchConversionResult(".docx", (_failed(
+        window._files[0], "UnsupportedSource: This file is password-protected. Remove the password in Office, save it, and convert again."),)))
+    assert window.list.findChild(QLineEdit) is None and window.footer.next.text() == "Try 1 again"

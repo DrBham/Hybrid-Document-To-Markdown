@@ -117,8 +117,8 @@ class Strip(QWidget):
         desk.files, desk.waiting, desk.converted, desk.failed = files, waiting, converted, failed
         if not saved:
             desk.lid = 0
-        self._failed.say(f"{failed} failed" if failed else "")
-        self._check.say(f"{to_check} to check" if to_check else "")
+        self._failed.say(f"{failed:,} failed" if failed else "")
+        self._check.say(f"{to_check:,} to check" if to_check else "")
         self._place_words()
         desk.refresh()
         self.update(self._scene())
@@ -214,7 +214,8 @@ class Strip(QWidget):
             headline = headline[:math.ceil(len(headline) * self._ribbon / 4)]
             art.write(painter, x + 16, y, headline, art.ON_GOLD, big=True)
         else:
-            art.write(painter, x, y, headline, art.GOLD, big=True)
+            fits = x + len(headline) * 16 <= area.right() + 1  # else in the small letters: 1,200 converted, 35 failed
+            art.write(painter, x, y if fits else y - 5, headline, art.GOLD, big=fits)
         painter.save()
         y += (22 if self._compact else 26) + (4 if self._ribbon else 0)
         painter.setFont(art.font())
@@ -228,8 +229,12 @@ class Strip(QWidget):
         files, waiting, converted, _, _, saved = self._numbers
         named = [(waiting, "waiting"), (converted, "converted"), (saved, "saved")] if files else [(1, "Add"), (2, "Convert"), (3, "Save")]
         for (x, y), (number, word) in zip(self._stations(), named):
-            if not dirty.intersects(QRect(x, y, 90, 45)):
+            if not dirty.intersects(QRect(x, y, 100, 45)):
                 continue
             dim = files and not number
-            art.write(painter, x, y, str(number), art.MUTED if dim else art.STRONG if files else art.GOLD, big=True)
+            digits, room = f"{number:,}", {"waiting": 80, "converted": 100}.get(word, self._scene().right() + 1 - x)
+            fits = len(digits) * 16 <= room  # else in the small letters: 10,000
+            if word == "saved":
+                x = min(x, self._scene().right() - 3 - len(digits) * (16 if fits else 10))
+            art.write(painter, x, y if fits else y - 5, digits, art.MUTED if dim else art.STRONG if files else art.GOLD, big=fits)
             art.write(painter, x, y + 20, word, art.MUTED if dim else art.TEXT)

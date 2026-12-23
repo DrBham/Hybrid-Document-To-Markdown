@@ -214,15 +214,18 @@ class ProcessConverter:
                     f"Stopped, because nothing of this file was finished for {limit:.0f} seconds. Split it into "
                     "smaller files, or open it in its own app, save a new copy and convert that.")
 
-    def convert(self, source: Path, *, cancelled: Event | None = None, on_progress=None):
-        """Convert one file; ``on_progress(done, total)`` follows its pages, slides or sheets."""
+    def convert(self, source: Path, *, cancelled: Event | None = None, on_progress=None, password: str | None = None):
+        """Convert one file; ``on_progress(done, total)`` follows its pages, slides or sheets.
+
+        ``password`` opens a locked PDF. It travels in the request, which the worker deletes as it reads it.
+        """
         cancelled = cancelled if cancelled is not None else Event()
         try:
-            return self._convert(source, cancelled, on_progress)
+            return self._convert(source, cancelled, on_progress, password)
         except _UsedWorkerFailed:  # what earlier files left behind may be the reason
-            return self._convert(source, cancelled, on_progress, fresh=True)
+            return self._convert(source, cancelled, on_progress, password, fresh=True)
 
-    def _convert(self, source, cancelled, on_progress, fresh=False):
+    def _convert(self, source, cancelled, on_progress, password, fresh=False):
         if cancelled.is_set():
             raise ConversionCancelled("Cancelled before conversion")
         folder = worker = answer = None
@@ -232,7 +235,8 @@ class ProcessConverter:
                 request = folder / "request.json"
                 request.write_text(json.dumps(
                     {"source": str(machine.reachable(source.resolve())), "options": asdict(self.options),
-                     "memory_limit_bytes": self.memory_limit_bytes, "stay": True}), encoding="utf-8")
+                     "memory_limit_bytes": self.memory_limit_bytes, "stay": True,
+                     **({"password": password} if password else {})}), encoding="utf-8")
             except OSError as exc:
                 raise ConversionProcessError(DISK_FULL if exc.errno == 28 else (
                     "The app cannot write temporary files. Check that the TEMP folder of your Windows user exists and "

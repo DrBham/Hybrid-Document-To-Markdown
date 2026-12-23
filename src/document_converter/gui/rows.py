@@ -44,6 +44,7 @@ class _Lock(QWidget):
         self.field.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
         self.field.setAccessibleName(f"Password for {name}")
         self.field.setFont(art.font())
+        self.field.ensurePolished()  # else Qt keeps the dot of its own style, which the pixel font does not have
         self.field.setStyleSheet(
             f"QLineEdit {{ background: {art.INK}; color: {art.STRONG}; border: 2px solid {art.OFF}; padding: 0 6px 2px 6px;"
             f" lineedit-password-character: 8226; selection-background-color: {art.HOVER}; }}"
@@ -134,6 +135,15 @@ class FileList(FocusRing, QTreeWidget):
         self._pressed: QTreeWidgetItem | None = None
         self._frame = self._queue = 0
         self._dirty = QRect()
+        clock().calm_changed.connect(self._calm_changed)
+
+    def _calm_changed(self, calm: bool) -> None:
+        if calm:  # every row shows its final picture
+            self._stamps.clear()
+            self._new.clear()
+        elif self._writing:
+            clock().run(self, self._step)
+        self.viewport().update()
 
     def set_compact(self, compact: bool) -> None:
         self._compact = compact
