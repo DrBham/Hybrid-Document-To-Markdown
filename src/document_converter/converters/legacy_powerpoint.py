@@ -22,7 +22,7 @@ from ..embedded_media.pictures import as_png
 from .docx_structure import CODE_FONTS, _letters, _roman
 from .embedded import part_markdown, part_token
 from .office_package import DAMAGED, LOCKED
-from .office_structure import number_text
+from .cell_format import BUILTIN, number_text
 from .open_documents import _page
 from .pptx_source import HIDDEN_WARNING, in_reading_order, inline_html, symbol_text
 
@@ -850,9 +850,7 @@ class _Deck:
 
 def _graph(data):
     """The title and data sheet of a Microsoft Graph chart; its records follow [MS-OGRAPH]."""
-    from openpyxl.styles.numbers import BUILTIN_FORMATS, is_date_format
-    from openpyxl.utils.datetime import from_excel
-    book, cells, title, text, formats = _Biff(data), {}, "", "", dict(BUILTIN_FORMATS)
+    book, cells, title, text, formats = _Biff(data), {}, "", "", dict(BUILTIN)
     for kind, body in book:
         if kind in {3, 4} and len(body) >= 8:  # a number or a text of the data sheet
             place = struct.unpack_from("<HH", body)
@@ -861,9 +859,6 @@ def _graph(data):
             elif len(body) >= 15:
                 value, shown = struct.unpack_from("<d", body, 7)[0], formats.get(int.from_bytes(body[5:7], "little"))
                 cells[place] = number_text(value, shown)
-                if is_date_format(shown):
-                    with suppress(ValueError, OverflowError):  # not a date after all
-                        cells[place] = str(from_excel(value)).removesuffix(" 00:00:00")
         elif kind == 0x41E:
             formats[int.from_bytes(body[:2], "little")] = book.string(body, 2)
         elif kind == 0x100D:

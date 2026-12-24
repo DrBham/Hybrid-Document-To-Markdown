@@ -10,7 +10,7 @@ from ..core.models import UnsupportedSource
 from .excel_formulas import ERRORS, Unreadable, plain_name, sheet_prefix
 from .legacy_excel import BROKEN, FORMATS, Book, Sheet
 from .office_package import DAMAGED
-from .office_structure import drawing_objects, part_targets
+from .office_structure import drawing_objects, parse_xml, part_targets
 
 _CELLS = range(1, 12)
 _SHORT = range(12, 19)  # the same cells without a column: they follow the cell before them
@@ -196,7 +196,9 @@ class XlsbBook(Book):
                 if source is None:
                     sheet.objects.append((*cell, "text", text))
                 elif data is None:
-                    sheet.objects.append((*cell, "chart", [text] if text else []))
+                    cells = [reference.text or "" for data in parse_xml(self.archive.read(source)).iter() for reference in data.iterfind("*/{*}f")
+                             if data.tag.rpartition("}")[2] in {"cat", "val", "xVal", "yVal", "bubbleSize"}]
+                    sheet.objects.append((*cell, "chart", [text] if text else [], ["=" + area for area in dict.fromkeys(cells) if area]))
                 else:
                     sheet.objects.append((*cell, "picture", data, text))
         except Exception:  # a broken drawing costs only itself
@@ -243,6 +245,9 @@ class XlsbBook(Book):
                     column, style = unpack_from("<II", body)
                     style &= 0xFFFFFF
                     self.add(sheet, row, column, self.text(body, 9)[0], self.styles[style] if style < len(self.styles) else "General")
+                elif kind == 176:
+                    top, bottom, left, right = unpack_from("<4I", body)
+                    sheet.merged.append((top, left, bottom, right))
                 elif kind == 427:
                     first = unpack_from("<4I", body)
                     shared[cell] = shared[first[0], first[2]] = self._formula(body, 16)

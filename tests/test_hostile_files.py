@@ -301,14 +301,14 @@ def sheet(tmp_path, change):
 def test_huge_ranges_in_a_sheet_are_not_written_out(tmp_path):
     merged = sheet(tmp_path, lambda xml: xml.replace(
         b"</sheetData>", b'</sheetData><mergeCells><mergeCell ref="A1:XFD1048576"/></mergeCells>'))
-    assert "Judul" in convert(merged).markdown and "5" not in convert(merged).markdown.partition("Judul")[2]
+    assert "Judul" in convert(merged).markdown and len(convert(merged).markdown) < 100
     hidden = sheet(tmp_path, lambda xml: xml.replace(b"<sheetData>", b'<cols><col min="3" max="2000000000" hidden="1"/></cols><sheetData>'))
     assert "Judul" in convert(hidden).markdown
 
 
 def test_too_many_cells_are_refused_before_they_are_read(tmp_path):
-    with pytest.raises(UnsupportedSource, match="more than 1 cells"):
-        convert(sheet(tmp_path, lambda xml: xml), max_cells=1)
+    with pytest.raises(UnsupportedSource, match="more than 4 cells"):
+        convert(sheet(tmp_path, lambda xml: xml.replace(b"</sheetData>", b"<row>" + b"<c><v>1</v></c>" * 9 + b"</row></sheetData>")), max_cells=1)
 
 
 def test_one_long_csv_row_does_not_widen_the_others(tmp_path):

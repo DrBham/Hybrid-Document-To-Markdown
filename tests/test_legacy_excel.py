@@ -12,7 +12,7 @@ from document_converter.converters import biff_workbook
 from document_converter.converters.excel_formulas import from_r1c1
 from document_converter.converters.legacy_excel import Book, Sheet, _write
 from document_converter.converters.office_package import DAMAGED, LOCKED
-from document_converter.converters.office_structure import number_text
+from document_converter.converters.cell_format import number_text
 from document_converter.core.models import UnsupportedSource
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
@@ -82,11 +82,10 @@ def test_xls_values_formats_links_notes_and_hidden_parts(tmp_path):
         [("Data", 0, records), ("Secret", 1, label(0, 0, 4))],
         ["Név", "<b>| x", "Link", "[a](javascript:alert(1))", "hidden"], formats=[(164, "yyyy\\-mm\\-dd"), (165, '"Rp "0.00')]))
     result = convert(path)
-    assert "| Név | &lt;b>\\| x |" in result.markdown
-    assert "| Link | 2023-03-15 |" in result.markdown
-    assert "| Rp 12.5 | True |" in result.markdown
-    assert "| #N/A | &#91;a&#93;(javascript:alert(1)) |" in result.markdown
-    assert "- A2: [Link](<https://example.org/a>)" in result.markdown
+    assert "| Név | \\<b>\\| x |" in result.markdown
+    assert "| [Link](<https://example.org/a>) | 2023-03-15 |" in result.markdown
+    assert "| Rp 12.50 | TRUE |" in result.markdown
+    assert "| #N/A | [a\\](javascript:alert(1)) |" in result.markdown
     assert "- A3 (Rina): Hello" in result.markdown
     assert "hidden" not in result.markdown
     assert "Hidden worksheet skipped: Secret" in result.warnings
@@ -96,7 +95,15 @@ def test_texts_go_on_in_the_next_record_with_another_width(tmp_path):
     first = pack("<II", 2, 2) + pack("<HB", 6, 0) + b"abc"
     path = save(tmp_path / "book.xls", workbook([("S", 0, label(0, 0, 0) + label(1, 0, 1))], sst=(
         rec(0xFC, first) + rec(0x3C, b"\1" + "déf".encode("utf-16-le") + text("next")))))
-    assert "| abcdéf |\n| --- |\n| next |" in convert(path).markdown
+    assert "abcdéf\n\nnext\n" in convert(path).markdown
+
+
+def test_numbers_of_footnotes_stay_raised(tmp_path):
+    fonts = b"".join(rec(0x31, pack("<4HH", 200, 0, 0, 400, raised) + bytes(4) + text("Arial", 1)) for raised in (0, 0, 0, 0, 1))
+    rich = pack("<HBH", 7, 8, 2) + b"1Data<b" + pack("<4H", 0, 5, 1, 0)  # font 5 is the fifth: there is no font 4
+    sst = rec(0xFC, pack("<II", 2, 2) + rich + text("<r><</r>"))
+    markdown = convert(save(tmp_path / "book.xls", workbook([("S", 0, label(0, 0, 0) + label(2, 0, 1))], extra=fonts, sst=sst))).markdown
+    assert "<sup>1</sup>Data\\<b\n" in markdown and "\\<r><\\</r>" in markdown
 
 
 def test_formulas_shared_array_other_sheets_and_unknown_ones(tmp_path):
@@ -110,9 +117,9 @@ def test_formulas_shared_array_other_sheets_and_unknown_ones(tmp_path):
                + formula(4, 0, 9.0, b"\x18\0\0"))
     extra = rec(0x1AE, pack("<HH", 2, 0x401)) + rec(0x17, pack("<HHhh", 1, 0, 1, 1))
     result = convert(save(tmp_path / "book.xls", workbook([("One", 0, records), ("Two 2", 0, number(0, 0, 1.0))], extra=extra)))
-    assert "=A1&#42;2 → 6" in result.markdown and "=A2&#42;2 → 8" in result.markdown
-    assert "{=A1:A2} → 7" in result.markdown
-    assert "='Two 2'!$A$1&\"ab\" → 1ab" in result.markdown
+    assert "| 3 | 6 |" in result.markdown and "| 4 | 8 |" in result.markdown and "- B1:B2: `=A1*2`" in result.markdown
+    assert "- B3: `{=A1:A2}`" in result.markdown
+    assert "- A4: `='Two 2'!$A$1&\"ab\"`" in result.markdown
     assert "| 9 |" in result.markdown
     assert any(warning.startswith("Some formulas could not be read") for warning in result.warnings)
 
@@ -137,14 +144,29 @@ def test_pictures_text_boxes_and_charts_stand_at_their_cell(tmp_path):
     def title(link, value):
         return rec(0x1025) + rec(0x1033) + rec(0x100D, b"\0\0" + text(value, 1)) + rec(0x1027, pack("<HHH", link, 0, 0)) + rec(0x1034)
 
-    chart = (bof(0x20) + title(2, "Units") + rec(0x1003) + rec(0x1033) + rec(0x100D, b"\0\0" + text("North", 1)) + rec(0x1034)
-             + title(1, "Sales") + rec(0x0A))
+    chart = (bof(0x20) + title(2, "Units") + rec(0x1003) + rec(0x1033) + rec(0x100D, b"\0\0" + text("North", 1))
+             + rec(0x1051, pack("<BBHHHBHHHH", 1, 2, 0, 0, 9, 0x25, 0, 3, 1, 1)) + rec(0x1034) + title(1, "Sales") + rec(0x0A))
     records = (number(0, 0, 1.0) + rec(0xEC, shape(4, 2, pack("<HI", 0x104, 1))) + obj(8) + rec(0xEC, shape(6, 1)) + obj(5) + chart
                + rec(0xEC, shape(8, 0)) + obj(6) + rec(0x1B6, pack("<HH6xHH4x", 0, 0, 3, 0)) + rec(0x3C, b"\0Box"))
     markdown = convert(save(tmp_path / "book.xls", workbook([("S", 0, records)], extra=group))).markdown
     assert "Image anchored at C5:" in markdown and "data:image/png" in markdown
-    assert "Chart anchored at B7: Sales; North; Units" in markdown
+    assert "Chart anchored at B7: Sales; North; Units (data: `$B$1:$B$4`)\n\n" in markdown
     assert "- A9: Box" in markdown
+
+
+def test_merged_cells_of_old_workbooks_span_their_columns(tmp_path):
+    texts = ["Year", "Awards", "First", "Second"]
+    records = (label(0, 0, 0) + label(0, 1, 1) + label(1, 1, 2) + label(1, 2, 3) + number(2, 0, 2003.0) + number(2, 1, 5.0) + number(2, 2, 6.0)
+               + rec(0xE5, pack("<9H", 2, 0, 0, 1, 2, 0, 1, 0, 0)) + rec(0xE5, pack("<5H", 9, 0, 0, 0, 0)))  # the last one is damaged
+    head = '<th rowspan="2">Year</th><th colspan="2">Awards</th>'
+    assert head in convert(save(tmp_path / "book.xls", workbook([("S", 0, records)], texts))).markdown
+    path = tmp_path / "export.xls"
+    path.write_text('<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">'
+                    '<Worksheet ss:Name="S"><Table><Row><Cell ss:MergeDown="1"><Data ss:Type="String">Year</Data></Cell>'
+                    '<Cell ss:MergeAcross="1"><Data ss:Type="String">Awards</Data></Cell></Row><Row><Cell ss:Index="2"><Data ss:Type="String">First</Data></Cell>'
+                    '<Cell><Data ss:Type="String">Second</Data></Cell></Row><Row><Cell><Data ss:Type="Number">2003</Data></Cell>'
+                    '<Cell><Data ss:Type="Number">5</Data></Cell><Cell><Data ss:Type="Number">6</Data></Cell></Row></Table></Worksheet></Workbook>')
+    assert head in convert(path).markdown
 
 
 def test_only_the_fixed_password_of_excel_opens_a_file(tmp_path, monkeypatch):
@@ -162,7 +184,7 @@ def test_only_the_fixed_password_of_excel_opens_a_file(tmp_path, monkeypatch):
     locked = biff_workbook._decrypted(stream, body, 8).replace(b"\xff\xff" + pack("<H", len(body)), rec(0x2F, body)[:4], 1)
     assert b"sesame" not in locked
     path = save(tmp_path / "book.xls", locked)
-    assert "| open sesame |" in convert(path).markdown
+    assert "open sesame" in convert(path).markdown
     monkeypatch.setattr(biff_workbook, "_PASSWORD", "another")
     with pytest.raises(UnsupportedSource) as caught:
         convert(path)
@@ -187,8 +209,8 @@ def test_excel_2_files_have_no_container(tmp_path):
 
 
 def test_too_many_cells_are_refused_with_a_reason(tmp_path):
-    path = save(tmp_path / "book.xls", workbook([("S", 0, b"".join(number(row, 0, 1.0) for row in range(20)))]))
-    with pytest.raises(UnsupportedSource, match="more than 10 cells"):
+    path = save(tmp_path / "book.xls", workbook([("S", 0, b"".join(number(row, 0, 1.0) for row in range(50)))]))
+    with pytest.raises(UnsupportedSource, match="more than 40 cells"):
         convert(path, max_cells=10)
 
 
@@ -217,7 +239,7 @@ def test_xlsb_workbook(tmp_path):
         archive.writestr("xl/styles.bin", record(617) + record(47, pack("<HH", 0, 0)) + record(47, pack("<HH", 0, 14)) + record(618))
     result = convert(path)
     assert "## Bin\n\n| Tänk | 2023-03-15 |" in result.markdown
-    assert "=B1&#42;2 → 90000" in result.markdown
+    assert "- A2: `=B1*2`" in result.markdown
     assert "hidden" not in result.markdown
 
 
@@ -237,9 +259,9 @@ def test_xml_spreadsheet_2003(tmp_path):
         '<Worksheet ss:Name="Gone"><Table/><x:WorksheetOptions><x:Visible>SheetHidden</x:Visible></x:WorksheetOptions></Worksheet>'),
         encoding="utf-8")
     result = convert(path)
-    assert "## A & B\n\n| Tom & Ann |  | Site |" in result.markdown
-    assert "| 12.5% | =A3&#42;$A$3 → 2 | 2024-01-05 |" in result.markdown
-    assert "- C1: [Site](<https://example.org/>)" in result.markdown and "- A1 (Rina): Check" in result.markdown
+    assert "## A & B\n\n| Tom & Ann |  | [Site](<https://example.org/>) |" in result.markdown
+    assert "| 12.50% | 2 | 2024-01-05 |" in result.markdown
+    assert "- B3: `=A3*$A$3`" in result.markdown and "- A1 (Rina): Check" in result.markdown
     assert "Hidden worksheet skipped: Gone" in result.warnings
 
 
@@ -252,7 +274,7 @@ def test_r1c1_formulas():
     ("No;Nama;Harga\r\n1;Andr\xe9;2.500,00\r\n".encode("cp1252"), "| 1 | Andr\xe9 | 2.500,00 |"),
     ("No\tNama\r\n1\tAndr\xe9\r\n".encode("utf-16"), "| 1 | Andr\xe9 |"),
     (b'<ss:Workbook xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><ss:Worksheet ss:Name="S"><ss:Table><ss:Row><ss:Cell>'
-     b'<ss:Data ss:Type="Number">12</ss:Data></ss:Cell></ss:Row></ss:Table></ss:Worksheet></ss:Workbook>', "## S\n\n| 12 |"),
+     b'<ss:Data ss:Type="Number">12</ss:Data></ss:Cell></ss:Row></ss:Table></ss:Worksheet></ss:Workbook>', "## S\n\n12\n"),
 ])
 def test_exports_of_web_applications(tmp_path, data, expected):
     path = tmp_path / "export.xls"
@@ -262,7 +284,7 @@ def test_exports_of_web_applications(tmp_path, data, expected):
 
 def test_control_characters_in_a_number_format_do_no_harm(tmp_path):
     path = save(tmp_path / "book.xls", workbook([("S", 0, number(0, 0, 2.5, 1))], formats=[(164, "0.00\x01")]))
-    assert "| 2.5 |" in convert(path).markdown
+    assert "2.50" in convert(path).markdown
 
 
 def test_one_picture_in_many_places_stays_below_the_size_limit(tmp_path):
@@ -290,9 +312,9 @@ def test_xlsx_shows_array_formulas_and_chart_sheets(tmp_path):
         chart.add_series({"name": "North", "values": "=A!$A$1:$A$1"})
         book.add_chartsheet("Picture").set_chart(chart)
     markdown = convert(path).markdown
-    assert "{=SUM(B1:B2&#42;2)} → 4" in markdown
-    assert "=CONCAT(B1,B2) → x" in markdown
-    assert "=B1+1 → 2023-03-15 |" in markdown
+    assert "- A1: `{=SUM(B1:B2*2)}`" in markdown
+    assert "- A3: `=CONCAT(B1,B2)`" in markdown
+    assert "| 2023-03-15 |" in markdown
     assert "- A4: Checked" in markdown
     assert "## Picture\n\nChart sheet: North" in markdown
 

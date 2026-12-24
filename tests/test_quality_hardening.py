@@ -234,7 +234,7 @@ def test_workbook_cached_view_keeps_formula_metadata(tmp_path):
     workbook.create_sheet("Excluded").append(["private sheet value"])
     workbook.save(source)
     result = ConverterRouter(options=ConversionOptions(spreadsheet_view="cached", sheets=("Chosen",))).convert(source)
-    assert "&#91;cache unavailable&#93;" in result.markdown
+    assert "[cache unavailable]" in result.markdown
     assert "=1+2" in result.markdown
     assert "private sheet value" not in result.markdown
 
@@ -274,11 +274,12 @@ def test_auto_encoding_falls_back_to_latin1_but_rejects_binary(monkeypatch):
 def test_sparse_worksheet_lists_cells_instead_of_failing(tmp_path):
     source = tmp_path / "sparse.xlsx"
     workbook = Workbook()
-    workbook.active["A1"] = "start"
-    workbook.active["XFD1048576"] = "corner"
+    workbook.active["A1"], workbook.active["B1"], workbook.active["XFD1"] = "start", "next", "corner"
+    for row in range(2, 40):
+        workbook.active.cell(row, row, "diagonal")
     workbook.save(source)
-    result = ConverterRouter().convert(source)
-    assert "| XFD1048576 | corner |" in result.markdown
+    result = ConverterRouter(options=ConversionOptions(max_cells=500)).convert(source)
+    assert "| XFD1 | corner |" in result.markdown
     assert any("sparse" in warning for warning in result.warnings)
 
 

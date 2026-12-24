@@ -292,8 +292,8 @@ class _OpenBook(Book):
                 self.unread = True
         if value not in (None, "") or formula:
             count = max(1, min(count, MAX_COLUMNS + 1 - column))  # one cell outside is enough to call the sheet damaged
-            if repeat * count > self.options.max_cells:
-                repeat = max(1, min(repeat, self.options.max_cells // count + 1))  # add() refuses the workbook soon enough
+            if repeat * count > self.options.max_sheet_cells:
+                repeat = max(1, min(repeat, self.options.max_sheet_cells // count + 1))  # add() refuses the workbook soon enough
             for row in range(first, first + repeat):
                 for place in range(column, column + count):
                     self.add(self.sheet, row, place, value, text)
@@ -305,7 +305,7 @@ class _OpenBook(Book):
         if down * across > 1 and first + down <= MAX_ROWS and column + across <= MAX_COLUMNS:
             self.merged += down * across
             if self.merged <= self.options.max_cells:  # a reader of the workbook visits every cell of a merged range
-                self.sheet.merges.append((first, column, first + down - 1, column + across - 1))
+                self.sheet.merged.append((first, column, first + down - 1, column + across - 1))
         if len(cell) and first < MAX_ROWS and column < MAX_COLUMNS:
             self.extras(cell, first, column)
 
@@ -383,9 +383,9 @@ class _OpenBook(Book):
                 self.shape(child, row, column, depth + 1)
             return
         if name == "draw:frame":
-            chart = next((names for child in node.iterchildren(q("draw:object")) if (names := self.chart(child)) is not None), None)
+            chart = next((found for child in node.iterchildren(q("draw:object")) if (found := self.chart(child)) is not None), None)
             if chart is not None:
-                add((row, column, "chart", chart))
+                add((row, column, "chart", *chart))
                 return
             images = node.findall(q("draw:image"))
             if images:
@@ -410,7 +410,7 @@ class _OpenBook(Book):
         return None
 
     def chart(self, node):
-        """The title of a chart, the names of its series and the titles of its axes, or None for another object."""
+        """([the title of a chart, the names of its series, the titles of its axes], [the cells it shows]), or None for another object."""
         part = posixpath.normpath(unquote(node.get(q("xlink:href"), ""))) + "/content.xml"
         data = self.package.read(part) if part in self.package.names else None
         root = parse(data)[0] if data else None
@@ -425,7 +425,14 @@ class _OpenBook(Book):
             cells = [(series.get(q("chart:label-cell-address"), ""),) for series in body.iter(q("chart:series"))]
         axes = [words(title) for title in body.iterfind(f".//{q('chart:axis')}/{q('chart:title')}")]
         self.charts.append(names := [name for name in (*titles, *cells[:max(count, 1)], *axes) if name])
-        return names
+        ranges = []
+        for name, attribute in (("chart:categories", "table:cell-range-address"), ("chart:series", "chart:values-cell-range-address")):
+            for part in body.iter(q(name)):
+                try:
+                    ranges.append("=" + _reference(part.get(q(attribute), "")))
+                except Unreadable:  # numbers that only the chart holds
+                    pass
+        return names, ranges
 
 
 def ods_to_xlsx(source, folder, options):

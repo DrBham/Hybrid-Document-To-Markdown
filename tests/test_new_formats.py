@@ -96,7 +96,7 @@ def test_ods_shows_formulas_and_does_not_expand_padding(tmp_path):
 </table:table><table:table table:name="Secret" table:style-name="H"><table:table-row><table:table-cell><text:p>hidden</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet>""",
               """<style:style style:name="H" style:family="table"><style:table-properties table:display="false"/></style:style>""")
     result = convert(source)
-    assert "## Budget" in result.markdown and "=SUM(A1:A1)" in result.markdown and "→ 6" in result.markdown
+    assert "## Budget" in result.markdown and "| 6 |" in result.markdown and "- D1: `=SUM(A1:A1)*3`" in result.markdown
     assert result.markdown.count("|") < 12
     assert "hidden" not in result.markdown and "Hidden worksheet skipped: Secret" in result.warnings
 
@@ -192,17 +192,17 @@ def test_embedded_files_convert_up_to_a_depth_and_name_what_is_missing(monkeypat
 @pytest.mark.parametrize("raw, number_format, shown", [
     ("0.23019999999999999", "General", "0.2302"),
     ("0.23019999999999999", "0.00%", "23.02%"),
-    ("9007199254740993", "#,##0", "9007199254740993"),
-    ("-1200.5", '"Rp"#,##0', "-Rp1200.5"),
-    ("1200", "#,##0.00 [$€-407]", "1200 €"),
+    ("9007199254740993", "#,##0", "9,007,199,254,740,993"),
+    ("-1200.5", '"Rp"#,##0', "-Rp1,200.5"),
+    ("1200", "#,##0.00 [$€-407]", "1,200.00 €"),
     ("75", '0" kg"', "75 kg"),
     ("123", "00000", "00123"),
-    ("5000000", '0.0,,"M"', "5000000"),
+    ("5000000", '0.0,,"M"', "5.0M"),
     ("7", '_-* #,##0_-;-* #,##0_-', "7"),
     ("abc", "0%", "abc"),
 ])
 def test_excel_numbers_keep_their_meaning_without_binary_noise(raw, number_format, shown):
-    from document_converter.converters.office_structure import number_text
+    from document_converter.converters.cell_format import number_text
     assert number_text(raw, number_format) == shown
 
 

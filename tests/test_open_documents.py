@@ -102,7 +102,7 @@ def test_a_formula_without_an_exact_form_is_unreadable():
 
 def test_workbooks_keep_values_formulas_merges_charts_and_hidden_sheets(tmp_path):
     chart = content("""<office:chart><chart:chart><chart:title><text:p>Growth</text:p></chart:title><chart:plot-area>
-<chart:axis><chart:title><text:p>Month</text:p></chart:title></chart:axis><chart:series chart:label-cell-address="Data.B1"/></chart:plot-area></chart:chart></office:chart>""")
+<chart:axis><chart:title><text:p>Month</text:p></chart:title></chart:axis><chart:series chart:label-cell-address="Data.B1" chart:values-cell-range-address="Data.$B$2:.$B$3"/></chart:plot-area></chart:chart></office:chart>""")
     percent = """<number:percentage-style style:name="N"><number:number number:decimal-places="1" number:min-decimal-places="1"/><number:text>%</number:text>
 </number:percentage-style><style:style style:name="p" style:family="table-cell" style:data-style-name="N"/>
 <style:style style:name="gone" style:family="table"><style:table-properties table:display="false"/></style:style>"""
@@ -113,8 +113,9 @@ def test_workbooks_keep_values_formulas_merges_charts_and_hidden_sheets(tmp_path
                  f"<table:table-cell>{frame}</table:table-cell>")
     result = convert(tmp_path / "x.ods", body + sheet(cell("Secret"), name="Other", more=' table:style-name="gone"'), percent,
                      {"Object 1/content.xml": chart})
-    assert re.search(r"\| Item \| Price \|\n.*\n\| Pen \| 2500 \|\n\| Total \| .*SUM\(B2:B2\).*2500 \|\n\| Rate \| 12\.5% \|", result.markdown)
-    assert "Growth; Price; Month" in result.markdown
+    assert re.search(r"\| Item \| Price \|\n.*\n\| Pen \| 2500 \|\n\| Total \| 2500 \|\n\| Rate \| 12\.5% \|", result.markdown)
+    assert "- B3: `=SUM(B2:B2)`" in result.markdown
+    assert "Growth; Price; Month (data: `Data!$B$2:$B$3`)" in result.markdown
     assert "Secret" not in result.markdown and any("Hidden worksheet" in warning for warning in result.warnings)
 
 
@@ -132,6 +133,12 @@ def test_filled_repetition_is_refused_and_not_unrolled(tmp_path):
     for path, body in ((tmp_path / "x.ods", f'<table:table table:name="A">{wide}</table:table>'), (tmp_path / "x.odt", nested)):
         with pytest.raises(UnsupportedSource, match="more than"):
             convert(path, body)
+
+
+def test_repeated_cells_are_all_kept_below_the_limit(tmp_path):
+    rows = f'<table:table-row table:number-rows-repeated="30">{cell("Pen") + cell("2", "float", office_value="2")}</table:table-row>'
+    markdown = convert(tmp_path / "x.ods", f'<table:table table:name="A">{rows}</table:table>', max_cells=20).markdown
+    assert markdown.count("| Pen | 2 |") == 30
 
 
 def test_a_picture_too_large_to_open_costs_only_itself(tmp_path):

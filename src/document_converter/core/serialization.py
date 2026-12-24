@@ -5,6 +5,9 @@ import re
 # "<" that would open an HTML tag, comment or declaration in Markdown; "\\<" keeps it literal.
 TAG_LIKE = re.compile(r"<(?=[A-Za-z/!?])")
 ENTITY = r"&(?=#?\w+;)"  # Markdown would show the character it names
+_ACTIVE = re.compile(r"[\\&*`|<_\]~\r\n]")
+# What would start a heading, list, quote, rule or code block at the start of a line.
+_LINE_START = re.compile(r"^(?:\d{1,9}(?=[.)](?:\s|$))|(?=#{1,6}(?:\s|$)|>|[+-](?:\s|$)|[=-]+\s*$|~~~))")
 # Line endings as CommonMark counts them; str.splitlines also splits on \u2028 and friends.
 _LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
 
@@ -78,16 +81,22 @@ def escape_inline(value: str) -> str:
     return escape(r"[\[\]]", escape_text(" ".join(str(value).split())))
 
 
-def markdown_link(label: str, uri: str) -> str | None:
-    """A Markdown link for http(s)/mailto targets; None for schemes a viewer could run."""
+def link_target(uri: str) -> str | None:
+    """The address as it stands in a Markdown link; None for schemes a viewer could run."""
     from urllib.parse import quote, urlsplit
     try:
-        if urlsplit(uri.strip()).scheme.lower() not in {"http", "https", "mailto"}:
-            return None
-    except ValueError:  # e.g. "http://[x"
+        scheme = urlsplit(uri.strip()).scheme.lower()
+    except ValueError:  # "http://[broken"
         return None
-    address = re.sub(ENTITY, "&amp;", quote(uri.strip(), safe=":/?#[]@!$&*+,;=%~"))
-    return f"[{escape_inline(label or uri)}](<{address}>)"
+    if scheme not in {"http", "https", "mailto"}:
+        return None
+    return re.sub(ENTITY, "&amp;", quote(uri.strip(), safe=":/?#[]@!$&*+,;=%~"))
+
+
+def markdown_link(label: str, uri: str) -> str | None:
+    """A Markdown link for http(s)/mailto targets; None for others."""
+    target = link_target(uri)
+    return None if target is None else f"[{escape_inline(label or uri)}](<{target}>)"
 
 
 def following(texts):
@@ -117,22 +126,41 @@ def fenced(text: str, language: str = "") -> str:
     return f"{fence}{language}\n{text}" + ("" if text.endswith("\n") else "\n") + f"{fence}\n"
 
 
-def table(rows: list[list[str]]) -> str:
-    if not rows:
-        return ""
-    width = max(map(len, rows))
+def cell_text(value: str) -> str:
+    """The text of a table cell, as readable as Markdown allows and never active.
+
+    "&", "\\", "_" and "]" are ordinary characters unless they would start an entity, an escape,
+    emphasis or a link: R&D, C:\\temp, first_name and [1] stay as they are.
+    """
+    if _ACTIVE.search(value) is None:  # most cells
+        return value
+    value = value.replace("\r\n", "\n").replace("\r", "\n")
+    value = re.sub(ENTITY, "&amp;", value)
+    value = re.sub(r"\\(?=[!-/:-@\[-`{-~\n]|$)", r"\\\\", value)
+    value = re.sub(r"[*`|]|<(?=[A-Za-z/!?])|(?<![^\W_])_|_(?![^\W_])|\](?=[(:\[])", r"\\\g<0>", value)
+    if value.count("~") > 1:  # a pair strikes text out
+        value = value.replace("~", "\\~")
+    return value.replace("\n", "<br>")
+
+
+def inline_text(value: str) -> str:
+    """Source text on one line outside a table."""
+    return cell_text(" ".join(value.split())).replace("\\|", "|")
+
+
+def escape_line_start(text: str) -> str:
+    """Keep a paragraph a paragraph when it starts like a heading, list, quote or rule."""
+    return _LINE_START.sub(r"\g<0>\\", text)
+
+
+def table(rows: list[list[str]], escape=cell_text) -> str:
+    """A pipe table; ``escape=None`` when the cells are Markdown already."""
+    width = max(map(len, rows), default=0)
     if not width:
         return ""
-    def cell(value):
-        # "&", "\" and "_" are ordinary characters unless they would start an entity,
-        # an escape or emphasis: R&D, C:\temp and first_name stay readable.
-        value = re.sub(ENTITY, "&amp;", value).replace("<", "&lt;")
-        value = re.sub(r"\\(?=[!-/:-@\[-`{-~\r\n]|$)", r"\\\\", value)
-        value = re.sub(r"(?<![^\W_])_|_(?![^\W_])", "&#95;", value)
-        return (value.replace("|", "\\|").replace("`", "&#96;").replace("*", "&#42;")
-                .replace("[", "&#91;").replace("]", "&#93;")
-                .replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>"))
-    lines = ["| " + " | ".join(cell(v) for v in row + [""] * (width - len(row))) + " |" for row in rows]
+    if escape is not None:
+        rows = [[escape(value) for value in row] for row in rows]
+    lines = ["| " + " | ".join(row + [""] * (width - len(row))) + " |" for row in rows]
     lines.insert(1, "| " + " | ".join(["---"] * width) + " |")
     return "\n".join(lines) + "\n"
 

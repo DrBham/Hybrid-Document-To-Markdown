@@ -1,15 +1,16 @@
 """Read .xls workbooks: a stream of BIFF records, version 2 to 8 (MS-XLS), with OfficeArt drawings (MS-ODRAW)."""
 from functools import lru_cache
 from hashlib import md5, sha1
+from html import escape
 import re
-from struct import error, unpack_from
+from struct import error, iter_unpack, unpack_from
 import zlib
 
 from ..core import progress
 from ..core.models import UnsupportedSource
 from ..embedded_media.pictures import MAX_UNZIPPED_BYTES, as_png
-from .excel_formulas import ERRORS, Unreadable, plain_name, sheet_prefix
-from .legacy_excel import BROKEN, FORMATS, VISIBLE, Book, Sheet
+from .excel_formulas import ERRORS, Unreadable, formula_text, plain_name, sheet_prefix
+from .legacy_excel import _CONTROL, BROKEN, FORMATS, VISIBLE, Book, Sheet
 from .office_package import DAMAGED, LOCKED
 from .xlsb_workbook import rk_number
 
@@ -165,7 +166,7 @@ class _Pieces:
         return output.decode("utf-16-le", "replace")
 
     def text(self):
-        """A text of the shared table: count, flags, sizes of its formats and phonetic data, characters."""
+        """A text of the shared table and its formats: count, flags, sizes of its formats and phonetic data, characters."""
         piece, position = self.pieces[self.number], self.position
         if position + 3 > len(piece):
             header = self.take(3)
@@ -173,8 +174,8 @@ class _Pieces:
             header = piece[position:position + 3]
             self.position += 3
         count, flags = header[0] | header[1] << 8, header[2]
-        skip = 4 * int.from_bytes(self.take(2), "little") if flags & 8 else 0
-        skip += int.from_bytes(self.take(4), "little") if flags & 4 else 0
+        runs = 4 * int.from_bytes(self.take(2), "little") if flags & 8 else 0
+        skip = int.from_bytes(self.take(4), "little") if flags & 4 else 0
         piece, position = self.pieces[self.number], self.position
         end = position + (count << (flags & 1))
         if end <= len(piece):
@@ -182,6 +183,7 @@ class _Pieces:
             self.position = end
         else:
             value = self.chars(count, flags & 1)
+        runs = self.take(runs)
         while skip:
             left = len(self.pieces[self.number]) - self.position
             if skip <= left:
@@ -189,7 +191,7 @@ class _Pieces:
                 break
             skip -= left
             self._next()
-        return value
+        return value, runs
 
 
 def _shapes(data):
@@ -281,11 +283,11 @@ def _blip(data):
 
 
 class _ChartNames:
-    """The texts of a chart in the order an .xlsx chart holds them: title, series, axis titles."""
+    """The texts of a chart in the order an .xlsx chart holds them (title, series, axis titles), and the cells it shows."""
 
     def __init__(self, book):
         self.book, self.stack, self.last = book, [], 0
-        self.title, self.series, self.axes = [], [], []
+        self.title, self.series, self.axes, self.ranges = [], [], [], []
 
     def read(self, kind, body):
         if kind == 0x1033:
@@ -302,6 +304,13 @@ class _ChartNames:
             self.stack[-1][1] = self.book.text(body, 2, 1)[0]
         elif kind == 0x1027 and self.stack:
             self.stack[-1][2] = unpack_from("<H", body)[0]
+        elif kind == 0x1051 and len(body) > 8 and body[0] in (1, 2) and body[1] == 2:  # values or categories, from cells
+            try:
+                cells = "=" + formula_text(body[8:8 + unpack_from("<H", body, 6)[0]], b"", self.book.version, self.book, (0, 0)).lstrip("=")
+            except Unreadable:
+                return
+            if cells not in self.ranges:
+                self.ranges.insert(len(self.ranges) - (body[0] == 2 and bool(self.ranges)), cells)  # categories come first in an .xlsx
         self.last = kind
 
     def names(self):
@@ -318,6 +327,8 @@ class BiffBook(Book):
         self.version = {0x009: 2, 0x209: 3, 0x409: 4}.get(opcode) or (8 if version >= 0x600 else 5 if version >= 0x500 else 2)
         self.encoding, self.texts, self.styles, self.formats = "cp1252", [], [], dict(FORMATS) if self.version >= 5 else {}
         self.names, self.books, self.references, self.pictures = [], [], [], bytearray()
+        self.fonts, self.style_fonts = [], []  # whether a font is raised (1) or lowered (2); the font of each cell style
+        self.runs, self.raised = {}, {}  # number of a shared text: where another font begins; its .xlsx form by number and style
         starts = self._globals(source.stem)
         self.formats = {number: self.formats.get(number) or "General" for number in {*self.formats, *self.styles}}
         self.pictures = _blips(bytes(self.pictures))
@@ -407,6 +418,8 @@ class BiffBook(Book):
                 elif kind == 0x8F:  # Excel 4 kept its sheets one after the other in the workbook
                     self.sheets.append(Sheet(body[5:5 + body[4]].decode(self.encoding, "replace")))
                     starts.append(after)
+                elif kind == 0x31 and self.version >= 5:
+                    self.fonts.append(unpack_from("<H", body, 8)[0])
                 elif kind == 0xFC:
                     self._shared_texts(body, more)
                 elif kind in (0x41E, 0x1E):
@@ -415,6 +428,7 @@ class BiffBook(Book):
                     else:
                         self.formats[len(self.formats)] = self.text(body, 2 if kind == 0x41E else 0, 1)[0]
                 elif kind in (0xE0, 0x43, 0x243, 0x443):
+                    self.style_fonts.append(unpack_from("<H", body)[0] if kind == 0xE0 else 0)
                     self.styles.append(unpack_from("<H", body, 2)[0] if kind == 0xE0 else body[2] & 0x3F if kind == 0x43 else body[1])
                 elif kind in (0x18, 0x218):
                     self.names.append(self._name(body))
@@ -442,9 +456,27 @@ class BiffBook(Book):
         pieces.position = 8
         try:
             for _ in range(count):
-                self.texts.append(pieces.text())
+                value, runs = pieces.text()
+                self.texts.append(value)
+                if runs:
+                    self.runs[len(self.texts) - 1] = runs
         except IndexError:
             pass  # some writers count more texts than they store; a cell without its text shows the damage
+
+    def _raised(self, number, style):
+        """The .xlsx form of a text with raised or lowered characters, such as the numbers of footnotes; else None."""
+        text, runs, starts = self.texts[number], self.runs[number], []
+        for start, font in [(0, self.style_fonts[style] if style < len(self.style_fonts) else 0), *iter_unpack("<HH", runs)]:
+            font -= font > 4  # there is no font 4
+            starts.append((start, self.fonts[font] if font < len(self.fonts) else 0))
+        if not any(script for _, script in starts) or max(text) > "\uffff":  # positions count UTF-16 units
+            return None
+        output = []
+        for (start, script), (end, _) in zip(starts, [*starts[1:], (len(text), 0)]):
+            if start < end:
+                look = {1: '<rPr><vertAlign val="superscript"/></rPr>', 2: '<rPr><vertAlign val="subscript"/></rPr>'}.get(script, "")
+                output.append(f'<r>{look}<t xml:space="preserve">{escape(_CONTROL.sub("", text[start:end]), quote=False)}</t></r>')
+        return "".join(output)
 
     def _name(self, body):
         if self.version == 2:
@@ -466,10 +498,10 @@ class BiffBook(Book):
             return [None, [], []]
         pieces = _Pieces([body, *more])
         pieces.position = 2
-        path, sheets = pieces.text(), []
+        path, sheets = pieces.text()[0], []
         for _ in range(count):
             try:
-                sheets.append(pieces.text())
+                sheets.append(pieces.text()[0])
             except IndexError:
                 break
         return [re.split(r"[\0-\x1f/\\]", path)[-1], sheets, []]
@@ -556,6 +588,11 @@ class BiffBook(Book):
                         sheet.damaged = True
                     elif self.texts[number]:
                         self.add(sheet, row, column, self.texts[number], self._format(style))
+                        if number in self.runs:
+                            if (number, style) not in self.raised:  # one long text may stand in thousands of cells
+                                self.raised[number, style] = self._raised(number, style)
+                            if self.raised[number, style]:
+                                sheet.rich[row, column] = self.raised[number, style]
                 elif kind == 0x27E:
                     row, column, style, raw = unpack_from("<HHHI", body)
                     self.add(sheet, row, column, rk_number(raw), self._format(style))
@@ -608,6 +645,9 @@ class BiffBook(Book):
                     first, last, _, _, flags = unpack_from("<5H", body)
                     if flags & 1:
                         sheet.hidden_columns.append((first, last))
+                elif kind == 0xE5:
+                    areas = unpack_from(f"<{unpack_from('<H', body)[0] * 4}H", body, 2)
+                    sheet.merged += zip(areas[::4], areas[2::4], areas[1::4], areas[3::4])
                 elif kind == 0x1B8:
                     self._link(sheet, body + b"".join(more))
                 elif kind == 0xEC:
@@ -698,7 +738,7 @@ class BiffBook(Book):
                 hidden = hidden or bool(item["text"].strip() or shape["picture"])
                 continue
             if "chart" in item:
-                sheet.objects.append((*place, "chart", item["chart"].names()))
+                sheet.objects.append((*place, "chart", item["chart"].names(), item["chart"].ranges))
             elif shape["picture"]:
                 number = shape["picture"] - 1
                 data = _blip(self.pictures[number]) if number < len(self.pictures) else None
@@ -710,7 +750,7 @@ class BiffBook(Book):
                 continue
             place = item.get("place", (0, 0))
             if "chart" in item:
-                sheet.objects.append((*place, "chart", item["chart"].names()))
+                sheet.objects.append((*place, "chart", item["chart"].names(), item["chart"].ranges))
             elif "data" in item:
                 sheet.objects.append((*place, "picture", item["data"], ""))
             elif item["text"].strip():

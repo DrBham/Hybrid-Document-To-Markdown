@@ -1,6 +1,7 @@
 """Rewrite Excel 97-2003, .xlsb and XML Spreadsheet 2003 workbooks as a plain .xlsx, which the .xlsx path then reads."""
 from datetime import datetime
 from io import BytesIO
+from itertools import zip_longest
 from math import isfinite
 import re
 
@@ -13,6 +14,7 @@ from ..core.models import UnsupportedSource
 from .excel_formulas import Unreadable, formula_text, from_r1c1
 from .faithful_converter import XML_ENCODING
 from .office_package import DAMAGED
+from .worksheets import NO_RANGE
 
 MAX_ROWS, MAX_COLUMNS = 1048576, 16384
 MAX_FORMULA_WORK = 32 * 1024 * 1024  # one shared formula can stand for thousands of cells
@@ -31,12 +33,13 @@ class Sheet:
     def __init__(self, name, state=VISIBLE, is_chart=False):
         self.name, self.state, self.is_chart = name, state, is_chart
         self.cells = {}  # (row, column): (value, number format)
+        self.rich = {}  # (row, column): the .xlsx form of a text with raised or lowered characters
         self.formulas, self.arrays = {}, set()  # (row, column): text without "="; the cells whose formula is an array
         self.hidden_rows, self.hidden_columns = set(), []  # the columns as (first, last)
-        self.merges = []  # (first row, first column, last row, last column)
+        self.merged = []  # (first row, first column, last row, last column)
         self.links = []  # (first row, last row, first column, last column, target, place in the target)
         self.comments = {}  # (row, column): (author, text)
-        self.objects = []  # (row, column, "picture", bytes or None, description), (.., "chart", names), (.., "text", text)
+        self.objects = []  # (row, column, "picture", bytes or None, description), (.., "chart", names, its ranges), (.., "text", text)
         self.damaged = False
 
 
@@ -67,8 +70,8 @@ class Book:
         elif isinstance(value, float) and not isfinite(value):
             value = "#NUM!"
         self.count += 1
-        if self.count > self.options.max_cells:
-            raise UnsupportedSource(f"This workbook has more than {self.options.max_cells:,} cells. "
+        if self.count > self.options.max_sheet_cells:
+            raise UnsupportedSource(f"This workbook has more than {self.options.max_sheet_cells:,} cells. "
                                     "Split it, or delete unused rows and columns.")
         sheet.cells[row, column] = value, number_format
 
@@ -134,10 +137,10 @@ def _write(book, path):
             styles[number_format] = output.add_format({"num_format": _CONTROL.sub("", number_format)})
         return styles[number_format]
 
-    def chart(names):
+    def chart(names, ranges=()):
         drawn = output.add_chart({"type": "column"})
-        for name in names or [""]:
-            series = {"values": "=S!$A$1", "values_data": [0]}
+        for name, cells in zip_longest(names, [*ranges[:100], None]):  # the last one says that the numbers are not known
+            series = {"values": cells or "=" + NO_RANGE, "values_data": [0]}
             drawn.add_series({"name": _CONTROL.sub("", name).lstrip("="), **series} if name else series)
         return drawn
 
@@ -149,7 +152,7 @@ def _write(book, path):
         taken.add(name.casefold())
         if sheet.is_chart:
             page = output.add_chartsheet(f"S{number}")
-            page.set_chart(chart(next((item[3] for item in sheet.objects if item[2] == "chart"), [])))
+            page.set_chart(chart(*next((item[3:] for item in sheet.objects if item[2] == "chart"), [()])))
         else:
             page = output.add_worksheet(f"S{number}")
             skipped += _write_sheet(page, sheet, style, chart, book)
@@ -200,7 +203,9 @@ def _write_sheet(page, sheet, style, chart, book):
         elif isinstance(value, bool):
             page.write_boolean(row, column, value, look)
         elif isinstance(value, str):
-            page.write_string(row, column, value, look)
+            if value.startswith("<r>"):
+                value += " "  # XlsxWriter would take it for a text with formats
+            page.write_string(row, column, sheet.rich.get((row, column), value), look)
         elif value is not None:
             page.write_number(row, column, value, look)
 
@@ -217,15 +222,17 @@ def _write_sheet(page, sheet, style, chart, book):
         if first <= final:
             page.set_column(first, final, None, None, {"hidden": True})
             column = final + 1
-    page.merge += sheet.merges  # merge_range() would write their first cells again
     for (row, column), (author, text) in sheet.comments.items():
         page.write_comment(row, column, _CONTROL.sub("", text), {"author": _CONTROL.sub("", author)})
+
+    # shortcut: private; merge_range() would write every cell again and refuses overlaps.
+    page.merge += [area for area in sheet.merged[:100_000] if area[0] <= area[2] < MAX_ROWS and area[1] <= area[3] < MAX_COLUMNS]
 
     skipped = 0
     for row, column, kind, content, *description in sheet.objects:
         row, column = min(row, MAX_ROWS - 1), min(column, MAX_COLUMNS - 1)
         if kind == "chart":
-            page.insert_chart(row, column, chart(content))
+            page.insert_chart(row, column, chart(content, *description))
         elif kind == "picture":
             alt = _CONTROL.sub("", description[0] or "")
             book.pictures_size += len(content or b"")
@@ -245,8 +252,8 @@ def _write_sheet(page, sheet, style, chart, book):
 _SS = "{urn:schemas-microsoft-com:office:spreadsheet}"
 _X = "{urn:schemas-microsoft-com:office:excel}"
 _NAMED_FORMATS = {
-    "General Number": "General", "General Date": "m/d/yyyy h:mm", "Long Date": "d mmmm yyyy", "Medium Date": "d-mmm-yy",
-    "Short Date": "m/d/yyyy", "Long Time": "h:mm:ss", "Medium Time": "h:mm AM/PM", "Short Time": "h:mm", "Currency": "$#,##0.00",
+    "General Number": "General", "General Date": "yyyy-mm-dd h:mm", "Long Date": "d mmmm yyyy", "Medium Date": "d-mmm-yy",
+    "Short Date": "yyyy-mm-dd", "Long Time": "h:mm:ss", "Medium Time": "h:mm AM/PM", "Short Time": "h:mm", "Currency": "$#,##0.00",
     "Euro Currency": "€#,##0.00", "Fixed": "0.00", "Standard": "#,##0.00", "Percent": "0.00%", "Scientific": "0.00E+00",
 }
 
@@ -346,7 +353,10 @@ class _XmlBook(Book):
                 if link:
                     target, _, place = link.partition("#")
                     sheet.links.append((row, row, column, column, target, place))
-            column += 1 + _whole(cell.get(_SS + "MergeAcross"), 0)
+            across, down = _whole(cell.get(_SS + "MergeAcross"), 0), _whole(cell.get(_SS + "MergeDown"), 0)
+            if across or down:
+                sheet.merged.append((row, column, row + down, column + across))
+            column += 1 + across
 
     def _value(self, data):
         text, kind = "".join(data.itertext()), data.get(_SS + "Type")

@@ -21,6 +21,11 @@ class ConversionOptions:
     max_page_pixels: int = 20_000_000
     max_cells: int = 250_000
 
+    @property
+    def max_sheet_cells(self) -> int:
+        """For worksheets and CSV: their cells take a fraction of the memory that cells of a page take."""
+        return 4 * self.max_cells
+
     def __post_init__(self):
         if self.media_placement not in {"context", "appendix"}:
             raise ValueError("media_placement must be context or appendix")

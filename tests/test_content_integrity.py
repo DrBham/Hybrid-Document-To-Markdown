@@ -98,7 +98,7 @@ def test_xlsx_links_comments_and_chart_titles_are_kept(tmp_path):
     sheet.add_chart(chart, "D2")
     workbook.save(source)
     markdown = convert(source).markdown
-    assert "- A2: [Docs](<https://example.com/docs>)" in markdown
+    assert "| [Docs](<https://example.com/docs>) |" in markdown
     assert "- A3 (Rina): Checked by audit" in markdown
     assert "Chart anchored at D2: Quarterly sales" in markdown
 
@@ -170,4 +170,4 @@ def test_xlsx_formula_shows_its_cached_result_and_dates_drop_midnight(tmp_path):
                 data = data.replace(b"<f>A1*3</f><v></v>", b"<f>A1*3</f><v>6</v>").replace(b"<f>A1*3</f><v />", b"<f>A1*3</f><v>6</v>")
             new.writestr(item, data)
     markdown = convert(patched).markdown
-    assert "| 2 | =A1&#42;3 → 6 | 2026-12-18 |" in markdown
+    assert "| 2 | 6 | 2026-12-18 |" in markdown and "Formulas:\n- B1: `=A1*3`" in markdown

@@ -49,7 +49,7 @@ def _compound_format(source):
     try:
         with olefile.OleFileIO(str(source)) as container:
             names = {entry[0].lower() for entry in container.listdir()}
-    except Exception as exc:  # olefile has no common error for damaged files
+    except Exception as exc:  # olefile fails in many ways on damaged containers
         raise UnsupportedSource(DAMAGED) from exc
     for stream, kind in _STREAMS:
         if stream.lower() in names:

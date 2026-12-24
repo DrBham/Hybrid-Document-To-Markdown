@@ -174,6 +174,7 @@ def test_html_lazy_image_uses_its_real_address(tmp_path):
     ("sep=;\nName;Age\nAni;12\n", "| Name | Age |", "| Ani | 12 |"),
     ("Name\nAni\nBudi\n", "| Name |", "| Budi |"),
     ('"name", "city"\n"Ani", "Jakarta, DKI"\n', "| name | city |", "| Ani | Jakarta, DKI |"),
+    ('name, city\nAni, "Jakarta, DKI"\n', "| name | city |", "| Ani | Jakarta, DKI |"),
     ("a,b,,\n\n1,2,,\n,,,\n", "| a | b |", "| 1 | 2 |"),
     ("id,text\n1," + "x" * 200_000 + "\n", "| id | text |", "| 1 | " + "x" * 200_000 + " |"),
 ])
@@ -196,12 +197,12 @@ def test_csv_over_the_cell_limit_is_kept_as_text(tmp_path):
     source.write_bytes(b"a,b\n" + b"1,2\n" * 10)
     result = ConverterRouter(options=ConversionOptions(max_cells=5)).convert(source)
     assert result.markdown.startswith("```csv\na,b\n1,2\n")
-    assert any("more than 5 cells" in warning for warning in result.warnings)
+    assert any("more than 20 cells" in warning for warning in result.warnings)
 
 
 def test_table_cells_stay_readable_and_inside_the_row():
     assert table([["first_name", "R&D", "C:\\temp", "_x_", "&lt;", "a\\|b", "<i>"]]).splitlines()[0] == (
-        "| first_name | R&D | C:\\temp | &#95;x&#95; | &amp;lt; | a\\\\\\|b | &lt;i> |")
+        "| first_name | R&D | C:\\temp | \\_x\\_ | &amp;lt; | a\\\\\\|b | \\<i> |")
 
 
 # JSON, XML and encodings

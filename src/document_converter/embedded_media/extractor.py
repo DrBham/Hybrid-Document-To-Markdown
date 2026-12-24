@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile, ZipFile
+import zlib
 from ..converters.office_structure import parse_xml
 from ..core.options import ConversionOptions
 
@@ -19,6 +20,7 @@ from ..core.options import ConversionOptions
 SUPPORTED_IMAGE_FORMATS = frozenset(
     {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".svg"}
 )
+_DAMAGE = (ParseError, BadZipFile, zlib.error, EOFError)
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,7 +130,7 @@ class DocumentImageExtractor:
                         continue
                     try:
                         relationships = parse_xml(archive.read(rel_name))
-                    except (ParseError, BadZipFile, zlib.error):
+                    except _DAMAGE:  # costs the pictures of one part their place in the order
                         continue
                     lookup = {}
                     for relation in relationships:
@@ -141,8 +143,8 @@ class DocumentImageExtractor:
                         continue
                     try:
                         owner_xml = parse_xml(archive.read(owner))
-                    except (ParseError, BadZipFile, zlib.error):
-                        continue  # a damaged part only costs its pictures their place in the order
+                    except _DAMAGE:
+                        continue
                     for element in owner_xml.iter():
                         for key, value in element.attrib.items():
                             if key.startswith("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}") and value in lookup:
@@ -156,9 +158,11 @@ class DocumentImageExtractor:
                     safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", original)
                     target = output_directory / f"{index:04d}-{safe_name}"
                     try:
-                        target.write_bytes(archive.read(member))
-                    except (BadZipFile, zlib.error):
-                        continue  # a damaged picture costs only itself
+                        data = archive.read(member)
+                    except _DAMAGE:
+                        self.warnings.append(f"A picture is damaged and was left out: {safe_name}")
+                        continue
+                    target.write_bytes(data)
                     extracted.append(
                         ExtractedImage(target, f"Embedded image: {original}" + (
                             " — " + ", ".join(dict.fromkeys(contexts[member])) if member in contexts else ""
