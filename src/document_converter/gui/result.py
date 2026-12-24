@@ -46,6 +46,7 @@ EXAMPLE = """# Meeting notes
 _DATA = r"data:[\w.+-]+/[\w.+-]+;base64,"
 _DATA_URI = re.compile(rf"({_DATA})([A-Za-z0-9+/=]{{120,}})")
 _ENDLESS = re.compile(r"([^\s\u0e00-\u18ff\u2e80-\uffff]{500})([^\s\u0e00-\u18ff\u2e80-\uffff]{300,})")
+_UNSPACED = re.compile(r"([\u0e00-\u18ff]{3000})([\u0e00-\u18ff]{300,})")  # Thai and its neighbours: Qt looks for words in it
 _DEFINITION = re.compile(rf"^\[([^\]\n]+)\]:[ \t]*<?{_DATA}[A-Za-z0-9+/=]*>?[ \t]*\n?", re.M)
 _USE = re.compile(rf"\]\[([^\]\n]{{1,200}})\]|\]\(<?{_DATA}[A-Za-z0-9+/=]*>?[^)\n]{{0,2000}}\)")
 _TAG = re.compile(r"<img\b[^<>]*>", re.I)
@@ -65,14 +66,15 @@ def without_pictures(markdown: str) -> str:
     names = set(_DEFINITION.findall(markdown))
     text = _DEFINITION.sub("", markdown).rstrip("\n") + "\n" if names else markdown
 
-    def name(label: str) -> str:
-        return f"[Picture: {label}]" if label.strip() else "[Picture]"
+    def name(label: str, after: str) -> str:
+        end = "\\]" if after in tuple("([:") else "]"  # else the text behind it would make a link of the name
+        return f"[Picture: {label}{end}" if label.strip() else f"[Picture{end}"
 
     parts, at = [], 0
     for use in _USE.finditer(text):  # from the end of each picture back to its start: quick on any text
         start = text.rfind("![", max(at, use.start() - 5000), use.start() + 1)
         if start >= 0 and (use[1] is None or use[1] in names) and "\n" not in text[start:use.start()]:
-            parts += [text[at:start], name(text[start + 2:use.start()])]
+            parts += [text[at:start], name(text[start + 2:use.start()], text[use.end():use.end() + 1])]
             at = use.end()
     text = "".join(parts) + text[at:]
 
@@ -80,7 +82,7 @@ def without_pictures(markdown: str) -> str:
         if 'src="data:' not in match[0]:
             return match[0]
         label = _ALT.search(match[0])
-        return name(label[1] if label else "")
+        return name(re.sub(r"([\\\[\]])", r"\\\1", label[1]) if label else "", match.string[match.end():match.end() + 1])
 
     return _TAG.sub(tag, text)
 
@@ -169,11 +171,24 @@ class Facts(QTextEdit):
         self.setFont(art.font())
         self.setStyleSheet(PANE)
         self.document().setDocumentMargin(0)
-        self.setViewportMargins(10, 8, 4, 0)
         self.setTabStopDistance(RULE)
         self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         self.setTabChangesFocus(True)
+        self._edge = 10
         self._rows: list[tuple[str, str]] = []
+
+    def set_edge(self, edge: int) -> None:
+        self._edge = edge
+        self._fit()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit()
+
+    def _fit(self) -> None:
+        margins = QMargins(self._edge, self._edge - 2, 4, max(0, self.height() - self._edge + 2) % 25)  # whole lines
+        if self.viewportMargins() != margins:
+            self.setViewportMargins(margins)
 
     def show_rows(self, rows: list[tuple[str, str]]) -> None:
         if rows == self._rows:
@@ -421,7 +436,6 @@ class ResultPanel(Panel):
         self.tabs.changed.connect(lambda _: self._show_tab())
         for before, after in ((self.copy_key, self.text_key), (self.text_key, self.tabs), (self.tabs, self.stack)):
             QWidget.setTabOrder(before, after)
-        self.setFocusProxy(self.tabs)
         self.show_result(None, None, "empty")
 
     # ---- what the window tells
@@ -481,7 +495,7 @@ class ResultPanel(Panel):
             self.tabs.set_room(10 if compact else 14)
             self.page.edge = edge = 8 if compact else 10
             self.text.set_margins(edge, edge - 2, 4, edge - 2)
-            self.details_text.setViewportMargins(edge, edge - 2, 4, 0)
+            self.details_text.set_edge(edge)
             self._keys_say()
             self._show_tab()
 
@@ -515,7 +529,8 @@ class ResultPanel(Panel):
                 shown = "\n".join(shown.split("\n", SHOWN_LINES)[:SHOWN_LINES])
             cut = len(shown) < len(whole)
             # Qt needs seconds to wrap a word of 200,000 letters. Scripts without spaces wrap anywhere and stay.
-            shown = _ENDLESS.sub(lambda match: f"{match[1]}… ({len(match[2]):,} more letters, saved in full)", shown)
+            for long in (_ENDLESS, _UNSPACED):
+                shown = long.sub(lambda match: f"{match[1]}… ({len(match[2]):,} more letters, saved in full)", shown)
             if cut:
                 shown = f"{shown}\n\n{SHORTENED}"
             self.text.setPlainText(shown.rstrip("\n") if markdown.strip() else "")

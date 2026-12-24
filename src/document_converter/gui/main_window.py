@@ -239,7 +239,7 @@ class MainWindow(QMainWindow):
         failed = [(path.name, self._outcomes[self._path_key(path)].error or "") for path in self._in_state("failed")]
         unsaved = states["converted"] + states["check"] + states["not_saved"]
         if failed or unsaved:
-            return wording.done(unsaved + states["saved"], states["check"], failed, letters), bool(failed), False
+            return wording.done(unsaved + states["saved"], states["check"], failed, letters, on_disk=not unsaved), bool(failed), False
         folder = next(reversed(self._saved.values())).parent if self._saved else self._output
         pictures = sum(number for beside, number in self._pictures.values() if beside)
         return wording.saved(states["saved"], folder, pictures, letters), False, True
@@ -270,7 +270,8 @@ class MainWindow(QMainWindow):
 
     def dragEnterEvent(self, event) -> None:  # noqa: N802 - Qt override
         paths = map(Path, local_paths(event.mimeData()))
-        if any(path.is_dir() or next(documents_in([path], Counter()), None) for path in paths):
+        # An address on a server is not looked at before the drop: Windows would sign in there.
+        if any(str(path).startswith("\\\\") or path.is_dir() or next(documents_in([path], Counter()), None) for path in paths):
             event.acceptProposedAction()
             self.log.set_dragging(True)
         else:
@@ -440,7 +441,7 @@ class MainWindow(QMainWindow):
     @Slot()
     def _read_result(self) -> None:
         """Enter on a row goes on to its text."""
-        self.result.setFocus()
+        self.result.tabs.setFocus()
 
     @Slot(object)
     def _word_clicked(self, item: QTreeWidgetItem) -> None:
@@ -508,7 +509,7 @@ class MainWindow(QMainWindow):
         unsaved = self._unsaved()
         if unsaved and self._ask(
             "Clear the list?",
-            f"{count(unsaved, 'converted file')} {'is' if unsaved == 1 else 'are'} not saved yet. The results are lost when you clear the list; "
+            f"{wording.unsaved(unsaved)} The results are lost when you clear the list; "
             "the documents stay where they are.",
             "Clear the list", "Go back", enter=1,
         ):
@@ -540,6 +541,8 @@ class MainWindow(QMainWindow):
         key = self._path_key(path)
         outcome = self._outcomes.get(key)
         self.result.show_result(path, outcome, item.data(0, STATE), self._facts(path, item))
+        if item.data(0, TOTAL):  # its next page may take a while
+            self.result.set_progress(item.data(0, DONE), item.data(0, TOTAL))
         if outcome is not None and self._outcomes.get(key) is not outcome:  # its text has left the disk
             self.result.show_result(path, self._outcomes[key], item.data(0, STATE), self._facts(path, item))
 
@@ -746,6 +749,7 @@ class MainWindow(QMainWindow):
     @Slot()
     def _thread_finished(self) -> None:
         if self._thread is not None:
+            self._thread.wait()  # it is still deleting its worker; letting go of that here meanwhile crashed the app
             self._thread.deleteLater()
         self._thread = self._worker = None
         self._running.clear()
@@ -759,6 +763,8 @@ class MainWindow(QMainWindow):
         else:
             self._tell()
         self._stopping = False
+        if len(self._batch) == 1 and self._locked.get(key := self._path_key(self._batch[0])):
+            self.list.to_field(self._items[key])  # the password was wrong: type it again
         if self._closing:
             self.close()
 
@@ -770,6 +776,8 @@ class MainWindow(QMainWindow):
 
     def _cancel(self) -> None:
         self._stopping = True
+        if self.footer.second.hasFocus():  # it goes off now, and the keyboard would land anywhere
+            self.list.setFocus()
         if self._thread is not None:
             self._batch_converter.cancel()
             self._tell()
@@ -783,6 +791,7 @@ class MainWindow(QMainWindow):
         if folder and not self._saving:
             self._show_output_folder(Path(folder))
             self._update()
+            self._tell()
 
     @Slot(bool)
     def _choose_place(self, beside: bool) -> None:
@@ -792,6 +801,7 @@ class MainWindow(QMainWindow):
             QSettings().setValue("window/pictures", "beside" if beside else "inside")
             self.footer.set_beside(beside)
             self._update()
+            self._tell()
 
     def _elsewhere(self, key: str) -> bool:
         """Whether a saved file is in another folder, or has its pictures in another place, than chosen now."""
@@ -844,10 +854,10 @@ class MainWindow(QMainWindow):
         existing = {key for key in (self._path_key(outcome.source_path) for outcome in waiting) if self._taken(targets[key])}
         overwrite = False
         if existing:
-            names = [targets[key].name for key in targets if key in existing]
+            names = [wording.one_line(targets[key].name) for key in targets if key in existing]
             answer = self._ask(
                 "Files with these names exist",
-                f"{count(len(existing), 'file')} in {folder} would be replaced: "
+                f"{count(len(existing), 'file')} in {wording.one_line(str(folder))} would be replaced: "
                 f"{', '.join(names[:3])}{' and others' if len(names) > 3 else ''}.",
                 "Replace", "Save only new names", "Cancel", enter=1,
             )
@@ -856,6 +866,7 @@ class MainWindow(QMainWindow):
             overwrite = answer == 0
 
         self._saving, self._stopping = True, False
+        pressed = QApplication.focusWidget()
         self._update()
         try:
             saved, failures = self._save(waiting, targets, existing, overwrite)
@@ -865,6 +876,8 @@ class MainWindow(QMainWindow):
             self.strip.saved(saved)
         self._show_selected()
         self._update()
+        if pressed is not None and pressed.isVisible() and pressed.isEnabled():  # the bar had taken its place
+            pressed.setFocus(Qt.FocusReason.OtherFocusReason)
         rest = len(waiting) - saved - len(failures)
         if failures:
             self._say(wording.not_saved(saved, len(failures), failures[0]), bad=True)
@@ -1003,8 +1016,7 @@ class MainWindow(QMainWindow):
             if self._closing:  # it closes by itself as soon as the work has stopped
                 return
             unsaved = self._unsaved()
-            lost = (f" {count(unsaved, 'converted file')} {'is' if unsaved == 1 else 'are'} not saved yet; "
-                    "the app asks about that next.") if unsaved else ""
+            lost = f" {wording.unsaved(unsaved)} The app asks about that next." if unsaved else ""
             if self._thread is not None and self._ask(
                 "Files are still converting",
                 f"{self._finished:,} of {count(len(self._batch), 'file')} done.{lost} Stop the rest and close?",
@@ -1020,7 +1032,7 @@ class MainWindow(QMainWindow):
         if unsaved:
             answer = self._ask(
                 "Save before closing?",
-                f"{count(unsaved, 'converted file')} {'is' if unsaved == 1 else 'are'} not saved yet. Save in {self.footer.path.text()}?",
+                f"{wording.unsaved(unsaved)} Save in {self.footer.path.text()}?",
                 "Save and close", "Close without saving", "Go back",
             )
             if answer == 0:

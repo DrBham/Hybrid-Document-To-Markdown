@@ -10,6 +10,7 @@ from . import pictures as art
 from .intake import KINDS
 from .parts import Key, Panel, Well
 from .rows import FileList
+from .wording import middle
 
 _SHORT = {"odt": "ODT text", "ods": "ODS sheet", "odp": "ODP slides"}
 
@@ -40,7 +41,7 @@ class Line(QWidget):
 
     def paintEvent(self, event) -> None:
         letters = self.width() // (16 if self._big else 10)
-        art.write(QPainter(self), 0, 0, art.shorten(self._text, letters), self._colour, self._big)
+        art.write(QPainter(self), 0, 0, middle(self._text, letters), self._colour, self._big)
 
 
 class KindButton(QAbstractButton):
@@ -73,7 +74,7 @@ class KindButton(QAbstractButton):
     def paint_back(self) -> None:
         painter = QPainter(self)
         if self.underMouse() or self.hasFocus():
-            painter.fillRect(self.rect(), QColor("#3C372F"))
+            painter.fillRect(self.rect(), QColor(art.HOVER))
         if self.hasFocus():
             art.ring(painter, self.rect(), 2, art.STRONG)
 
@@ -113,9 +114,9 @@ class Menu(QFrame):
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("#211F1C"))
+        painter.fillRect(self.rect(), QColor(art.SURFACE))
         art.ring(painter, self.rect(), 6, art.INK)
-        art.ring(painter, self.rect().adjusted(2, 2, -2, -2), 2, "#4D4840")
+        art.ring(painter, self.rect().adjusted(2, 2, -2, -2), 2, art.LINE)
 
 
 class KindMenu(Menu):
@@ -152,7 +153,7 @@ class KindMenu(Menu):
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
         painter = QPainter(self)
-        painter.fillRect(12, 12 + 36 + 4, self.width() - 24, 2, QColor("#4D4840"))
+        painter.fillRect(12, 12 + 36 + 4, self.width() - 24, 2, QColor(art.LINE))
 
 
 class Invitation(QWidget):
@@ -226,7 +227,7 @@ class Invitation(QWidget):
     def paintEvent(self, event) -> None:
         painter, area = QPainter(self), self.rect()
         painter.fillRect(area, QColor("#2A2215" if self.dragging else art.WELL))
-        edge = QColor(art.GOLD if self.dragging else "#97581A")
+        edge = QColor(art.GOLD if self.dragging else art.DASHES)
         box = area.adjusted(8, 8, -8, -8)
         for x in range(box.left(), box.right() - 2, 12):
             width = min(8, box.right() + 1 - x)

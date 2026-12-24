@@ -166,6 +166,15 @@ def test_pictures_are_short_on_the_screen_whole_in_copy_and_gone_in_text_only(pa
     assert QApplication.clipboard().text() == "# A\n\n[Picture: Map \\[1\\]] ![other][x]\n\n[Picture: Plan]\n"
 
 
+def test_text_without_pictures_never_becomes_a_link():
+    evil = "(javascript:alert(1))"
+    for picture in (f'<img alt="x" src="{PICTURE}">', f"![x]({PICTURE})"):
+        assert result.without_pictures(picture + evil) == f"[Picture: x\\]{evil}"
+        assert result.without_pictures(f"{picture}: https://a.b") == "[Picture: x\\]: https://a.b"
+        assert result.without_pictures(f"{picture} (see)") == "[Picture: x] (see)"
+    assert result.without_pictures(f'<img alt="x]{evil} [y" src="{PICTURE}">') == f"[Picture: x\\]{evil} \\[y]"
+
+
 def test_text_without_pictures_is_quick_on_hostile_text():
     hostile = "![" * 200_000 + "<img " * 100_000 + "][" * 100_000
     started = time.process_time()
@@ -184,6 +193,19 @@ def test_an_endless_word_does_not_freeze_the_window(panel):
     panel.show_result(REPORT, good("x" * 100_000 + " end " + "\u6f22" * 3000), "converted")
     text = panel.text.toPlainText()
     assert len(text) < 5000 and "saved in full) end" in text and "\u6f22" * 3000 in text
+
+
+def test_a_file_name_stays_one_line_that_reads_forwards():
+    assert wording.one_line("a\u202egnp.txt\n") == "a\ufffdgnp.txt\ufffd"
+    assert wording.one_line("Laporan\u00a02025 \u0645\u06cc\u200c\u062e.txt") == "Laporan 2025 \u0645\u06cc\u200c\u062e.txt"
+    assert "\u202e" not in wording.tip("C:\\x\\a\u202egnp.txt")
+
+
+def test_thai_without_spaces_does_not_freeze_the_window(panel):
+    paragraph = "\u0e01\u0e34\u0e19" * 900
+    panel.show_result(REPORT, good(f"{paragraph}\n\n" + paragraph * 60), "converted")
+    text = panel.text.toPlainText()
+    assert text.startswith(paragraph + "\n") and len(text) < 7000 and "saved in full" in text
 
 
 def test_a_file_without_text(panel):

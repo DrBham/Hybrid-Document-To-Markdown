@@ -20,7 +20,7 @@ class Face(QWidget):
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
-        for inset, colour in ((0, art.INK), (2, "#4D4840"), (4, art.INK)):
+        for inset, colour in ((0, art.INK), (2, art.LINE), (4, art.INK)):
             painter.fillRect(self.rect().adjusted(inset, inset, -inset, -inset), QColor(colour))
         scene = QImage(40, 34, QImage.Format.Format_ARGB32_Premultiplied)
         scene.fill(QColor("#1B1916"))

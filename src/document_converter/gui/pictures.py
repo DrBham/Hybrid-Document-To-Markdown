@@ -29,6 +29,7 @@ RAISED, HOVER, ROW_HOVER, KEY_OFF = (COLORS[name] for name in ("raised", "hover"
 TEXT, STRONG, MUTED, OFF, ON_GOLD = (COLORS[name] for name in ("text", "strong", "muted", "off", "on_gold"))
 GOLD, GOLD_LIGHT, GOLD_DEEP, GREEN, ORANGE, RED = (COLORS[name] for name in ("gold", "gold_light", "gold_deep", "green", "orange", "red"))
 ROW_LINE, WELL_EDGE = _tone("#1D1B18", "#FFFFFF"), _tone("#3A352D", "#FFFFFF")
+DASHES = _tone("#97581A", GOLD)  # around the place for dropped files
 
 Rects = list[tuple[int, int, int, int, str]]
 
@@ -48,14 +49,6 @@ def write(painter: QPainter, x: int, y: int, words: str, colour: str, big: bool 
     painter.setFont(font(big))
     painter.setPen(QColor(colour))
     painter.drawText(x, y + (16 if big else 20), words)
-
-
-def shorten(words: str, letters: int) -> str:
-    """The words with their middle left out when they are longer than so many letters."""
-    if len(words) <= letters:
-        return words
-    end = max(1, min(10, letters // 2))
-    return words[:max(1, letters - end - 1)] + "\u2026" + words[-end:]
 
 
 @cache
@@ -339,7 +332,7 @@ class Desk:
         return self.height - floor_height(self.height)
 
     def _fly(self, name: str, a: tuple[int, int], b: tuple[int, int], arc: int, home: bool = False) -> None:
-        if not self.calm:
+        if not self.calm and len(self._flights) < 8:  # small files finish faster than eight pictures a second
             self._flights.append(_Flight(name, a, b, arc, home=home))
 
 
@@ -351,9 +344,6 @@ def ring(painter: QPainter, rect: QRect, width: int, colour: str) -> None:
     x, y, w, h = rect.getRect()
     for part in [(x, y, w, width), (x, y + h - width, w, width), (x, y, width, h), (x + w - width, y, width, h)]:
         painter.fillRect(*part, QColor(colour))
-
-
-_ring = ring  # the old name, still used by log.py
 
 
 def panel(painter: QPainter, rect: QRect) -> None:
@@ -392,7 +382,9 @@ def key(painter: QPainter, rect: QRect, look: str = "key", down: bool = False) -
     painter.fillRect(x - 2, y, w + 4, h, QColor(INK))  # the outline has no corners
     painter.fillRect(x, y - 2, w, h + 4, QColor(INK))
     painter.fillRect(rect, QColor(fill))
-    if light and dark:
+    if light and dark and _CONTRAST:  # a key needs all four sides on black
+        ring(painter, rect, 2, LINE)
+    elif light and dark:
         upper, lower = (4, 2) if down else (2, 4)
         painter.fillRect(x, y, w, upper, QColor(dark if down else light))
         painter.fillRect(x, y + h - lower, w, lower, QColor(light if down else dark))

@@ -333,6 +333,23 @@ def test_bar_gives_way_to_a_long_text():
     meter.close()
 
 
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("done, total", [(148, 160), (1480, 1600)])
+def test_page_numbers_of_a_long_file_are_not_cut(monkeypatch, compact, done, total):
+    listed = rows.FileList()
+    listed.set_compact(compact)
+    item = QTreeWidgetItem(["a.pdf"])
+    listed.addTopLevelItem(item)
+    for role, value in ((rows.DONE, done), (rows.TOTAL, total), (rows.STATE, "writing")):
+        item.setData(0, role, value)
+    written, write = {}, pictures.write
+    monkeypatch.setattr(pictures, "write", lambda painter, x, y, words, *rest: written.update({words: x}) or write(painter, x, y, words, *rest))
+    shown(listed, 500, 100).grab()
+    words = f"{done} of {total}"
+    assert written[words] + len(words) * 10 <= listed.viewport().width()
+    listed.close()
+
+
 def test_rows_below_a_new_reason_move_down():
     tree = shown(rows.FileList(), 656, 464)
     items = fill(tree, *((f"{n}.pdf", "waiting") for n in range(5)))

@@ -16,6 +16,7 @@ from . import pictures as art
 from .intake import KIND_OF
 from .motion import clock
 from .parts import FocusRing, Key, ring
+from .wording import middle
 
 STATE, WORD, REASON, DONE, TOTAL, LOCKED = (Qt.ItemDataRole.UserRole + 10 + n for n in range(6))
 
@@ -292,7 +293,7 @@ class FileList(FocusRing, QTreeWidget):
         if self._dirty.x() < seal:  # else only the quill moves, eight times a second
             name = index.data(Qt.ItemDataRole.DisplayRole) or ""
             art.show(painter, row.x() + 12, top + 6, art.picture(kind_picture(name)))
-            art.write(painter, left, top + 8, art.shorten(name, (seal - left - 4) // 10), art.STRONG if selected else art.TEXT)
+            art.write(painter, left, top + 8, middle(name, (seal - left - 4) // 10), art.STRONG if selected else art.TEXT)
         art.show(painter, seal, top, art.picture(self._seal(key, state)))
         if self._dirty.right() >= word:
             self._paint_word(painter, index, state, words, word, top, item is self._over)
@@ -318,9 +319,13 @@ class FileList(FocusRing, QTreeWidget):
     def _paint_word(self, painter: QPainter, index: QModelIndex, state: str, words: str, x: int, top: int, over: bool) -> None:
         if state == "writing":
             done, total = index.data(DONE) or 0, index.data(TOTAL) or 0
-            width = 30 if self._compact else 42
-            art.show(painter, x, top + 12, art.meter(done, total, width, 0 if clock().calm else self._frame))
-            art.write(painter, x + width * 2 + 8, top + 8, index.data(WORD) or (f"{done} of {total}" if total else "reading"), art.TEXT)
+            text = index.data(WORD) or (f"{done} of {total}" if total else "reading")
+            # The bar gives way to "148 of 160".
+            width = min(30 if self._compact else 42, (self.viewport().width() - x - 14 - len(text) * 10) // 2)
+            if width >= 11:
+                art.show(painter, x, top + 12, art.meter(done, total, width, 0 if clock().calm else self._frame))
+                x += width * 2 + 8
+            art.write(painter, x, top + 8, text, art.TEXT)
             return
         art.write(painter, x, top + 8, words, COLOURS.get(state, art.TEXT))
         if over:

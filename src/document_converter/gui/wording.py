@@ -5,6 +5,7 @@ from collections.abc import Iterable, Sequence
 from html import escape
 from pathlib import Path
 from typing import NamedTuple
+from unicodedata import category
 
 NAME_LETTERS = 47  # letters in a line of the strip at 1280; 49 at 1366, 35 in the small layout
 KINDS = {
@@ -42,16 +43,17 @@ def breakable(text: str) -> str:
 def tip(text: str) -> str:
     """A tool tip that wraps, stays on the screen, and never reads a document's text as HTML."""
     lines = text.split("\n")
-    if len(text) < 80 and "<" not in text:
+    if len(text) < 80 and "<" not in text and all(line.isprintable() for line in lines):
         return text
     if len(lines) > 12:
         lines[11:] = [f"… and {len(lines) - 11:,} more"]
-    return f"<qt>{'<br>'.join(escape(breakable(line)) for line in lines)}</qt>"
+    return f"<qt>{'<br>'.join(escape(breakable(one_line(line))) for line in lines)}</qt>"
 
 
 def one_line(name: str) -> str:
     """A file name as one line: Windows allows line and direction marks that would tear or turn a sentence."""
-    return "".join(char if char.isprintable() else "\ufffd" for char in name)
+    return "".join(char if char.isprintable() or char in "\u200c\u200d" else " " if category(char) == "Zs" else "\ufffd"
+                   for char in name)
 
 
 def middle(text: str, letters: int) -> str:
@@ -172,7 +174,6 @@ class Failure(NamedTuple):
     password: bool = False
 
 
-_ERROR_NAME = re.compile(r"(\w*(?:Error|Exception|UnsupportedSource|TimedOut|Cancelled|BadZipFile)): ")
 _AGAIN = "Press Try again."
 _COPY = ("Open it in its own program and save a new copy.", "Add that copy.")
 _SMALLER = ("Split it into smaller files.", "Add those files.")

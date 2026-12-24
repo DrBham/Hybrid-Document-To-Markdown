@@ -7,7 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtWidgets import QApplication
-from PySide6.QtCore import QCoreApplication, QMimeData, QPoint, QPointF, QSettings, QSignalBlocker, QSize, QUrl, Qt
+from PySide6.QtCore import QCoreApplication, QMimeData, QPoint, QPointF, QSettings, QSignalBlocker, QSize, QThread, QUrl, Qt
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
 from PySide6.QtTest import QTest
@@ -19,6 +19,7 @@ from document_converter.core.models import (
     ConversionResult,
     FileConversionOutcome,
 )
+from document_converter.gui import main_window
 from document_converter.gui.batch import export_targets
 from document_converter.gui.intake import KINDS, file_filters
 from document_converter.gui.main_window import LATER, MainWindow
@@ -165,6 +166,19 @@ def test_drag_rejects_non_url_and_unsupported_payloads(window, tmp_path):
         )
         window.dragEnterEvent(event)
         assert not event.isAccepted()
+
+
+@pytest.mark.filterwarnings("ignore:Function.*QDrag.*deprecated:DeprecationWarning")
+def test_a_server_is_not_asked_while_something_is_only_dragged_over_the_window(window, monkeypatch):
+    mime = QMimeData()
+    mime.setUrls([QUrl("file://server/share/x.docx")])
+    asked = []
+    monkeypatch.setattr(Path, "is_dir", lambda path, **_: asked.append(path) or False)
+    monkeypatch.setattr(Path, "is_file", lambda path, **_: asked.append(path) or False)
+    event = QDragEnterEvent(QPoint(10, 10), Qt.DropAction.CopyAction, mime,
+                            Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    window.dragEnterEvent(event)
+    assert event.isAccepted() and not asked
 
 
 def test_drop_accepts_same_type_batch_and_reports_skipped_files(window, tmp_path):
@@ -475,6 +489,21 @@ def test_a_stopped_batch_goes_on_with_the_rest(served, tmp_path):
     convert()
     assert service.batches[-1] == ["two.txt", "three.txt"]
     assert _statuses(window) == ["Converted"] * 3
+
+
+def test_a_batch_is_over_only_when_its_thread_has_ended(served, tmp_path, monkeypatch):
+    window, _service, convert = served
+    waited = []
+
+    class Thread(QThread):
+        def wait(self, *args):
+            waited.append(window._worker is not None)
+            return super().wait(*args)
+
+    monkeypatch.setattr(main_window, "QThread", Thread)
+    window.add_files(create_files(tmp_path, "a.txt"))
+    convert()
+    assert waited == [True]  # letting go of the worker while the thread was still ending crashed the app now and then
 
 
 def test_saving_again_writes_only_new_files_and_never_over_another_one(served, tmp_path, asked):
@@ -863,6 +892,41 @@ def test_the_window_works_from_the_keyboard(served, app, tmp_path):
     assert window._files == [] and window.focusWidget() is window.log.invitation.files_key
 
 
+@pytest.mark.parametrize("files", [0, 2])
+def test_tab_goes_round_the_whole_window(window, app, tmp_path, files):
+    window.show()
+    window.add_files(create_files(tmp_path, *("a.txt", "b.txt")[:files]))
+    start = window.footer.torch
+    start.setFocus()
+    passed = []
+    while start not in passed and len(passed) < 60:
+        QTest.keyClick(window.focusWidget(), Qt.Key.Key_Tab)
+        passed.append(window.focusWidget())
+    assert passed[-1] is start and len(set(passed)) == len(passed)
+    assert (window.footer.next in passed) == bool(files)
+
+
+def test_after_saving_the_strip_says_so_and_the_keyboard_is_where_it_was(window, app, tmp_path):
+    window.show()
+    good, bad = create_files(tmp_path, "a.txt", "b.txt")
+    window.add_files([good, bad])
+    window._output = tmp_path / "out"
+    window._conversion_finished(BatchConversionResult(".txt", (_converted_batch(good).outcomes[0], _failed(bad))))
+    assert window.said[0] == "1 converted, 1 failed"
+    window.footer.next.setFocus()
+    window._save_all()
+    assert window.said[0] == "1 saved, 1 failed" and window.focusWidget() is window.footer.next
+
+
+def test_a_file_at_work_shows_its_page_as_soon_as_it_is_selected(window, tmp_path):
+    first, second = create_files(tmp_path, "a.pdf", "b.pdf")
+    window.add_files([first, second])
+    window._file_started(first)
+    window._show_progress(first, 3, 9)
+    window.list.setCurrentItem(window.list.topLevelItem(0))
+    assert "Page 4 of 9" in window.result.page.accessibleName()
+
+
 def test_the_menu_of_kinds_works_from_the_keyboard(window, app):
     window.show()
     window.log.menu.open_below(window.log)
@@ -1009,6 +1073,7 @@ def test_a_locked_pdf_asks_for_its_password_and_forgets_it(window, app, tmp_path
         QTest.keyClick(field, Qt.Key.Key_Return)
         finish(window, app)
         assert (_statuses(window) != ["Failed"]) == right
+        assert isinstance(window.focusWidget(), QLineEdit) != right  # after a wrong one the next can be typed at once
         outcome = window._outcomes[window._path_key(window._files[0])]
         assert password not in repr(outcome) and not window._batch_converter._passwords
     assert "The secret plan" in outcome.result.markdown
