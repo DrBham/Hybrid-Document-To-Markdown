@@ -6,7 +6,7 @@
 
 A Windows desktop app that turns Word, PDF, Excel, PowerPoint, mail, scans, and other files into Markdown text, on your own computer.
 
-[![Tests](https://img.shields.io/badge/tests-1036%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
+[![Tests](https://img.shields.io/badge/tests-1284%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
 [![Python](https://img.shields.io/badge/python-3.13-3776AB?style=flat-square&logo=python&logoColor=white)](#-run-from-source)
 [![PySide6](https://img.shields.io/badge/PySide6-6.12-41CD52?style=flat-square&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Release](https://img.shields.io/github/v/release/DrBham/Hybrid-Document-To-Markdown?include_prereleases&style=flat-square&color=B59A68)](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases)
@@ -21,7 +21,7 @@ A Windows desktop app that turns Word, PDF, Excel, PowerPoint, mail, scans, and 
 
 ## 💡 In plain words
 
-You give the app a document, for example a Word report with a table and a photo, or a scanned letter. It writes the same content into one text file in Markdown, a simple format that note apps, wikis, and chat tools can read. Headings, lists, tables, and pictures stay. All of this happens on your own computer: there is no account, and nothing is sent to the internet.
+You give the app a document, for example a Word report with a table and a photo, or a scanned letter. It writes the same content into one text file in Markdown, a simple format that AI chat tools, note apps, and wikis read well. Headings, lists, tables, and pictures stay. All of this happens on your own computer: there is no account, and nothing is sent to the internet.
 
 ## ✨ Features
 
@@ -131,7 +131,7 @@ Growth rate: $\frac{new}{old}$
 |---|---|
 | Windows says "Windows protected your PC" | Choose **More info**, then **Run anyway**. The app is not code-signed yet. |
 | A row says *Failed* | Click it. The tab **What happened** gives the reason and the next step. |
-| A row says *2 to check* | The file is converted. The tab **To check** says what is worth a look. PDF files nearly always have such notes, because their reading order and tables can be read in more than one way. |
+| A row says *1 to check* | The file is converted. The tab **To check** says what is worth a look. PDF files nearly always have such notes, because their reading order and tables can be read in more than one way. |
 | *Needs a password. Add a copy without one.* | The app unlocks PDF files only. Save a copy without the password in Word, Excel, or PowerPoint, and add that. |
 | *Stopped: no progress for a long time.* | The file gave no new page for 120 seconds, or longer on a slow computer. Open it in its own program, save a new copy, and add that. |
 | The text of a scan has mistakes | Compare it with the picture. A straight and sharp scan of printed text gives the best result. |
@@ -201,7 +201,7 @@ gh attestation verify .\HybridDocToMarkdown-0.1.0-beta.7-windows-x64.zip --repo 
 - A file that makes no progress for 120 seconds is stopped; a slow computer gets more time.
 - Files over 100 MB, PDF files over 500 pages, and workbooks over 1,000,000 cells are refused. Split them first.
 - One conversion may use half of the installed memory, at least 768 MB and at most 2 GB. These limits were tested on a fast computer, not yet on an old one with 2 GB.
-- A Markdown file with its pictures inside is about one third larger than the pictures alone, and some viewers do not show them. **Pictures beside** avoids both.
+- A Markdown file with its pictures inside is about one third larger than the pictures alone, and some viewers and AI chats do not show them. **Pictures beside** avoids both.
 - A code sample in a text file can show `\<div>` instead of `<div>` when it stands inside a line.
 - The window is in English. To remove the app, delete its folder.
 
@@ -320,7 +320,7 @@ python -m pytest -q
 Expected last line, with the time your computer needs:
 
 ```text
-1036 passed
+1284 passed
 ```
 
 The benchmark converts a generated set of files in fresh processes and exits with an error if any check fails:

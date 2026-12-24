@@ -10,6 +10,7 @@ Security:
 - Pictures that a document loads from the internet become links, and the camera and location data of pictures is removed.
 - Files built to use up memory or time (deep nesting, repeated cells, huge pictures) are refused or cut with a warning.
 - The new readers were attacked again with prepared files, and what was found is fixed. Three examples: a saved SVG drawing could run a script in a browser, text attached to a mail could become a live `javascript:` link, and a formula in a notebook could load a picture from the web.
+- Commands in formulas that could open a script, load a picture, or restyle the page (`\href`, `\includegraphics`, `\style`, and their kind) are switched off in every format. Ordinary formulas stay as they are.
 
 New formats, all read without Microsoft Office:
 
@@ -25,6 +26,7 @@ Better results:
 
 - PDF: tables with few or no ruled lines, superscripts, nested lists, words joined again after a line-end hyphen, and page numbers and repeated headers written once.
 - PDF: tables that only have horizontal lines, shaded rows, two columns, or wrapped cells. On 188 benchmark pages, 634 of 1,020 table checks pass; without this work it was 539.
+- PDF: text that was printed twice for a shadow or a bold look is read once ("CLIA", not "CCLLIIAA"), and pictures of turned or cropped pages stay in their place.
 - PDF: pages with several columns, pages set sideways, and slanted text come out in reading order. A watermark is kept once.
 - Excel: a sheet reads the way Excel shows it. Numbers, dates, and currencies keep their format, links stand in their cells, tables that share a sheet stay apart, and each formula is listed once below its table. Text boxes, discussions, choice lists, and check boxes are kept.
 - Excel: `.xls`, `.xlsb`, and XML workbooks keep their merged cells and may have up to 1,000,000 cells. A damaged list of links, notes, or pictures costs only itself, with a warning.
@@ -49,6 +51,7 @@ Window and reliability:
 
 - The window is new: a writing desk with four steps, the list of files, a reading pane for the result, and one gold key that names the next step. The effects can be switched off.
 - Pictures can be saved in a folder beside the Markdown file instead of inside it, and the result can be copied as text without its pictures.
+- Notes and failures are in plain words and say what to do next.
 - Files of different types and whole folders go into one list. Failed files can be tried again.
 - A locked PDF opens with its password, typed in its row. The app does not store the password.
 - The keyboard reaches every part of the window. Ctrl+Enter presses the gold key, Ctrl+O adds files, Ctrl+S saves, and F5 tries failed files again.
