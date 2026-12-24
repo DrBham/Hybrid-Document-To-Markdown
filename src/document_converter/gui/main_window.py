@@ -911,9 +911,10 @@ class MainWindow(QMainWindow):
                     self._exporter.export(markdown, targets[key], overwrite=key in existing)
                     pictures = markdown.count("data:image/")
             except OSError as exc:
-                # The exporter puts plain words into a new error; the reason itself is behind it.
-                cause = exc.__cause__ if isinstance(exc.__cause__, OSError) else exc
-                row, sentence = wording.save_failure(cause, targets[key].parent)
+                # The exporter puts plain words into a new error; the reason itself is behind it. No name for it here:
+                # it would hold this call with all its results, and their copies on the disk, after the list is cleared.
+                row, sentence = wording.save_failure(
+                    exc.__cause__ if isinstance(exc.__cause__, OSError) else exc, targets[key].parent)
                 failures.append(sentence)
                 self._saved.pop(key, None)
                 self._pictures.pop(key, None)

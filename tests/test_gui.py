@@ -1,5 +1,7 @@
+import gc
 import os
 import time
+import weakref
 from pathlib import Path
 from threading import Event
 
@@ -757,6 +759,23 @@ def test_an_old_file_that_another_program_holds_is_named_as_the_reason(served, t
     assert window.said == ("1 file not saved", "Windows blocks the old file. Close it in other programs, or choose another folder.")
     window._save_all()
     assert window.said[0] == "Quest complete"
+
+
+def test_a_failed_save_holds_no_result_after_the_list_is_cleared(served, tmp_path, monkeypatch):
+    window, _service, convert = served
+    window._show_output_folder(tmp_path / "out")
+    window.add_files(create_files(tmp_path, "report.txt"))
+    convert()
+    result = weakref.ref(next(iter(window._outcomes.values())).result)
+    monkeypatch.setattr(os, "rename", lambda *_: os.replace(tmp_path / "gone", tmp_path / "x"))
+    window._save_all()
+    assert window.said[0] == "1 file not saved"
+    gc.disable()  # a large result is a file in TEMP that goes with the last use of it
+    try:
+        window._clear_files()
+        assert result() is None
+    finally:
+        gc.enable()
 
 
 def test_a_result_too_large_for_the_free_memory_is_kept_and_never_saved_empty(window, tmp_path):
