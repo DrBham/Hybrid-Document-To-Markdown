@@ -238,7 +238,7 @@ def test_cancel_batch_keeps_completed_results_and_skips_remaining(tmp_path, monk
         source = json.loads(request.read_text())["source"]
         return [sys.executable, str(script), str(ready)] if source.endswith("slow.txt") else original(request)
     monkeypatch.setattr(batch._process, "_command", command)
-    monkeypatch.setattr(batch._process, "_worker_for", lambda request, _fresh: (batch._process._start(request), True))
+    monkeypatch.setattr(batch._process, "_worker_for", lambda request, *_: (batch._process._start(request), True))
     thread = threading.Thread(target=lambda: results.append(batch.convert(paths)))
     thread.start()
     try:

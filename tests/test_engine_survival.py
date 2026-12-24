@@ -270,3 +270,26 @@ MarkdownExporter().export(result.markdown, source.with_suffix(".md"))
     assert done.returncode == 0, done.stderr
     with open("\\\\?\\" + str(source.with_suffix(".md"))) as file:
         assert file.read() == "deep"
+
+
+@pytest.mark.parametrize("ready", [False, True])
+def test_a_password_is_in_no_file_and_no_command_line(tmp_path, monkeypatch, ready):
+    source = tmp_path / "a.txt"
+    source.write_text("text")
+    converter, commands, files = ProcessConverter(scratch_root=tmp_path / "scratch"), [], []
+    command, wait = converter._command, converter._wait
+    monkeypatch.setattr(converter, "_command", lambda request: commands.append(command(request)) or commands[-1])
+
+    def watched(worker, folder, *more):
+        files.extend(path.read_bytes() for path in folder.iterdir())
+        return wait(worker, folder, *more)
+
+    monkeypatch.setattr(converter, "_wait", watched)
+    try:
+        if ready:
+            converter.prepare(".txt")
+        assert converter.convert(source, password="s3cret").markdown.strip() == "text"
+        assert converter.convert(source).markdown.strip() == "text"
+    finally:
+        converter.close()
+    assert files and "s3cret" not in repr((commands, files))

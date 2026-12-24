@@ -89,7 +89,7 @@ class ProcessConverter:
         if getattr(sys, "frozen", False):
             # Packaged app: the executable itself runs the worker (see __main__.run).
             return [sys.executable, "--conversion-worker", str(request)]
-        return [sys.executable, "-m", "document_converter.services.conversion_worker", str(request)]
+        return [sys.executable, "-P", "-m", "document_converter.services.conversion_worker", str(request)]  # -P: no modules from the current folder
 
     def _start(self, request):
         env = os.environ.copy()
@@ -152,8 +152,9 @@ class ProcessConverter:
         with suppress(OSError):
             worker.stdin.close()
 
-    def _worker_for(self, request, fresh):
+    def _worker_for(self, request, fresh, password=None):
         """A process that has this request, and whether it is a new one."""
+        message = {"request": str(request), **({"password": password} if password else {})}
         while not fresh:
             with self._preparing:  # a worker that is just being prepared is worth the wait
                 if not self._idle:
@@ -161,10 +162,18 @@ class ProcessConverter:
                 worker = self._idle.pop()
             with suppress(OSError):  # it ended in the meantime
                 if worker.poll() is None:
-                    self._tell(worker, {"request": str(request)})
+                    self._tell(worker, message)
                     return worker, False
             self._stop(worker)
-        return self._start(request), True
+        if not password:
+            return self._start(request), True
+        worker = self._start("-")  # others can read a command line, and a file outlives a power cut
+        try:
+            self._tell(worker, message)
+        except OSError:
+            self._stop(worker)
+            raise
+        return worker, True
 
     @staticmethod
     def _progress(root):
@@ -217,7 +226,7 @@ class ProcessConverter:
     def convert(self, source: Path, *, cancelled: Event | None = None, on_progress=None, password: str | None = None):
         """Convert one file; ``on_progress(done, total)`` follows its pages, slides or sheets.
 
-        ``password`` opens a locked PDF. It travels in the request, which the worker deletes as it reads it.
+        ``password`` opens a locked PDF. Only the pipe to the worker carries it, never a file or a command line.
         """
         cancelled = cancelled if cancelled is not None else Event()
         try:
@@ -235,14 +244,13 @@ class ProcessConverter:
                 request = folder / "request.json"
                 request.write_text(json.dumps(
                     {"source": str(machine.reachable(source.resolve())), "options": asdict(self.options),
-                     "memory_limit_bytes": self.memory_limit_bytes, "stay": True,
-                     **({"password": password} if password else {})}), encoding="utf-8")
+                     "memory_limit_bytes": self.memory_limit_bytes, "stay": True}), encoding="utf-8")
             except OSError as exc:
                 raise ConversionProcessError(DISK_FULL if exc.errno == 28 else (
                     "The app cannot write temporary files. Check that the TEMP folder of your Windows user exists and "
                     "that you may write there, and convert again.")) from exc
             try:
-                worker, fresh = self._worker_for(request, fresh)
+                worker, fresh = self._worker_for(request, fresh, password)
             except OSError as exc:
                 raise ConversionProcessError(
                     "The converter could not be started. A virus scanner may block it, or the computer has no memory "

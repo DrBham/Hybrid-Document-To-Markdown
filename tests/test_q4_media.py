@@ -286,10 +286,8 @@ def test_unmatched_pdf_bbox_falls_back_without_losing_image(tmp_path):
     assert any("marker unavailable" in warning for warning in result.warnings)
 
 
-def test_package_rejects_malformed_base64_before_overwrite(tmp_path):
-    target = tmp_path / "result.zip"
-    target.write_bytes(b"original")
-    with pytest.raises(ValueError):
-        AssetPackageExporter().export("![bad](data:image/png;base64,a)", target, overwrite=True)
-    assert target.read_bytes() == b"original"
-    assert list(tmp_path.iterdir()) == [target]
+def test_text_that_only_looks_like_a_picture_stays_text(tmp_path):
+    target = AssetPackageExporter().export("![bad](data:image/png;base64,a)", tmp_path / "result.zip")
+    with ZipFile(target) as archive:
+        assert archive.namelist() == ["document.md"]
+        assert archive.read("document.md") == b"![bad](data:image/png;base64,a)"

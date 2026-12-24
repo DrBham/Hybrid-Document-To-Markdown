@@ -1,6 +1,7 @@
 """Picture files: the text OCR reads in them, then the picture itself."""
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import replace
 from io import BytesIO
 import math
@@ -15,6 +16,8 @@ from ..core.base_converter import BaseConverter
 from ..core.models import ConversionResult, InlineImage, UnsupportedSource
 
 _SHOWN = {"PNG": "image/png", "JPEG": "image/jpeg", "MPO": "image/jpeg", "GIF": "image/gif", "WEBP": "image/webp", "BMP": "image/bmp"}
+# Not every format of Pillow: it hands PostScript, whatever the name of the file, to a Ghostscript in the current folder or on PATH.
+_FORMATS = ("PNG", "JPEG", "GIF", "WEBP", "BMP", "TIFF", "JPEG2000")
 MAX_PIXELS = 150_000_000
 MAX_SIDE, READ_PIXELS = 6000, 16_000_000  # what is left of a larger picture for reading
 DAMAGED = "This picture is damaged or incomplete. Try a fresh copy, or open it in a picture viewer and save it again."
@@ -61,12 +64,10 @@ class PictureConverter(BaseConverter):
         """Write the pages of a picture as a PDF; returns its type for browsers, its page count and pictures to show."""
         from PIL import Image
         try:
-            with Image.open(file_path) as picture:
+            with Image.open(file_path, formats=_FORMATS) as picture:
                 shown = _SHOWN.get(picture.format)
                 # An animation is one picture; a TIFF holds the pages of a document.
-                count = 1 if shown else getattr(picture, "n_frames", 1)
-                if count > self.options.max_pdf_pages:
-                    raise UnsupportedSource(f"This picture has more than {self.options.max_pdf_pages} pages. Split it into smaller files.")
+                count = 1 if shown else _pages(picture, self.options.max_pdf_pages)
                 return shown, count, _write_pdf(pdf, _frames(picture, count, notes), None if shown else [])
         except (Image.DecompressionBombError, MemoryError) as exc:
             raise UnsupportedSource(TOO_LARGE) from exc
@@ -74,6 +75,20 @@ class PictureConverter(BaseConverter):
             if isinstance(exc, UnsupportedSource):
                 raise
             raise OSError("damaged picture") from exc
+
+
+def _pages(picture, most):
+    """The pages of a TIFF, with the first damaged one. Pillow alone takes a minute to count 100,000 empty ones."""
+    for number in range(most + 1):
+        try:
+            picture.seek(number)
+        except EOFError:
+            picture.seek(0)
+            return number
+        except (*_BROKEN, ValueError):
+            picture.seek(0)
+            return number + 1
+    raise UnsupportedSource(f"This picture has more than {most} pages. Split it into smaller files.")
 
 
 def _frames(picture, count, notes):
@@ -86,9 +101,11 @@ def _frames(picture, count, notes):
             if picture.width * picture.height > MAX_PIXELS:
                 raise UnsupportedSource(TOO_LARGE)
             picture.draft("RGB", (4000, 4000))  # a large JPEG is read at a half or quarter of its size
+            with suppress(OSError, SyntaxError, ValueError, struct.error):
+                picture.getexif()  # damaged notes about a photo fail only once; the photo itself is sound
             page = ImageOps.exif_transpose(picture)
             page.load()
-        except (OSError, EOFError, SyntaxError, ValueError):
+        except (*_BROKEN, ValueError):
             if not number:
                 raise
             notes.append(f"Page {number + 1} and the pages after it are damaged and were left out.")

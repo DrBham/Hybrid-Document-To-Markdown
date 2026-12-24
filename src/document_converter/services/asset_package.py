@@ -55,7 +55,7 @@ def export_with_folder(markdown: str, output_path: Path, overwrite: bool = False
 
 def rewrite_image_uris(markdown, replace_uri):
     """Rewrite generated image syntax, preserving fenced/inline code examples."""
-    uri = r"data:image/(?:png|jpeg|gif|webp|bmp|tiff|svg\+xml);base64,[A-Za-z0-9+/=]+"
+    uri = r"data:image/(?:png|jpeg|gif|webp|bmp|tiff|svg\+xml);base64,[A-Za-z0-9+/]+={0,2}"
     patterns = [
         re.compile(r"(!\[(?:\\.|[^\]\\\r\n])*\]\()(?P<uri>" + uri + r")\)"),
         re.compile(r"^ {0,3}\[[^\]\r\n]+\]:[ \t]*(?P<uri>" + uri + r")(?=[ \t]*$)", re.M),
@@ -65,6 +65,8 @@ def rewrite_image_uris(markdown, replace_uri):
         for pattern in patterns:
             def substitute(match):
                 start, end = match.span("uri")
+                if (end - match.start("uri") - match["uri"].index(",") - 1) % 4:  # the text of a document, not a picture
+                    return match.group()
                 return match.group()[:start - match.start()] + replace_uri(match.group("uri")) + match.group()[end - match.start():]
             segment = pattern.sub(substitute, segment)
         return segment

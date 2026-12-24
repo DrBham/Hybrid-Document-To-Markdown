@@ -98,21 +98,18 @@ def main(first):
             if "load" in message:
                 from ..core.router import load
                 load(message["load"])
-            elif not convert(Path(message["request"])):
+            elif not convert(Path(message["request"]), message.get("password")):
                 return
 
 
 _capped = False
 
 
-def convert(request_path):
+def convert(request_path, password=None):
     """Convert one file into the folder of its request; True when this process can take another one."""
     global _capped
     root = request_path.parent
     request = json.loads(request_path.read_text(encoding="utf-8"))
-    password = request.pop("password", None)
-    if password:
-        request_path.unlink()  # it is on the disk no longer than it takes to read it
     if request.get("memory_limit_bytes") and not _capped:
         cap_memory(request["memory_limit_bytes"])
         _capped = True

@@ -15,6 +15,7 @@ import openpyxl
 import pytest
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import qn
+from PIL import Image
 from pdfminer.cmapdb import CMapDB
 from pptx import Presentation
 
@@ -25,6 +26,7 @@ from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
 from document_converter.core.serialization import escape_active, escape_inline, markdown_link
 from document_converter.embedded_media.pictures import without_metadata
+from document_converter.services.asset_package import AssetPackageExporter, export_with_folder
 from tools.q5_corpus import make_pdf
 
 IMAGE = "<img src=x onerror=alert(1)>"
@@ -528,3 +530,67 @@ def test_a_document_without_readable_parts_is_called_damaged(tmp_path):
     with pytest.raises(UnsupportedSource) as told:
         convert(damaged(tmp_path, "lost.docx", "word/document.xml", lambda data: b"\0" * len(data)))
     assert str(told.value) == DAMAGED
+
+
+@pytest.mark.parametrize("suffix", ["png", "tif", "jpg"])
+def test_a_picture_file_with_postscript_starts_no_other_program(tmp_path, monkeypatch, suffix):
+    # Pillow gives PostScript to Ghostscript, which Windows looks for in the current folder first.
+    asked = []
+    monkeypatch.setattr("shutil.which", lambda name, *more, **options: asked.append(name))
+    monkeypatch.setattr("PIL.EpsImagePlugin.gs_binary", None)
+    monkeypatch.setattr("PIL.EpsImagePlugin.gs_windows_binary", None)
+    page = write(tmp_path, "scan." + suffix, "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 100 100\n%%EndComments\nshowpage\n%%EOF\n")
+    with pytest.raises(UnsupportedSource, match="damaged"):
+        convert(page)
+    assert not asked
+
+
+def test_a_long_picture_name_does_not_cost_the_document(tmp_path):
+    document = docx.Document()
+    document.add_paragraph("kept")
+    document.save(tmp_path / "plain.docx")
+    with zipfile.ZipFile(tmp_path / "plain.docx", "a") as archive:
+        archive.writestr("word/media/" + "a" * 300 + ".png", png())
+    result = convert(tmp_path / "plain.docx").markdown
+    assert "kept" in result and "data:image/png" in result
+
+
+@pytest.mark.parametrize("payload", ["A", "A=A=", "AAAAA", "AA="])
+def test_text_that_looks_like_a_picture_can_be_saved(tmp_path, payload):
+    text = f"![x](data:image/png;base64,{payload})\n![y](data:image/png;base64,{base64.b64encode(png()).decode()})\n"
+    assert export_with_folder(text, tmp_path / "a.md") == 1
+    assert (tmp_path / "a.md").read_text() == text.split("\n")[0] + "\n![y](a_files/image1.png)\n"
+    AssetPackageExporter().export(text, tmp_path / "a.zip")
+
+
+@pytest.mark.parametrize("suffix", ["png", "webp", "jpg"])
+@pytest.mark.parametrize("exif", [b"Exif\0\0garbage", b"Exif\0\0II*\0", b"Exif\0\0II*\0\xff\xff\xff\x7f"])
+def test_damaged_notes_do_not_cost_the_photo(tmp_path, suffix, exif):
+    Image.new("RGB", (60, 40), "red").save(tmp_path / f"photo.{suffix}", exif=exif)
+    result = convert(tmp_path / f"photo.{suffix}")
+    assert "data:image/" in result.markdown and not any("damaged" in warning for warning in result.warnings)
+
+
+def test_a_tiff_with_very_many_pages_is_refused_at_once(tmp_path):
+    entries = struct.pack("<H", 9) + b"".join(struct.pack("<HHII", tag, 4, 1, value) for tag, value in (
+        (256, 1), (257, 1), (258, 8), (259, 1), (262, 1), (273, 8), (277, 1), (278, 1), (279, 1)))
+    size = len(entries) + 4
+    pages = b"".join(entries + struct.pack("<I", 10 + size * number) for number in range(1, 30_000))
+    path = write(tmp_path, "pages.tif", b"II*\0" + struct.pack("<I", 10) + b"\0\0" + pages + entries + bytes(4))
+    begin = time.perf_counter()
+    with pytest.raises(UnsupportedSource, match="more than 500 pages"):
+        convert(path)
+    assert time.perf_counter() - begin < 2
+
+
+def test_a_tiff_that_breaks_off_keeps_its_first_pages(tmp_path):
+    pages, file = [Image.effect_noise((40, 40), 60) for _ in range(3)], io.BytesIO()
+    pages[0].save(file, "TIFF", save_all=True, append_images=pages[1:])
+    data = bytearray(file.getvalue())
+    result = convert(write(tmp_path, "whole.tif", bytes(data)))
+    assert result.markdown.count("data:image/png") == 3 and not any("damaged" in warning for warning in result.warnings)
+    first, = struct.unpack_from("<I", data, 4)
+    count, = struct.unpack_from("<H", data, first)
+    struct.pack_into("<I", data, first + 2 + 12 * count, 0x7FFFFFFF)  # where the second page is
+    result = convert(write(tmp_path, "cut.tif", bytes(data)))
+    assert result.markdown.count("data:image/png") == 1 and "Page 2 and the pages after it are damaged" in result.warnings[0]

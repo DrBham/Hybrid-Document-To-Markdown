@@ -155,7 +155,7 @@ class DocumentImageExtractor:
                 members = ordered + [member for member in members if member not in ordered]
                 for index, member in enumerate(members, start=1):
                     original = Path(member).name
-                    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", original)
+                    safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", original)[-80:]  # a longer one than Windows takes would cost the document
                     target = output_directory / f"{index:04d}-{safe_name}"
                     try:
                         data = archive.read(member)
