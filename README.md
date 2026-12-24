@@ -6,7 +6,7 @@
 
 A Windows desktop app that turns Word, PDF, Excel, PowerPoint, mail, scans, and other files into Markdown text, on your own computer.
 
-[![Tests](https://img.shields.io/badge/tests-1284%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
+[![Tests](https://img.shields.io/badge/tests-1285%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
 [![Python](https://img.shields.io/badge/python-3.13-3776AB?style=flat-square&logo=python&logoColor=white)](#-run-from-source)
 [![PySide6](https://img.shields.io/badge/PySide6-6.12-41CD52?style=flat-square&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Release](https://img.shields.io/github/v/release/DrBham/Hybrid-Document-To-Markdown?include_prereleases&style=flat-square&color=B59A68)](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases)
@@ -19,18 +19,18 @@ A Windows desktop app that turns Word, PDF, Excel, PowerPoint, mail, scans, and 
   <img src="docs/images/window-result.png" alt="The window after converting seven files: the list on the left shows five files as Converted, one as 2 to check, and a locked PDF that asks for its password; the pane on the right shows the Markdown of a Word file with headings, a numbered list, and a table; the gold key at the bottom says Save 6 files" width="900">
 </p>
 
-## 💡 In plain words
+## 💡 What it does
 
-You give the app a document, for example a Word report with a table and a photo, or a scanned letter. It writes the same content into one text file in Markdown, a simple format that AI chat tools, note apps, and wikis read well. Headings, lists, tables, and pictures stay. All of this happens on your own computer: there is no account, and nothing is sent to the internet.
+The app turns a document, such as a Word report or a scanned letter, into a Markdown file. Markdown is plain text with simple marks for headings, lists, tables, and pictures, and AI chat tools, note apps, and wikis can read it. The conversion runs on your own computer. You need no account, and the app sends nothing to the internet.
 
 ## ✨ Features
 
 - Reads files with 50 different extensions, from Word, PDF, Excel, and PowerPoint to e-mail, e-books, and Office files from the 1990s. Microsoft Office is not needed.
-- Reads the printed text in scans and pictures without internet, and keeps the picture so that you can compare.
+- Reads printed text in scans and pictures offline. The picture stays in the result, so you can check the text against it.
 - Keeps headings, numbered lists, tables, footnotes, links, comments, and Word equations.
 - Converts files inside files, such as a sheet in a Word document or an attachment of a mail, up to 50 for each document.
 - Takes whole folders and any mix of file types in one list. A file that fails does not stop the others.
-- Shows the result before you save it, and names the places that are worth a look.
+- Shows the result before you save it, with a list of the places to check.
 - Saves pictures inside the Markdown file or in a folder beside it.
 - Opens a locked PDF with its password, typed in its row. The password is not kept.
 - Leaves out hidden sheets, slides, and text, and tells you what it left out.
@@ -61,14 +61,14 @@ $zip = "HybridDocToMarkdown-0.1.0-beta.7-windows-x64.zip"; (Get-FileHash $zip).H
 
 ## 🔬 Try it
 
-These four scenarios take about 10 minutes and use your own files. The results were checked on 2026-12-24 by driving the window from a script, off screen, with real conversions. Dragging files, the file dialogs, and **Open folder** were not part of that run.
+The four scenarios take about 10 minutes with your own files.
 
 ### Scenario 1: Convert a few documents and save them
 
 1. Drag three documents onto the window, for example a Word file, an Excel file, and a CSV file. **Add files** and **Add folder** do the same.\
    ✅ The headline says *3 files to convert*, and every row in **Quest log** says *Waiting*.
 2. Click the gold key **Convert 3 files**.\
-   ✅ Each row changes to *Converted*, or to *1 to check* when a place is worth a look. The headline says *3 files converted*.
+   ✅ Each row changes to *Converted*, or to *1 to check* if the app has a note about that file. The headline says *3 files converted*.
 3. Click a row.\
    ✅ The **Markdown** tab on the right shows the text of that file.
 4. Look at **Save to** at the bottom. The folder is `Documents\Markdown Output`; **Change** picks another one.
@@ -131,7 +131,7 @@ Growth rate: $\frac{new}{old}$
 |---|---|
 | Windows says "Windows protected your PC" | Choose **More info**, then **Run anyway**. The app is not code-signed yet. |
 | A row says *Failed* | Click it. The tab **What happened** gives the reason and the next step. |
-| A row says *1 to check* | The file is converted. The tab **To check** says what is worth a look. PDF files nearly always have such notes, because their reading order and tables can be read in more than one way. |
+| A row says *1 to check* | The file is converted, and the tab **To check** lists what to compare with the original. Almost every PDF gets such a note, because the app has to work out its reading order and tables. |
 | *Needs a password. Add a copy without one.* | The app unlocks PDF files only. Save a copy without the password in Word, Excel, or PowerPoint, and add that. |
 | *Stopped: no progress for a long time.* | The file gave no new page for 120 seconds, or longer on a slow computer. Open it in its own program, save a new copy, and add that. |
 | The text of a scan has mistakes | Compare it with the picture. A straight and sharp scan of printed text gives the best result. |
@@ -161,7 +161,7 @@ Files of Word 2 to 2003, Excel 2 to 2003, and PowerPoint 97 to 2003 are included
 
 ## 🧭 Usage
 
-The gold key at the bottom right is always the next step: convert, save, open the folder. These shortcuts do the same work from the keyboard, and **Tab** reaches every part of the window.
+The gold key at the bottom right does the next step: convert, save, or open the folder. The window also works from the keyboard, and **Tab** reaches every part of it.
 
 | Keys | What they do |
 |---|---|
@@ -177,11 +177,11 @@ The gold key at the bottom right is always the next step: convert, save, open th
 
 ## 🔒 Privacy and trust
 
-- **No network use.** The app opens no network connection. Links, pictures on the web, and linked files in a document are never opened, and the process that reads documents blocks Python network access.
-- **No hidden script in the output.** Text in a document that looks like an HTML tag, such as `<script>`, is written as `\<script>`, so a Markdown viewer shows it and does not run it. Pictures on the web become links, so opening the result contacts no server. The app removes location, camera, and author data from photos.
-- **Your files stay where you put them.** The app reads only the files you add and writes Markdown only when you press **Save**. While it works, temporary copies are in the TEMP folder of your Windows user, for a locked PDF also an unlocked copy. The app deletes them, at the latest when it closes or, after a crash, at the next start. The password itself is never written to the disk.
-- **Two settings are remembered** in the Windows registry, where programs keep their settings: where pictures go, and whether the effects are on.
-- **Built in public.** From v0.1.0-beta.2 on, [GitHub Actions](.github/workflows/release.yml) builds each release from the tagged source, runs the tests, tries the finished app, and publishes a signed record of the build.
+- The app opens no network connection. It never opens links, web pictures, or linked files in a document, and the process that reads documents blocks Python network access.
+- Text in a document that looks like an HTML tag, such as `<script>`, is written as `\<script>`, so a Markdown viewer shows it and does not run it. Pictures on the web become links, so opening the result contacts no server. The app removes location, camera, and author data from photos.
+- The app reads only the files you add and writes Markdown only when you press **Save**. While it works, temporary copies are in the TEMP folder of your Windows user, for a locked PDF also an unlocked copy. The app deletes them, at the latest when it closes or, after a crash, at the next start. The password itself is never written to the disk.
+- The app stores two settings in the Windows registry: where pictures go, and whether the effects are on.
+- From v0.1.0-beta.2 on, [GitHub Actions](.github/workflows/release.yml) builds each release from the tagged source, runs the tests, tries the finished app, and publishes a signed record of the build.
 
 To confirm that a download came from that workflow, use the [GitHub CLI](https://cli.github.com/):
 
@@ -195,7 +195,7 @@ gh attestation verify .\HybridDocToMarkdown-0.1.0-beta.7-windows-x64.zip --repo 
 > Text recognition makes mistakes. On 40 scanned test pages it found 93.7 % of the words, on forms 81 %. Handwriting and poor photos are worse. Always compare names and amounts with the picture.
 
 - Text recognition knows Latin and Greek letters, Chinese, and Japanese. Other scripts, such as Arabic and Cyrillic, are not read. It needs a processor with SSE4.1; without it, scans keep their picture and get a note.
-- Tables in PDF files need a look. On 188 benchmark pages, 634 of 1,020 checks of tables pass.
+- Compare the tables of a PDF with the original. On 188 benchmark pages, 634 of 1,020 table checks passed.
 - Locked Word, Excel, PowerPoint, and OpenDocument files, and e-books with copy protection (DRM), cannot be opened.
 - Files attached to a PDF are named in the result, not converted.
 - A file that makes no progress for 120 seconds is stopped; a slow computer gets more time.
@@ -207,7 +207,7 @@ gh attestation verify .\HybridDocToMarkdown-0.1.0-beta.7-windows-x64.zip --repo 
 
 ## 🚀 Run from source
 
-This part is for developers. You need Windows 10 or 11, Python 3.13, and Git. Dependencies are installed locally and are not stored in this repository.
+Developers need Windows 10 or 11, Python 3.13, and Git.
 
 1. Clone the repository:
 
@@ -268,7 +268,7 @@ MarkdownExporter().export(result.markdown, Path("report.md"), overwrite=False)
 
 ## 🔄 How it works
 
-The diagram shows the way of one document: the app checks it, a reader for its format turns it into Markdown, scans take the way through text recognition, and you look at the result before it is saved.
+The app checks a document first. A reader for its format then turns it into Markdown, with text recognition for scans, and you see the result before it is saved.
 
 ```mermaid
 flowchart LR
@@ -286,7 +286,7 @@ flowchart LR
     classDef output fill:#879285,stroke:#4A5248,color:#171512
 ```
 
-Files convert in processes of their own, outside the window, with a time limit and a memory limit. A crash costs only the file at work. Up to four files run side by side, depending on the processor and the free memory.
+Files convert in separate processes with a time limit and a memory limit, so a crash affects only the file being converted. Up to four files run side by side, depending on the processor and the free memory.
 
 Related formats share a path: `.doc`, `.rtf`, and `.odt` become a page like `.docx`, and `.xls`, `.xlsb`, and `.ods` become a plain `.xlsx` first. Word files use Mammoth and direct reading of the Word XML, slides use python-pptx, and PDF pages use pdfplumber and PDFium with separate code for columns and tables. ONNX Runtime runs two small PP-OCR models for text recognition.
 
@@ -320,7 +320,7 @@ python -m pytest -q
 Expected last line, with the time your computer needs:
 
 ```text
-1284 passed
+1285 passed
 ```
 
 The benchmark converts a generated set of files in fresh processes and exits with an error if any check fails:
@@ -329,7 +329,7 @@ The benchmark converts a generated set of files in fresh processes and exits wit
 python tools/evaluate_q5.py --repeat 3 --output benchmark-result.json
 ```
 
-The readers were also tried on public files that are not part of this repository. These results were recorded in December 2026, while the readers were written:
+Results on public files that are not in this repository, recorded in December 2026:
 
 | Files | Result |
 |---|---|

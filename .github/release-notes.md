@@ -3,7 +3,7 @@
 ## What is new
 
 - 50 file extensions instead of 10: old Office files (`.doc`, `.xls`, `.ppt`), OpenDocument, RTF, e-mail, e-books, notebooks, and more. Microsoft Office is not needed.
-- Printed text in scanned PDFs and pictures is read on your computer, without internet. The picture stays, so that you can compare.
+- Printed text in scanned PDFs and pictures is read on your computer, without internet. The picture stays in the result.
 - A new window with four steps: add, convert, check, save. It takes whole folders and mixed file types in one list.
 - Files inside files are converted too, such as a sheet in a Word document or an attachment of a mail.
 - A locked PDF opens with its password. The app does not keep the password.
@@ -27,6 +27,6 @@ Download the `.sha256` file too. In that folder, hold **Shift**, right-click an 
 $zip = "HybridDocToMarkdown-0.1.0-beta.7-windows-x64.zip"; (Get-FileHash $zip).Hash -eq (Get-Content "$zip.sha256").Split()[0]
 ```
 
-## Good to know
+## Limits
 
 Text recognition makes mistakes, above all with handwriting and poor photos, so compare names and amounts with the picture. The app unlocks PDF files only, not locked Office files. All changes are in the [changelog](https://github.com/DrBham/Hybrid-Document-To-Markdown/blob/v0.1.0-beta.7/CHANGELOG.md).
