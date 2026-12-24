@@ -93,6 +93,14 @@ def _clean(text):
     return _CONTROL.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
 
 
+def _tidy(text):
+    """The text of a cell without outer spaces; a viewer shows runs of spaces as one."""
+    text = text.strip()
+    if "  " in text or "\n" in text or "\t" in text:
+        text = re.sub(r" ?\n ?", "\n", re.sub(r"[ \t]+", " ", text))
+    return text
+
+
 def _relative(match, row, column):
     """A reference in a formula as seen from its cell: copies of a formula become equal."""
     if match[2] is None:  # a text or the name of a sheet
@@ -382,17 +390,14 @@ class Workbook:
                 else:
                     sheet.skipped_columns.add(column)
                 if len(sheet.concealed) < 10_000:
-                    sheet.concealed[row, column] = Cell(" ".join(shown.split()), numeric, marked)
+                    sheet.concealed[row, column] = Cell(_tidy(shown), numeric, marked)
             return
         if not shown.strip():
             if stored.strip() or kind == "n" and raw and float(raw or 0):
                 sheet.masked += 1
             return
         self.grow(shown)
-        shown = shown.strip()
-        if "  " in shown or "\n" in shown or "\t" in shown:  # a viewer shows runs of spaces as one
-            shown = re.sub(r" ?\n ?", "\n", re.sub(r"[ \t]+", " ", shown))
-        sheet.cells.setdefault(row, {})[column] = Cell(shown, numeric, marked)
+        sheet.cells.setdefault(row, {})[column] = Cell(_tidy(shown), numeric, marked)
 
     def _formula(self, sheet, node, row, column, shared):
         """The formula of a cell as seen from there, and its group: cells with a copy of one formula come together."""

@@ -244,7 +244,7 @@ def test_hidden_and_masked_cells_are_counted(tmp_path):
 
 def test_a_merged_title_that_starts_in_a_hidden_column_or_row_is_kept(tmp_path):
     def fill(sheet, book):
-        sheet.merge_range("A1:D1", "SALES REPORT", book.add_format())
+        sheet.merge_range("A1:D1", "SALES REPORT\nJanuary", book.add_format())
         sheet.write_row("A2", ["Key", "Name", "Sold", "Price"])
         sheet.write_row("A3", ["k1", "Pen", 5, 15000])
         sheet.merge_range("B5:B7", "Remark", book.add_format())
@@ -253,7 +253,7 @@ def test_a_merged_title_that_starts_in_a_hidden_column_or_row_is_kept(tmp_path):
         sheet.set_row(4, None, None, {"hidden": True})
 
     markdown, warnings = write(tmp_path, fill)
-    assert markdown.startswith("## S\n\nSALES REPORT\n\n") and "| Pen | 5 | 15000 |" in markdown
+    assert markdown.startswith("## S\n\nSALES REPORT\n\nJanuary\n\n") and "| Pen | 5 | 15000 |" in markdown
     assert "Remark" in markdown and "k1" not in markdown and "Key" not in markdown
     assert warnings == ("Hidden rows or columns skipped in worksheet: S (1 row, 1 column)",)
 
