@@ -25,7 +25,7 @@ from .pptx_source import A, R, SlideWriter, picture_data, prepare_pptx
 from .office_package import DAMAGED
 from .office_structure import presentation_structure
 
-SEMANTIC_NOTICE = "Complex tables/notes use semantic HTML to retain merged cells and reference anchors."
+SEMANTIC_NOTICE = "Tables with merged cells and notes were written as HTML."
 NOTE = ("footnote-", "endnote-")
 EMPHASIS = ["strong", "em", "b", "i", "s"]
 HEADINGS = ["h1", "h2", "h3", "h4", "h5", "h6"]

@@ -99,7 +99,7 @@ class _OfficePage:
                 continue  # the end of a text wider than its cell; sheets() reads the columns
             if hidden and not self.options.include_hidden and "msocomoff" not in names:
                 if not _blank(node):
-                    self.warnings.append("Hidden HTML elements were skipped.")
+                    self.warnings.append("Hidden parts of the page were left out.")
                 node.decompose()
             elif node.name == "del" and (node.get("datetime") or node.get("cite")) or "msoDel" in names:
                 node.decompose()

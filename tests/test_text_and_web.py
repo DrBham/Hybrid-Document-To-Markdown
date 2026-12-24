@@ -248,3 +248,13 @@ def test_html_line_starts_stay_text_and_marked_data_tables_stay_tables(tmp_path)
                            '<table role="table"><tr><td>a<table><tr><td>b</td><td>c</td></tr></table></td><td>d</td></tr></table>')
     assert "\\# 5 apples" in result.markdown and "\n\\> two" in result.markdown and "\n\\---" in result.markdown
     assert "<table><tr><td>b</td><td>c</td></tr>" in result.markdown and "<td>d</td>" in result.markdown
+
+
+def test_notes_about_a_page_are_in_plain_words(tmp_path):
+    result = web(tmp_path, '<p hidden>gone</p><p><a href="next.html">next</a><img src="none.png"></p>'
+                           '<table><tr><td colspan="2">a</td></tr><tr><td>b</td><td>c</td></tr></table>')
+    assert set(result.warnings) == {
+        "Hidden parts of the page were left out.",
+        "Some links lead to files beside the original page. They work only where those files are.",
+        "A picture of this page was not found beside it, or its kind is not supported.",
+        "A table with merged cells or a table inside was written as an HTML table."}

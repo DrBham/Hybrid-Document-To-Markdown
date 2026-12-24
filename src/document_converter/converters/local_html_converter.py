@@ -747,7 +747,7 @@ class LocalHtmlConverter:
                 if not node.decomposed:
                     node.decompose()
             if hidden:
-                warnings.append("Hidden HTML elements were skipped.")
+                warnings.append("Hidden parts of the page were left out.")
         heading = next((" ".join(TOKEN.sub("", node.get_text()).split()) for node in soup("h1") if node.find_parent("pre") is None), None)
         progress.alive()
         tidy_text(soup)
@@ -786,7 +786,7 @@ class LocalHtmlConverter:
             candidate = Path(normpath(root / unquote(parsed.path)))
             if not candidate.is_relative_to(root) or candidate.suffix.lower() not in MIME_TYPES \
                     or not (candidate := candidate.resolve()).is_relative_to(root) or not candidate.is_file():
-                warnings.append("Local HTML image is missing, unsupported, or outside the document folder.")
+                warnings.append("A picture of this page was not found beside it, or its kind is not supported.")
                 continue
             self._media += candidate.stat().st_size
             if self._media > self.options.max_uncompressed_bytes or (self._media * 4 + 2) // 3 > self.options.max_output_bytes:
@@ -799,7 +799,7 @@ class LocalHtmlConverter:
                 del node["href"]
                 warnings.append("Unsupported link scheme removed.")
             elif not scheme and not address.startswith("#"):
-                warnings.append("Relative document links require their original companion files.")
+                warnings.append("Some links lead to files beside the original page. They work only where those files are.")
         for node in [table for table in soup("table") if table.find_parent("table") is None]:
             cells, rows = node(["td", "th"]), node("tr")
             # One long row would make every other row as wide.
@@ -815,7 +815,7 @@ class LocalHtmlConverter:
                     row.insert_after("\n")
                 # An empty line would end the HTML block, and what follows would be read as Markdown.
                 protect(node, re.sub(r"\n(?=[ \t]*\n)", "&#10;", re.sub(r"\r\n?", "\n", str(node))), preserved)
-                warnings.append("Complex table preserved as HTML to retain cell spans and nesting.")
+                warnings.append("A table with merged cells or a table inside was written as an HTML table.")
             else:
                 tidy_table(soup, node)
         progress.alive()
