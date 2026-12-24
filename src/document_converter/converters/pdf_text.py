@@ -83,7 +83,9 @@ def _settle_spaces(chars):
             close()
             found.append(c)
             continue
-        if level and before["text"] == " " and 0 < before["x0"] - c["x0"] < 0.5 * c["size"]:
+        # Without a gap in front of the next character the space belongs behind it, or nowhere.
+        if (level and before["text"] == " " and 0 < before["x0"] - c["x0"] < 0.5 * c["size"]
+                and len(found) > 1 and c["x0"] > found[-2]["x1"]):
             before["x0"] = before["x1"] = c["x0"]
         if not (run and level and c["size"] == before["size"] > 0 and -0.3 < (c["x0"] - before["x1"]) / c["size"] < 0.5):
             close()

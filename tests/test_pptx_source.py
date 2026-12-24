@@ -192,3 +192,19 @@ def test_symbols_and_mixed_emphasis_read_as_one_phrase(tmp_path):
         run = paragraph.add_run()
         run.text, run.font.bold, run.font.italic = words, True, italic
     assert "**Mass ≥ *m* and up**" in convert(deck, tmp_path / "phrase.pptx").markdown
+
+
+def test_a_chart_shown_on_two_slides_is_named_on_the_second(tmp_path):
+    from copy import deepcopy
+    from pptx.opc.constants import RELATIONSHIP_TYPE
+    deck = Presentation()
+    values = CategoryChartData()
+    values.categories = ["Jan", "Feb"]
+    values.add_series("Sales", (3, 4))
+    first = new_slide(deck).shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, 0, 0, Inches(3), Inches(2), values)
+    second, copy = new_slide(deck), deepcopy(first._element)
+    copy.find(".//" + qn("c:chart")).set(qn("r:id"), second.part.relate_to(first.chart.part, RELATIONSHIP_TYPE.CHART))
+    second.shapes._spTree.append(copy)
+    markdown = convert(deck, tmp_path / "twice.pptx").markdown
+    assert markdown.count("| Jan | 3 |") == 1
+    assert "[Same chart as before]" in markdown.split("Slide number: 2")[1]

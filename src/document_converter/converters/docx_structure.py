@@ -1320,7 +1320,10 @@ def _place_graphics(root, archive, names, result, damaged):
             unread = True
             continue
         if part in done:
-            continue  # shown before
+            repeat = etree.Element(w("p"))
+            repeat.append(_run(f"[Same {'chart' if chart else 'diagram'} as before]"))
+            anchor.addnext(repeat)
+            continue
         done.add(part)
         source, blocks = _part(archive, part, damaged), []
         if source is None:

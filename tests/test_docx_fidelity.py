@@ -472,7 +472,7 @@ def rewrite(path, change):
 def test_word_chart_and_smartart_become_text(tmp_path):
     document = Document()
     document.add_paragraph("Before")
-    for tag, uri in (("c:chart r:id", "chart"), ("dgm:relIds r:dm", "diagram")):
+    for tag, uri in (("c:chart r:id", "chart"), ("dgm:relIds r:dm", "diagram"), ("c:chart r:id", "chart")):
         document.add_paragraph()._p.append(w_xml(
             f'<w:r><w:drawing><wp:inline><a:graphic><a:graphicData><{tag}="rId9{uri}" '
             f'xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/{uri}" '
@@ -507,7 +507,7 @@ def test_word_chart_and_smartart_become_text(tmp_path):
     markdown = ConverterRouter().convert(path).markdown
     assert "| Category | Sales |\n| --- | --- |\n| Jan | 1.5 |\n| Feb | 0.3 |" in markdown
     assert "- Plan\n  - Do" in markdown
-    assert markdown.index("Before") < markdown.index("Sales") < markdown.index("Plan") < markdown.index("After")
+    assert markdown.index("Before") < markdown.index("Sales") < markdown.index("Plan") < markdown.index("[Same chart as before]") < markdown.index("After")
 
 
 def test_incomplete_styles_and_damaged_theme_still_convert(tmp_path):

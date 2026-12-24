@@ -257,7 +257,7 @@ class SlideWriter:
             relation = part.rels.get(node.get(R + attribute) or "")
             if relation is not None and not relation.is_external:
                 if relation.target_part.partname in self.drawn:
-                    return ""  # shown before
+                    return f"<p>[Same {'chart' if tag == C + 'chart' else 'diagram'} as before]</p>"
                 self.drawn.add(relation.target_part.partname)
             source = None if relation is None or relation.is_external else _parse(relation.target_part.blob)
             if tag == D + "relIds":

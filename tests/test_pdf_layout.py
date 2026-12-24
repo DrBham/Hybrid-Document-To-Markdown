@@ -490,3 +490,26 @@ def test_lines_of_a_grid_cell_are_joined_only_where_the_next_word_did_not_fit(tm
     ]).markdown
     assert "| Address of the main office | Phone |" in markdown
     assert "| Street 1<br>Bandung | 0221<br>0222 |" in markdown
+
+
+def test_a_table_inside_a_column_is_not_cut_into_columns(tmp_path):
+    source = tmp_path / "narrow.pdf"
+    prose = ["Lorem ipsum dolor sit amet consectetur elit", "sed do eiusmod tempor incididunt ut labore et"]
+    commands = [text(x, 740 - 12 * row, prose[row % 2], 10) for x in (40, 320) for row in range(20)]
+    commands += [text(320, 500 - 12 * row, prose[row % 2], 10) for row in range(12)]
+    for row in range(8):
+        values = ("DTP", str(row + 11), "0.12", f"0.{row + 21}", "0.34", f"0.{row + 51}")
+        commands += [text(x, 480 - 12 * row, value, 10) for x, value in zip((40, 80, 120, 170, 210, 250), values)]
+    make_pdf(source, ["\n".join(commands)])
+    assert "| DTP | 14 | 0.12 | 0.24 | 0.34 | 0.54 |" in convert(source).markdown
+
+
+def test_a_space_drawn_over_the_next_letter_does_not_cut_a_word():
+    from document_converter.converters.pdf_text import _settle_spaces
+
+    def order(space, after):
+        placed = [dict(text=t, x0=x0, x1=x1, size=10, bottom=10) for t, x0, x1 in (("o", 0, 5), (" ", space, space + 3), ("n", after, after + 5))]
+        return "".join(c["text"] for c in sorted(_settle_spaces(placed), key=lambda c: c["x0"]))
+
+    assert order(4.9, 4.7) == "on "  # kerned: the letters touch
+    assert order(6.5, 6) == "o n"  # a scan's text layer: the words stand apart

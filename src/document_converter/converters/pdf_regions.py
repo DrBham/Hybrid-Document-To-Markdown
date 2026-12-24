@@ -7,11 +7,11 @@ from .pdf_words import text_lines
 
 
 def _side_lines(words):
-    """The extent of each text line among these words: {line: [left, right, words]}."""
+    """The extent of each text line among these words: {line: [left, right, words, width of the words]}."""
     lines: dict[int, list] = {}
     for w in words:
-        line = lines.setdefault(round((w["top"] + w["bottom"]) / 4), [w["x0"], w["x1"], 0])
-        line[0], line[1], line[2] = min(line[0], w["x0"]), max(line[1], w["x1"]), line[2] + 1
+        line = lines.setdefault(round((w["top"] + w["bottom"]) / 4), [w["x0"], w["x1"], 0, 0])
+        line[:] = min(line[0], w["x0"]), max(line[1], w["x1"]), line[2] + 1, line[3] + w["x1"] - w["x0"]
     return lines
 
 
@@ -19,6 +19,8 @@ def _is_prose(lines):
     """Lines of running text fill their column; table cells, list numbers and labels do not."""
     if len(lines) < 5 or sum(line[2] for line in lines.values()) < 3 * len(lines):
         return False
+    if sum(line[3] for line in lines.values()) < 0.6 * sum(line[1] - line[0] for line in lines.values()):
+        return False  # wide gaps between short words: half of a table
     width = max(line[1] for line in lines.values()) - min(line[0] for line in lines.values())
     return 2 * sum(line[1] - line[0] >= 0.6 * width for line in lines.values()) >= len(lines)
 
