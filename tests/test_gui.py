@@ -491,6 +491,18 @@ def test_a_stopped_batch_goes_on_with_the_rest(served, tmp_path):
     assert _statuses(window) == ["Converted"] * 3
 
 
+def test_what_is_left_out_while_files_convert_is_said_after_them(served, app, tmp_path):
+    window, _service, convert = served
+    window.add_files(create_files(tmp_path, "one.txt"))
+    window.footer.next.click()
+    window.add_files(create_files(tmp_path, "two.txt", "tool.exe"))
+    window.add_files([tmp_path / "two.txt"][:0])  # a later drop with nothing to say takes no news away
+    finish(window, app)
+    assert window.said == ("1 file to convert", "Left out 1: 1 of other types (.exe).")
+    convert()
+    assert window.said[0] == "2 files converted" and "Left out" not in window.said[1]
+
+
 def test_a_batch_is_over_only_when_its_thread_has_ended(served, tmp_path, monkeypatch):
     window, _service, convert = served
     waited = []

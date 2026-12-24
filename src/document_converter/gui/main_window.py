@@ -79,6 +79,7 @@ class MainWindow(QMainWindow):
         self._batch: tuple[Path, ...] = ()
         self._incoming = None  # files that a running look through folders still brings
         self._left_out: Counter = Counter()
+        self._unsaid = ""  # what was left out while files converted
         self._from = ""
         self._added = self._finished = 0
         self._started = 0.0
@@ -365,6 +366,7 @@ class MainWindow(QMainWindow):
     def _report_added(self, full: bool) -> None:
         left_out = summary(self._left_out)
         if self._thread is not None:  # they wait for the next Convert; the strip goes on with the files at work
+            self._unsaid = left_out or self._unsaid
             return
         if full:
             self._say(wording.list_full(len(self._files)))
@@ -760,9 +762,11 @@ class MainWindow(QMainWindow):
         waiting = self._states["waiting"]
         if self._stopping and waiting:
             self._say(wording.stopped(self._unsaved() + self._states["saved"], waiting))
+        elif self._unsaid:
+            self._say((self._story()[0][0], f"{self._unsaid}."))
         else:
             self._tell()
-        self._stopping = False
+        self._stopping, self._unsaid = False, ""
         if len(self._batch) == 1 and self._locked.get(key := self._path_key(self._batch[0])):
             self.list.to_field(self._items[key])  # the password was wrong: type it again
         if self._closing:
