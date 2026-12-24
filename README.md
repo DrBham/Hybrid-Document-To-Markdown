@@ -378,6 +378,14 @@ git push origin v<version>
 
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
 
+## 🤝 Contributing
+
+Bug reports, ideas, and code are welcome.
+
+- Something converts badly, or you miss a feature: [open an issue](https://github.com/DrBham/Hybrid-Document-To-Markdown/issues/new/choose). Issues are public, so never attach a private document.
+- You want to change the code: read [CONTRIBUTING.md](CONTRIBUTING.md) first.
+- You found a security hole: report it privately, as [SECURITY.md](SECURITY.md) describes.
+
 ## 📖 Glossary
 
 | Term | Meaning |

@@ -1,0 +1,51 @@
+name: Problem
+description: A file converts badly, or the app does something wrong
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "**Issues are public.** Do not attach private documents. A small file with invented text is best."
+  - type: input
+    id: version
+    attributes:
+      label: Version of the app
+      description: It stands in the name of the zip you downloaded.
+      placeholder: 0.1.0-beta.8
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Version of Windows
+      placeholder: Windows 11 24H2
+    validations:
+      required: true
+  - type: input
+    id: format
+    attributes:
+      label: Type of the file
+      placeholder: .docx, made with LibreOffice
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened, and what did you expect?
+      description: Copy the message of the app if there is one.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to repeat it
+      placeholder: |
+        1. Add the file
+        2. Press Convert
+        3. ...
+    validations:
+      required: true
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Private data
+      options:
+        - label: The text, files, and pictures in this report contain no private data.
+          required: true

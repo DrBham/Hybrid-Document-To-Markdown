@@ -1,0 +1,19 @@
+name: Idea
+description: Suggest a format, a feature, or an improvement
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What do you want to do?
+      description: Describe the task, for example the kind of document and what you need from it.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could the app help?
+  - type: textarea
+    id: now
+    attributes:
+      label: How do you do it now?
