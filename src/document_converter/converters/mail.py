@@ -709,6 +709,8 @@ class _Page:
         base = _place(base, item.location) if item.location else base
         soup = self.soup(decode(item.data, item.charset, html=True)[0])
         for node in soup.find_all(["frame", "iframe"]):
+            if node.decomposed:  # it stood in the <noframes> of another one
+                continue
             child = _lookup(places, base, str(node.get("src") or ""))
             if child is None or child.used or child.kind != "text/html" or depth > 10 or node.name == "iframe" and (
                     _is_dot(node) or HIDDEN_STYLE.search(str(node.get("style", "")))):

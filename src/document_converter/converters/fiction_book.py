@@ -131,9 +131,10 @@ class _Book:
         return token
 
     def picture(self, node):
-        address, alt = _href(node), node.get("alt") or node.get("title") or ""
+        address, alt, title = _href(node), node.get("alt") or node.get("title") or "", node.get("title") or ""
+        more = f' alt="{escape(alt or "Image")}"' + (f' title="{escape(title)}"' if title != alt else "")
         if url_scheme(address) in {"http", "https"}:
-            return f'<img src="{escape(address)}" alt="{escape(alt or "Image")}">'
+            return f'<img src="{escape(address)}"{more}>'
         key = unquote(address.lstrip("#"))
         if key not in self.saved:
             binary = self.binaries.get(key)
@@ -145,7 +146,7 @@ class _Book:
         if self.saved[key] is None:
             self.skipped += 1
             return escape(f"[Picture not included: {alt or key}]")
-        return f'<img src="{self.saved[key]}" alt="{escape(alt or "Image")}">'
+        return f'<img src="{self.saved[key]}"{more}>'
 
     def anchor(self, node):
         """The place an internal link points to."""
@@ -190,7 +191,7 @@ class _Book:
             text = self.inline(node)
             if not any(char.isalnum() for char in _TAGS.sub("", text)):
                 return [f"<p>{text}</p>"] if text.strip() else []  # "* * *" between two scenes
-            return [f"<h{min(level + 1, 6)}>{self.anchor(node)}{text}</h{min(level + 1, 6)}>"]
+            return [f"<h{min(level, 6)}>{self.anchor(node)}{text}</h{min(level, 6)}>"]
         if name in {"epigraph", "cite"}:
             inner = "".join(self.blocks(node, level, depth + 1))
             return [f"<blockquote>{self.anchor(node)}{inner}</blockquote>"] if inner else []
@@ -300,11 +301,12 @@ class _Book:
         title, output, known = self.description()
         level = 2 if title else 1
         for index, body in enumerate(self.bodies):
-            below = level
+            below, emptied = level, all(_name(child) == "title" or self.notes.get(child.get("id")) is child for child in body)
             for child in list(body):
                 if _name(child) == "title":
-                    # Most first bodies repeat the title and the author.
-                    if not known.issuperset(re.findall(r"\w+", _text(child).lower())) or child.find(".//{*}image") is not None:
+                    # Most first bodies repeat the title and the author, and the notes of the others are footnotes now.
+                    words = re.findall(r"\w+", " ".join(child.itertext()).lower())
+                    if not (index and emptied or known.issuperset(words)) or child.find(".//{*}image") is not None:
                         output += self.heading(child, level)
                         below = level + 1
                 else:

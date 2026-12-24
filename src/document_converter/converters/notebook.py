@@ -244,7 +244,7 @@ class _Cleaner:
         self.pictures += 1
         return encode_image_data_uri(self.folder / name)
 
-    def html(self, page):
+    def html(self, page, attachments=()):
         whole = page.rfind("-->")  # a comment or tag that never ends would hide the text behind it, and takes minutes to parse
         page = _OPENING.sub(lambda match: match[0] if (
             match.start() < whole if page.startswith("<!--", match.start()) else
@@ -252,6 +252,9 @@ class _Cleaner:
         if not _EMPTY_TAGS.sub("", page).strip():
             return ""  # most often the <div> or </div> around Markdown
         page = re.sub(r"<iframe\b[^<>]*?\bsrc\s*=\s*[\"']?(https?://[^\"'\s<>]+)[^<>]*>", r'<a href="\1">\1</a>\g<0>', page, flags=re.I)
+        if attachments:
+            page = re.sub(r"(\ssrc\s*=\s*[\"']?)(attachment:[^\"'<>]+)",
+                          lambda match: match[1] + (attachments.get(_attachment(match[2])) or match[2]), page, flags=re.I)
         source = _Page(self.folder, "part.html")
         source.text = page
         try:
@@ -265,17 +268,11 @@ class _Cleaner:
 
     def markdown(self, text, attachments=None):
         text = _CONTROL.sub("", re.sub(r"\r\n?", "\n", text)).strip("\n")
-        text = re.sub(r"^(?:[ \t]*\n)+", "", text)
-        start = re.match(r"[ \t]+", text)
-        if start:  # behind the list of another cell, indented text would belong to that list
-            code = re.match(r"(?:(?: {4}| {0,3}\t)[^\n]*(?:\n|$)|[ \t]*\n)+", text)
-            text = (fenced(re.sub(r"(?m)^(?: {4}| {0,3}\t)", "", code[0].rstrip())) + "\n" + text[code.end():]
-                    if code else text[start.end():])
         source, self.held = text, {}
         self.attachments, self.renamed = attachments or {}, self.new_labels(text)
         try:
             for _ in range(6):  # what a removed tag leaves behind is read again, until nothing changes
-                before, text = text, self.rewrite(_leaves(text))
+                before, text = text, self.rewrite(_leaves(self.at_the_margin(text)))
                 self.renamed = {}
                 if text == before:
                     return restore(text, self.held).strip("\n")
@@ -283,6 +280,16 @@ class _Cleaner:
             pass
         self.warn("Text that nests too deeply or is damaged is shown as code.")
         return fenced(source).strip("\n")
+
+    @staticmethod
+    def at_the_margin(text):
+        """Behind the list of another cell, text that starts with an indent would belong to that list."""
+        text = re.sub(r"^(?:[ \t]*\n)+", "", text)
+        start = re.match(r"[ \t]+", text)
+        code = start and re.match(r"(?:(?: {4}| {0,3}\t)[^\n]*(?:\n|$)|[ \t]*\n)+", text)
+        if code:
+            return fenced(re.sub(r"(?m)^(?: {4}| {0,3}\t)", "", code[0].rstrip())) + "\n" + text[code.end():]
+        return text[start.end():] if start else text
 
     def new_labels(self, text):
         """Labels this cell shares with an earlier one; each cell has its own notes and link targets."""
@@ -322,9 +329,11 @@ class _Cleaner:
                 prefix, below = rows[0][0], _prefix_below(rows[0][0]).rstrip()
                 if lines and lines[-1].strip(" >"):
                     lines.append(below)
-                markdown = self.html("\n".join(row for _, row in rows))
+                markdown = self.html("\n".join(row for _, row in rows), self.attachments)
                 if markdown or prefix.strip(" >"):
                     lines += [(prefix + (self.hold(markdown) if markdown else "")).rstrip(), below]
+                if lines[-1:] == [""] and position < len(leaves) and leaves[position][1] == [("", "")]:
+                    position += 1  # one blank line is enough
             else:
                 lines += [prefix + row for prefix, row in rows]
         return "\n".join(lines).strip("\n")
@@ -429,7 +438,7 @@ class _Cleaner:
         scheme = _scheme(_address(text, start))
         if scheme == "attachment":
             match = _TARGET.match(text, start)
-            name = unquote(unescape(match[1] or match[2]))[len("attachment:"):]
+            name = _attachment(match[1] or match[2])
             data = self.attachments.get(name)
             if data:
                 return text[start:start + 2] + (" " if text[start + 1] == ":" else "") + self.hold(data, inline=True), match.end()
@@ -486,13 +495,17 @@ class _Cleaner:
         address, alt = attributes.get("src", "").strip(), " ".join(attributes.get("alt", "").split())
         label = re.sub(r"[\\\[\]`<$]", r"\\\g<0>", alt)
         scheme = _scheme(address)
-        if scheme == "attachment" and (data := self.attachments.get(unquote(address)[len("attachment:"):])):
+        if scheme == "attachment" and (data := self.attachments.get(_attachment(address))):
             return f"![{label}]({self.hold(data, inline=True)})"
         if not address or not _safe(scheme, picture=True):
             return f"\\[Picture not included: {label or 'no description'}\\]"
         if not scheme.startswith("data:"):
             self.warn(LINKED_PICTURES)
         return f"![{label}]({re.sub(r'[\s<>()\\]', lambda match: quote(match[0]), address)})"
+
+
+def _attachment(address):
+    return unquote(unescape(address)).strip()[len("attachment:"):]
 
 
 def _address(text, start):
@@ -511,6 +524,7 @@ _MAGICS = {"bash", "sh", "cmd", "powershell", "html", "javascript", "latex", "ma
 _OLD_KEYS = {"text": "text/plain", "html": "text/html", "png": "image/png", "jpeg": "image/jpeg", "svg": "image/svg+xml",
              "latex": "text/latex", "markdown": "text/markdown", "json": "application/json",
              "javascript": "application/javascript"}
+_PLACEHOLDER = re.compile(r"<IPython\.core\.display\.\w+ object>")
 _HIDING_TAGS = re.compile(r"(?:remove|hide|hidden|collapse)(?:[-_](?:cell|input|output|code|all))?$", re.I)
 
 
@@ -670,6 +684,8 @@ class _Notebook:
     def rich(self, data):
         """The best of the forms an output is stored in. A table or formula says more than its picture."""
         texts = {form: _text(value) for form, value in data.items()}
+        if _PLACEHOLDER.fullmatch(texts.get("text/plain", "").strip()):
+            texts["text/plain"] = ""
         page = self.cleaner.html(texts["text/html"]) if texts.get("text/html", "").strip() else ""
         if page and "<table" in texts["text/html"].lower():
             return page
@@ -689,6 +705,9 @@ class _Notebook:
                 return self.plain(text)
         if "application/json" in data:
             return fenced(_CONTROL.sub("", _text(json.dumps(data["application/json"], indent=2, ensure_ascii=False))), "json").strip("\n")
+        if "application/pdf" in data:
+            self.cleaner.warn("PDF output of a cell cannot be shown in Markdown and is only named.")
+            return "[PDF output not included]"
         if any(value for value in data.values()):
             self.cleaner.warn("Interactive output (widgets, scripts) cannot be shown in Markdown and is only named.")
             return "[Interactive output not included]"

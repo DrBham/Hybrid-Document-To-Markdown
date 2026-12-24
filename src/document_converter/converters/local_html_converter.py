@@ -4,6 +4,7 @@ from os.path import normpath
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse, urlsplit
 from functools import lru_cache
+from itertools import groupby
 import re
 from uuid import uuid4
 
@@ -37,6 +38,10 @@ OMITTED_END = {"li": _ITEM, "dt": _TERM, "dd": _TERM, "td": _CELL, "th": _CELL, 
 # on its own, so a long book needs neither the time nor the memory of one giant page.
 PART = f"<!--{uuid4().hex}-->"
 
+
+# Pages made by an office program; newsletters have "mso-" styles too, but are ordinary pages.
+OFFICE_PAGE = re.compile(r"""class=["']?(?:Mso[A-Z]|xl\d)|mso-list:|mso-element:|lst-kix|docs-internal-guid|
+                         content=["']?(?:LibreOffice|OpenOffice|StarOffice|Cocoa\ HTML\ Writer|Microsoft\ (?:Word|Excel))""", re.I | re.X)
 
 # Browsers stop at 512 levels; deeper trees make every search slow and end in a RecursionError.
 MAX_DEPTH = 300
@@ -551,6 +556,29 @@ def code_language(node):
     return ""
 
 
+def join_code(soup):
+    """Code right behind code would share its backticks, and the tags it shows would become live HTML."""
+    code = ["code", "kbd", "samp"]
+    if len(soup(code)) < 2:
+        return
+    marked = {"a", "b", "strong", "i", "em", "u", "s", "del", "strike", "sub", "sup", "td", "th", *BLOCKS}
+
+    def marks(node):
+        return [id(parent) for parent in node.parents if parent.name in marked and (parent.name != "a" or parent.get("href"))]
+
+    before = None  # the text just passed
+    for node in list(soup.descendants):
+        if isinstance(node, NavigableString):
+            before = node if node else before
+        elif node.name in {"br", "img", "input"}:
+            before = None
+        elif node.name in code and before is not None and node.find_parent(code) is None:
+            other = before.find_parent(code)
+            if other is not None and marks(other) == marks(node):
+                other.extend(list(node.contents))
+                node.extract()
+
+
 def protect_code(soup, preserved):
     for node in soup(["code", "kbd", "samp"]):
         if node.find(["br"] + BLOCKS) is None or node.find_parent("pre") is not None:
@@ -660,13 +688,14 @@ class LocalHtmlConverter:
         for number, part in enumerate(parts):
             parts[number] = ""  # the memory of a long book
             with progress.inside_a_part():
+                office = OFFICE_PAGE.search(part) is not None
                 soup = HtmlSoup(closed_markup(part), "html.parser")
                 if soup.too_deep:
                     warnings.append("The page nests too deeply; its innermost parts were written side by side.")
                 if number == 0 and soup.title:
                     title = " ".join(soup.title.get_text().split())
                     soup.title.decompose()  # outside <head> the writer would print it as body text
-                markdown, first = self._part(soup, source, warnings)
+                markdown, first = self._part(soup, source, warnings, office)
             heading = first if heading is None else heading
             if markdown:
                 sections.append(markdown)
@@ -676,14 +705,28 @@ class LocalHtmlConverter:
             sections.insert(0, f"# {escape_inline(title)}")
         return ConversionResult(source, source.suffix[1:], "\n\n".join(sections), tuple(dict.fromkeys(warnings)))
 
-    def _part(self, soup, source, warnings):
+    def _part(self, soup, source, warnings, office):
         """The Markdown of a page, or of one part of it, and its first <h1> (None without one)."""
         preserved = {}
         special = (PreformattedString, RubyTextString, RubyParenthesisString)
+        around = {}
         for text in soup.find_all(string=lambda text: isinstance(text, special)):
             # Comments and Word's "<![if ...]>" are not text; get_text() would skip the other kinds.
-            hidden = isinstance(text, PreformattedString) and not isinstance(text, CData)
-            text.replace_with("" if hidden else NavigableString(text))
+            if isinstance(text, PreformattedString) and not isinstance(text, CData):
+                around[id(text.parent)] = text.parent
+                text.extract()
+            else:
+                text.replace_with(NavigableString(text))
+        for node in around.values():  # one text again: the writer trims what stands beside a second one
+            for plain, texts in groupby(list(node.contents), key=lambda child: type(child) is NavigableString):
+                texts = list(texts)
+                if plain and len(texts) > 1:
+                    texts[0].replace_with("".join(texts))
+                    for text in texts[1:]:
+                        text.extract()
+        if office:
+            from .word_html import tidy_office_page
+            warnings += tidy_office_page(soup, preserved, self.options)
         for node in soup.find_all("img"):
             if node.get("alt"):
                 node["alt"] = without_path(node["alt"])
@@ -693,6 +736,9 @@ class LocalHtmlConverter:
             if lazy and str(node.get("src", "data:")).startswith("data:"):
                 node["src"] = lazy  # src only holds a placeholder until script loads the picture
         protect_math(soup, preserved)
+        if soup("frameset"):
+            warnings.append("This page shows other pages in frames, and they are not part of this file. "
+                            "Convert those pages, or save it again as a web archive in one file (.mht).")
         sanitize_html(soup)
         if not self.options.include_hidden:
             hidden = [node for node in soup.find_all(True)
@@ -702,7 +748,7 @@ class LocalHtmlConverter:
                     node.decompose()
             if hidden:
                 warnings.append("Hidden HTML elements were skipped.")
-        heading = next((" ".join(node.get_text().split()) for node in soup("h1") if node.find_parent("pre") is None), None)
+        heading = next((" ".join(TOKEN.sub("", node.get_text()).split()) for node in soup("h1") if node.find_parent("pre") is None), None)
         progress.alive()
         tidy_text(soup)
         progress.alive()
@@ -773,6 +819,7 @@ class LocalHtmlConverter:
             else:
                 tidy_table(soup, node)
         progress.alive()
+        join_code(soup)
         escape_syntax(soup)
         escape_targets(soup)
         progress.alive()
