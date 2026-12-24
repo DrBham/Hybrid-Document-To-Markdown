@@ -604,3 +604,13 @@ def test_only_columns_that_run_on_reject_a_table_found_by_alignment():
     assert _crosses_columns(right + prose_left, box) and not _crosses_columns(right + names_left, box)
     alone = [w for w in right + prose_left if box[1] < w["top"] < box[3]]
     assert _crosses_columns(right + prose_left, box, prose=False) and not _crosses_columns(alone, box, prose=False)
+
+
+def test_a_table_at_the_very_top_of_its_part_of_the_page_is_not_lost(tmp_path, monkeypatch):
+    from document_converter.converters import layout_pdf
+
+    signed = cells(500, (90, "Director of the Wildlife"), (330, "Duane Smith")) + cells(486, (90, "Barrow in Alaska"), (330, "Polar Conference"))
+    cut = 293  # inside the first line of the names
+    monkeypatch.setattr(layout_pdf, "_column_boxes", lambda words, left, right, top, bottom: [(left, right, top, cut), (left, right, cut, bottom)])
+    markdown = markdown_of(tmp_path, lines(90, 700, "Some words about it all.", size=10) + signed).markdown
+    assert "| Director of the Wildlife | Duane Smith |" in markdown and "Barrow in Alaska" in markdown

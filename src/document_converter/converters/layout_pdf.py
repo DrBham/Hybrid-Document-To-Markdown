@@ -582,11 +582,11 @@ class LayoutPdfConverter:
                 return left <= x < right and region_top <= y < region_bottom
 
             narrow = _aligned_tables([w for w in words if inside(w)], bold_rows, mono_rows, 2, 6)
-            aligned.extend(narrow)
             taken.extend(bbox for bbox, _text in narrow)
             paired = _paired_lines([w for w in free(words) if inside(w)], mono_rows)
-            aligned.extend(paired)
             taken.extend(bbox for bbox, _text in paired)
+            # Their first line can reach over the edge of this box; the box before it is already written.
+            aligned.extend(((max(bbox[0], left), max(bbox[1], region_top), *bbox[2:]), block) for bbox, block in narrow + paired)
             lines = text_lines(free([c for x, y, c in text if left <= x < right and region_top <= y < region_bottom]), line_step)
             items: list[tuple[float, float, object]] = []
             for line in lines:
