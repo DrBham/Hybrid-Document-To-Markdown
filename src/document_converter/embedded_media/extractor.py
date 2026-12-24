@@ -67,6 +67,22 @@ def _scanned_page(page, prefix: Path, max_pixels: int) -> Path | None:
         return None
 
 
+def _on_page(obj):
+    """Left, bottom, right and top of a picture on its page; inside a form PDFium counts in the units of the form."""
+    box, form = obj.get_bounds(), obj.container
+    while form is not None:
+        box, form = form.get_matrix().on_rect(*box), form.container
+    return box
+
+
+def _as_shown(page, left, bottom, right, top):
+    """A box of the file as the layout reader counts it: on the turned page, from the top, whatever part is cropped away."""
+    x0, y0, x1, y1 = page.get_mediabox()
+    return {90: (bottom, left, top, right), 180: (x0 + x1 - right, bottom, x0 + x1 - left, top),
+            270: (y0 + y1 - top, x0 + x1 - right, y0 + y1 - bottom, x0 + x1 - left),
+            }.get(page.get_rotation(), (left, y0 + y1 - top, right, y0 + y1 - bottom))
+
+
 class DocumentImageExtractor:
     """Extract OOXML media or render PDF pages into a temporary directory."""
 
@@ -217,7 +233,7 @@ class DocumentImageExtractor:
                             if width * height > self.options.max_page_pixels:
                                 self.warnings.append(f"{label} is too large and was left out.")
                                 continue
-                            left, bottom, right, top = obj.get_bounds()
+                            left, bottom, right, top = _on_page(obj)
                             if right - left < 5 and top - bottom < 5:
                                 continue  # smaller than a letter: a tile of a pattern, and a page can hold thousands
                             prefix = output_directory / f"page-{page_index + 1:04d}-image-{index:04d}"
@@ -253,13 +269,7 @@ class DocumentImageExtractor:
                                     image_path.unlink()
                                     continue
                                 total_bytes += image_path.stat().st_size
-                                page_height = page.get_size()[1]
-                                bbox = (
-                                    left,
-                                    page_height - top,
-                                    right,
-                                    page_height - bottom,
-                                )
+                                bbox = _as_shown(page, left, bottom, right, top)
                                 extracted.append(ExtractedImage(
                                     image_path,
                                     label,

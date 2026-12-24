@@ -256,9 +256,9 @@ def test_unmatched_pdf_bbox_falls_back_without_losing_image(tmp_path):
             return ConversionResult(
                 source,
                 "pdf",
-                "## Page 1\n\nTOKEN",
+                "## Page 1\n\nHYBRIDPAGE00000000000000000000000000000000",
                 page_media_slots=(PageMediaSlot(
-                    "TOKEN",
+                    "HYBRIDPAGE00000000000000000000000000000000",
                     1,
                     (10.0, 10.0, 20.0, 20.0),
                 ),),
@@ -281,7 +281,7 @@ def test_unmatched_pdf_bbox_falls_back_without_losing_image(tmp_path):
         options=ConversionOptions(pdf_mode="images"),
     ).convert(tmp_path / "fake.pdf")
 
-    assert "TOKEN" not in result.markdown
+    assert "HYBRIDPAGE00000000000000000000000000000000" not in result.markdown
     assert base64.b64encode(image.read_bytes()).decode() in result.markdown
     assert any("no clear place" in warning for warning in result.warnings)
 
@@ -307,3 +307,63 @@ def test_tiles_of_a_pattern_are_no_pictures(tmp_path):
     assert result.markdown.count("![") == 1
     text = re.sub(r"!\[.*", "", result.markdown)
     assert "Before the pattern\n\n" in text and "After the picture" in text and "\n\n\n\n\n" not in text
+
+
+@pytest.mark.parametrize("rotation, crop", [(0, (36, 90, 600, 760)), (90, None), (180, None), (270, None), (90, (36, 90, 600, 760))])
+def test_pictures_keep_their_place_on_turned_and_cropped_pages(tmp_path, rotation, crop):
+    import pypdfium2
+    from tools.q5_corpus import make_pdf
+
+    make_pdf(tmp_path / "upright.pdf", ["\n".join([
+        *(f"BT /F1 12 Tf 72 {700 - 14 * n} Td (Line {n} stands before the picture in this text) Tj ET" for n in range(6)),
+        "q 90 0 0 60 72 500 cm BI /W 1 /H 1 /CS /G /BPC 8 /F /AHx ID 80> EI Q",
+        *(f"BT /F1 12 Tf 72 {460 - 14 * n} Td (Line {n} stands behind the picture in this text) Tj ET" for n in range(6))])])
+    document = pypdfium2.PdfDocument(tmp_path / "upright.pdf")
+    document[0].set_rotation(rotation)
+    if crop:
+        document[0].set_cropbox(*crop)
+    document.save(tmp_path / "page.pdf")
+    document.close()
+    result = ConverterRouter(options=ConversionOptions(pdf_mode="images", metadata_mode="omit")).convert(tmp_path / "page.pdf")
+    places = [result.markdown.index(part) for part in ("Line 5 stands before", "![", "Line 0 stands behind")]
+    assert places == sorted(places)
+    assert not any("no clear place" in warning for warning in result.warnings)
+
+
+def test_a_picture_in_a_form_is_measured_on_the_page(tmp_path):
+    import pypdfium2
+    from tools.q5_corpus import make_pdf
+
+    make_pdf(tmp_path / "figure.pdf", ["q 2 0 0 1 1 1 cm BI /W 1 /H 1 /CS /G /BPC 8 /F /AHx ID 80> EI Q"])
+    make_pdf(tmp_path / "text.pdf", ["\n".join([
+        *(f"BT /F1 12 Tf 72 {700 - 14 * n} Td (Line {n} stands before the picture in this text) Tj ET" for n in range(6)),
+        *(f"BT /F1 12 Tf 72 {460 - 14 * n} Td (Line {n} stands behind the picture in this text) Tj ET" for n in range(6))])])
+    figure, document = (pypdfium2.PdfDocument(tmp_path / name) for name in ("figure.pdf", "text.pdf"))
+    placed = figure.page_as_xobject(0, document).as_pageobject()
+    placed.set_matrix(pypdfium2.PdfMatrix(50, 0, 0, 50, 72, 470))
+    page = document[0]
+    page.insert_obj(placed)
+    page.gen_content()
+    document.save(tmp_path / "page.pdf")
+    result = ConverterRouter(options=ConversionOptions(pdf_mode="images", metadata_mode="omit")).convert(tmp_path / "page.pdf")
+    places = [result.markdown.index(part) for part in ("Line 5 stands before", "![", "Line 0 stands behind")]
+    assert places == sorted(places)
+
+
+def test_a_picture_whose_mark_the_reader_left_out_goes_to_the_end(tmp_path, monkeypatch):
+    import re
+    from dataclasses import replace
+    from document_converter.converters.layout_pdf import LayoutPdfConverter
+    from tools.q5_corpus import make_pdf
+
+    read = LayoutPdfConverter.convert
+
+    def without_marks(self, *args):
+        result = read(self, *args)
+        return replace(result, markdown=re.sub("HYBRIDPAGE[0-9A-F]{32}", "", result.markdown))
+
+    monkeypatch.setattr(LayoutPdfConverter, "convert", without_marks)
+    make_pdf(tmp_path / "page.pdf", ["BT /F1 12 Tf 72 700 Td (Some text) Tj ET\nq 90 0 0 60 72 500 cm BI /W 1 /H 1 /CS /G /BPC 8 /F /AHx ID 80> EI Q"])
+    result = ConverterRouter(options=ConversionOptions(pdf_mode="images", metadata_mode="omit")).convert(tmp_path / "page.pdf")
+    assert result.markdown.count("![") == 1
+    assert any("no clear place" in warning for warning in result.warnings)

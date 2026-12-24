@@ -198,7 +198,10 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
                 places[image.page].append(index)
                 if image.bbox is not None:
                     places[image.page, image.bbox[0] // 4, image.bbox[1] // 4].append(index)
+            standing = set(re.findall("HYBRIDPAGE[0-9A-F]{32}", markdown))
             for slot in result.page_media_slots:
+                if slot.token not in standing:
+                    continue  # the reader left the mark out: the picture goes to the end
                 if slot.bbox is None:
                     candidates = [index for index in places[slot.page] if index not in used_positions]
                 else:
