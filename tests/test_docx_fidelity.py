@@ -444,6 +444,17 @@ def test_form_values_and_special_characters(tmp_path):
     assert re.search(r"one *\ncoop", markdown)
 
 
+def test_lost_symbols_and_doubtful_merges_are_told_in_plain_words(tmp_path):
+    document = Document()
+    document.add_paragraph("Unit")._p.append(w_xml('<w:r><w:sym w:font="Symbol" w:char="F094"/></w:r>'))
+    table = document.add_table(1, 2)
+    table.cell(0, 0).text = "a"
+    table.rows[0]._tr.append(w_xml('<w:bookmarkStart w:id="1" w:name="x"/>'))
+    assert set(convert(document, tmp_path / "x.docx").warnings) == {
+        "A symbol of a special font could not be read and was left out.",
+        "Merged cells of a table may stand as separate cells. Compare it with the document."}
+
+
 def test_text_box_is_read_once_with_or_without_fallback(tmp_path):
     box = "<w:txbxContent><w:p><w:r><w:t>{}</w:t></w:r></w:p></w:txbxContent>"
     modern = ('<mc:Choice Requires="wps"><w:drawing><wp:inline><a:graphic><a:graphicData><wps:wsp><wps:txbx>{}'

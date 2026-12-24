@@ -34,6 +34,9 @@ INLINE = re.compile(r"(?:OFFICEINLINE|PRESERVEDSCRIPT)[0-9A-F]{32}")
 HARMLESS = re.compile(r"Unrecognised (paragraph|run) style|(Paragraph|Run|Table) style with ID .* was referenced but not defined"
                       r"|An unrecognised element was ignored: (v:|office-word:|\{urn:schemas-microsoft-com:|w:tblPrEx|w:smartTagPr)"
                       r"|Image of type .* is unlikely to display")  # converter.py redraws such pictures or names them
+# What the library says about lost content, in words for the reader.
+PLAIN = {"A w:sym element": "A symbol of a special font could not be read and was left out.",
+         "unexpected non-cell element": "Merged cells of a table may stand as separate cells. Compare it with the document."}
 # Paragraph text that Markdown would read as a heading, quote, fence, rule or link definition.
 LINE_START = re.compile(r"^((?:HDMLIST[0-9A-F]{32})?\s*)(#{1,6}(?=\s|$)|>|`{3}|~{3}|\[(?=[^\]]*\]:)|(?:=+|-+)(?=\s*$))")
 
@@ -451,7 +454,8 @@ class SemanticOfficeConverter:
             markdown = markdown.rstrip("\n") + "\n\n---\n\n" + appendix + "\n"
         markdown = objects.place(markdown)
         # Unknown Word style names only mean "rendered as a normal paragraph/run"; they are not content loss.
-        warnings = tuple(message.message for message in result.messages if not HARMLESS.match(message.message))
+        warnings = tuple(next((plain for start, plain in PLAIN.items() if message.message.startswith(start)), message.message)
+                         for message in result.messages if not HARMLESS.match(message.message))
         warnings += structure.warnings + tuple(objects.warnings) + notices + ((SEMANTIC_NOTICE,) if references else ())
         return ConversionResult(source, "docx", markdown, tuple(dict.fromkeys(warnings)), inline_images=tuple(images.images),
                                 replaced_images=frozenset(objects.replaced))
