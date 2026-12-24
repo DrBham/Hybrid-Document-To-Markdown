@@ -10,7 +10,7 @@ import re
 import statistics
 
 from ..core.serialization import fenced, metadata_section, table as pipe_table
-from .pdf_text import _BULLETS, _LIST_MARKER, _join_lines
+from .pdf_text import _BULLETS, _LIST_MARKER, _font_style, _join_lines
 from .pdf_words import cell_texts
 
 @dataclass
@@ -34,6 +34,7 @@ class _TableBlock:
     suppressed: bool = False
     merged_into: _TableBlock | None = None
     segments: list[dict] = field(default_factory=list)
+    text: str = ""  # finished Markdown of a table whose rows are not drawn
 
     def root(self) -> _TableBlock:
         return self.merged_into.root() if self.merged_into is not None else self
@@ -77,6 +78,28 @@ def _repair_cell_text(value: str) -> tuple[str, int]:
         else:
             repaired += "\n" + right
     return repaired, changes
+
+
+def _unwrapped(value, cell, words):
+    """The text of a cell with the lines joined that only end because the next word did not fit."""
+    x0, top, x1, bottom = cell
+    lines = _text_rows([w for w in words if x0 <= (w["x0"] + w["x1"]) / 2 < x1 and top <= (w["top"] + w["bottom"]) / 2 < bottom])
+    texts = value.split("\n")
+    if len(lines) != len(texts):
+        return value
+    left, right = min(line[0]["x0"] for line in lines), max(line[-1]["x1"] for line in lines)
+    height = statistics.median(w["bottom"] - w["top"] for line in lines for w in line)
+    room = x1 - x0 - 2 * max(0, min(left - x0, x1 - right, 0.8 * height))
+    joined = texts[0]
+    for line, after, text in zip(lines, lines[1:], texts[1:]):
+        word = after[0]
+        needed = line[-1]["x1"] - line[0]["x0"] + 0.2 * (word["bottom"] - word["top"]) + word["x1"] - word["x0"]
+        numbers = _PLAIN_NUMBER.fullmatch(line[-1]["text"]) and _PLAIN_NUMBER.fullmatch(word["text"])
+        if needed < room or numbers or word["text"] in _BULLETS or _LIST_MARKER.match(text + " "):
+            joined += "\n" + text
+        else:
+            joined = _join_lines(joined, text)
+    return joined
 
 
 def _same_columns(first: _TableBlock, second: _TableBlock) -> bool:
@@ -156,6 +179,11 @@ def _stitch_continued_tables(pages) -> int:
 
 
 def _render_table(table: _TableBlock, metadata_mode: str) -> str:
+    if table.text:
+        return table.text
+    if metadata_mode != "embedded" and not any(cell.colspan > 1 or cell.rowspan > 1 or cell.media_tokens
+                                               for row in table.rows for cell in row):
+        return _pipe([[cell.text for cell in row] for row in table.rows])
     content = ["<table>"]
     for row in table.rows:
         cells = []
@@ -182,14 +210,11 @@ def _render_table(table: _TableBlock, metadata_mode: str) -> str:
     return "\n".join(content)
 
 
-def _ruled_tables(page, words):
-    """Tables from drawn lines, without the grids that only decorate or cut through text."""
-    from pdfplumber.table import Table
-
-    middles = sorted([((w["top"] + w["bottom"]) / 2, w["x0"], w["x1"]) for w in words])
-    heights = [y for y, _x0, _x1 in middles]
-
+def _without_white(page, height=0):
+    """The page without the boxes nobody can see that are taller than ``height``."""
     def visible(obj):
+        if obj["bottom"] - obj["top"] < height:
+            return True
         # White boxes without an outline sit behind pasted text; nobody sees a grid there.
         if obj.get("stroke") or not obj.get("fill"):
             return True
@@ -200,6 +225,15 @@ def _ruled_tables(page, words):
     drawn = page.filter(visible)
     drawn._objects = {kind: list(filter(visible, items)) if kind in ("rect", "curve") else items
                       for kind, items in page.objects.items()}
+    return drawn
+
+
+def _ruled_tables(page, drawn, words):
+    """Tables from drawn lines, without the grids that only decorate or cut through text."""
+    from pdfplumber.table import Table
+
+    middles = sorted([((w["top"] + w["bottom"]) / 2, w["x0"], w["x1"]) for w in words])
+    heights = [y for y, _x0, _x1 in middles]
     found = []
     for table in drawn.find_tables():
         cells = []
@@ -215,6 +249,7 @@ def _ruled_tables(page, words):
                     cells[-1] = (last[0], last[1], cell[2], cell[3])
                 else:
                     cells.append(cell)
+        cells = _joined_lines(cells)
         found.append((Table(page, cells), _nested(cells)))
     strips = [table.cells for table, _nested in found if len(table.rows) == 1]
     for cells in _row_rule_grids(page, words, strips):
@@ -224,6 +259,23 @@ def _ruled_tables(page, words):
         if all(len(table.rows) == 1 for table in inside):  # nothing, or only the header strip
             found = [entry for entry in found if entry[0] not in inside] + [(Table(page, cells), False)]
     return found
+
+
+def _joined_lines(cells):
+    """The cells without the slivers between the two lines of a double border."""
+    def snap(values, gap):
+        places, last = {}, None
+        for value in sorted(values):
+            if last is None or value - last > gap:
+                last = value
+            places[value] = last
+        return places
+
+    xs = snap({x for cell in cells for x in (cell[0], cell[2])}, 6)
+    ys = snap({y for cell in cells for y in (cell[1], cell[3])}, 3)
+    joined = [(xs[x0], ys[top], xs[x1], ys[bottom]) for x0, top, x1, bottom in cells]
+    joined = [cell for cell in dict.fromkeys(joined) if cell[0] < cell[2] and cell[1] < cell[3]]
+    return joined if len(joined) < len(cells) else cells
 
 
 def _nested(cells):
@@ -290,6 +342,362 @@ def _row_rule_grids(page, words, strips):
         yield [(x0, top, x1, bottom) for top, bottom, _held in bands for x0, x1 in zip(edges, edges[1:])]
 
 
+def _open_tables(page, words):
+    """Tables framed by horizontal rules alone, as (bbox, Markdown, columns): books, papers and reports set them so."""
+    from .pdf_regions import _is_text_columns
+
+    if sum(map(len, page.objects.values())) - len(page.chars) > 5000:
+        return []  # a drawing
+    levels: list[list] = []
+    for edge in sorted((e for e in page.edges if e["orientation"] == "h"), key=lambda e: e["top"]):
+        if levels and edge["top"] - levels[-1][0] < 2:
+            levels[-1][1].append((edge["x0"], edge["x1"]))
+        else:
+            levels.append([edge["top"], [(edge["x0"], edge["x1"])]])
+    rules = [(y, x0, x1) for y, spans in levels for x0, x1 in _merge_spans(spans, 2)]
+    if len(rules) > 400:
+        return []
+    stacks: list[list] = []
+    for rule in rules:
+        if rule[2] - rule[1] < 90 or rule[2] - rule[1] > 0.97 * page.width:  # short, or the edge of a slide
+            continue
+        for stack in stacks:
+            if abs(stack[-1][1] - rule[1]) < 4 and abs(stack[-1][2] - rule[2]) < 4:
+                stack.append(rule)
+                break
+        else:
+            stacks.append([rule])
+    found = []
+    for stack in stacks:
+        x0, x1 = min(rule[1] for rule in stack), max(rule[2] for rule in stack)
+        run: list[list] = []
+        for (top, *_), (bottom, *_rest) in zip(stack, stack[1:]):
+            held = [w for w in words if top < (w["top"] + w["bottom"]) / 2 < bottom and x0 < (w["x0"] + w["x1"]) / 2 < x1]
+            lines = _text_rows(held)
+            # Text running over the sides, prose and the columns of the page stand between tables.
+            table = bool(lines) and not _is_prose_band(lines, x1 - x0) and not any(
+                w["x0"] < side - 3 and w["x1"] > side + 3 for side in (x0, x1) for w in words
+                if top < (w["top"] + w["bottom"]) / 2 < bottom
+            ) and not (len(lines) > 8 and _few_numbers(held) and _is_text_columns(held, (x0, top, x1, bottom)))
+            if table and not (run and _CAPTION.match(lines[0][0]["text"])):
+                run.append([top, bottom, lines])
+                continue
+            if bottom - top < 6 and run:  # a double rule
+                continue
+            if run:
+                found.append((run, x0, x1))
+            run = [[top, bottom, lines]] if table else []
+        if run:
+            found.append((run, x0, x1))
+    tables = []
+    upright = [(round(e["x0"]), e["top"], e["bottom"]) for e in page.edges if e["orientation"] == "v" and e["bottom"] - e["top"] > 5]
+    for run, x0, x1 in (part for run, x0, x1 in found for part in _tables_in_frame(run, x0, x1)):
+        while len(run) > 1 and (all(len(_pieces(line)) == 1 for line in run[0][2]) or _CAPTION.match(run[0][2][0][0]["text"])):
+            run = run[1:]  # a title between rules
+        top, bottom = run[0][0], run[-1][1]
+        inside = [w for w in words if top < (w["top"] + w["bottom"]) / 2 < bottom]
+        if any(w["x0"] < side - 3 and w["x1"] > side + 3 for side in (x0, x1) for w in inside):
+            continue  # the rules do not frame the text
+        sides: dict[int, list] = {}
+        for x, start, end in upright:
+            if x0 + 4 < x < x1 - 4 and run[0][1] + 2 < end < bottom + 2 and top - 2 < start:
+                sides.setdefault(x, []).append((start, end))
+        if any(sum(b - a for a, b in _merge_spans(spans, 2)) < 0.3 * (bottom - top) for spans in sides.values()):
+            continue  # boxes or a chart
+        # Lines of cells right outside the rules belong to the table: only some of its rows are shaded or parted.
+        gutters = _gutters([line for band in run for line in band[2]])
+        height = statistics.median(w["bottom"] - w["top"] for w in inside) if inside else 0
+        beside = _text_rows([w for w in words if x0 < (w["x0"] + w["x1"]) / 2 < x1
+                              and not top < (w["top"] + w["bottom"]) / 2 < bottom]) if gutters else []
+
+        def fits(line):
+            return sum(any(a["x1"] - 1 <= left and right <= b["x0"] + 1 for a, b in zip(line, line[1:]))
+                       for left, right in gutters) >= max(1, len(gutters) / 2)
+
+        above = []
+        for line in reversed([line for line in beside if line[0]["bottom"] < top + 0.4 * height]):
+            if line[0]["bottom"] < top - 1.5 * height or not fits(line):
+                break
+            top = min(w["top"] for w in line) - 0.5
+            above.insert(0, line)
+        if above:
+            run.insert(0, [top, above[-1][0]["bottom"], above])
+        for line in (line for line in beside if line[0]["top"] > bottom - 0.4 * height):
+            if line[0]["top"] > bottom + height or not fits(line):
+                break
+            bottom = max(w["bottom"] for w in line) + 0.5
+            run.append([line[0]["top"], bottom, [line]])
+        short = [rule for rule in rules if top + 3 < rule[0] < bottom - 3 and rule[1] > x0 - 3 and rule[2] < x1 + 3
+                 and rule[2] - rule[1] < x1 - x0 - 8]
+        fonts = [_font_style(c.get("fontname", ""))[1] for c in page.chars
+                 if x0 < c["x0"] < x1 and top < c["top"] < bottom and c["text"].strip()]
+        if 2 * sum(fonts) > len(fonts) and _few_numbers(inside):
+            continue  # code, no typewriter
+        text, count = _framed_table([band[2] for band in run], short)
+        if text and sum(len(line) for band in run for line in band[2]) == sum(
+                x0 - 1 <= (w["x0"] + w["x1"]) / 2 <= x1 + 1 and top <= (w["top"] + w["bottom"]) / 2 <= bottom for w in words) and not (
+                _few_numbers(inside) and _is_text_columns(words, (x0, top, x1, bottom))):
+            tables.append((len(run), (x0 - 1, top, x1 + 1, bottom), text, count))
+    kept: list[tuple] = []
+    for _bands, *table in sorted(tables, reverse=True):  # frames of several widths can hold the same text
+        if not any(_overlap(table[0], other[0]) for other in kept):
+            kept.append(table)
+    return kept
+
+
+def _overlap(first, second):
+    return first[0] < second[2] and second[0] < first[2] and first[1] < second[3] and second[1] < first[3]
+
+
+def _few_numbers(words):
+    return 4 * sum(any(c.isdigit() for c in w["text"]) for w in words) < len(words)
+
+
+def _tables_in_frame(run, x0, x1):
+    """Part a run of bands at a title between rules when other columns follow below it."""
+    start = 0
+    for at in range(1, len(run) - 1):
+        if all(len(_pieces(line)) == 1 for line in run[at][2]):
+            above, below = (len(_gutters([line for band in part for line in band[2]])) for part in (run[start:at], run[at + 1:]))
+            if above != below:
+                yield run[start:at], x0, x1
+                start = at
+    yield run[start:], x0, x1
+
+
+_CAPTION = re.compile(r"(?:Table|Tabel|TABLE|TABEL|Tab\.)$")
+
+
+def _text_rows(words):
+    """Words grouped into lines, each sorted from left to right."""
+    rows: list[list] = []
+    for word in sorted(words, key=lambda w: w["bottom"]):
+        if rows and word["bottom"] - rows[-1][0]["bottom"] <= max(2, 0.3 * (word["bottom"] - word["top"])):
+            rows[-1].append(word)
+        else:
+            rows.append([word])
+    return [sorted(row, key=lambda w: w["x0"]) for row in rows]
+
+
+def _is_prose_band(lines, width):
+    """Whether most lines between two rules run from side to side without a gap."""
+    full = sum(len(_pieces(line)) == 1 and line[-1]["x1"] - line[0]["x0"] > 0.6 * width for line in lines)
+    return len(lines) > 2 and (2 * full >= len(lines) or full > 3 and 4 * full >= len(lines))
+
+
+def _pieces(line, gap=0.6):
+    """The stretches of a line between gaps wider than ``gap`` letter heights, as lists of words."""
+    pieces = [[line[0]]]
+    for word in line[1:]:
+        last = pieces[-1][-1]
+        if word["x0"] - last["x1"] > (gap if gap < 0.45 or not _two_numbers(last, word) else 0.45) * (word["bottom"] - word["top"]):
+            pieces.append([word])
+        else:
+            pieces[-1].append(word)
+    return pieces
+
+
+def _gutters(lines, head=()):
+    """White gaps that part the columns: (left, right) stretches hardly any line with several pieces crosses."""
+    # A narrow gap that stands open through many lines is no space between words.
+    rows = [pieces for pieces in (_pieces(line, 0.6 if len(lines) < 6 else 0.35) for line in lines) if len(pieces) > 1]
+    if not rows:
+        return []
+    height = statistics.median(w["bottom"] - w["top"] for pieces in rows for piece in pieces for w in piece)
+    spans = [[(piece[0]["x0"], max(w["x1"] for w in piece)) for piece in pieces] for pieces in rows]
+    events = sorted(event for row in spans for x0, x1 in row for event in ((x0, 1), (x1, -1)))
+    titles = [(piece[0]["x0"], max(w["x1"] for w in piece)) for line in head for piece in _pieces(line)]
+
+    def gaps(spare):
+        depth, start = 0, events[0][0]
+        edge = True  # no full column on the left side of this stretch
+        for x, step in [*events, (events[-1][0], spare + 1)]:
+            depth += step
+            if depth <= spare and start is None:
+                start = x
+            elif depth > spare and start is not None:
+                last = x == events[-1][0]
+                # Text that stands inside the gap is a column with few entries.
+                held = _merge_spans([(x0, x1) for spans_of, room in ((titles, height), *((row, 0.4 * height) for row in spans))
+                                     for x0, x1 in spans_of if start + (-1 if edge else room) < x0 and x1 < x + (1 if last else -room)], 0)
+                stops = [*([] if edge else [start]), *(side for span in held for side in span), *([] if last else [x])]
+                stops = stops[1:] if edge else stops
+                yield from ((a, b) for a, b in zip(stops[::2], stops[1::2]) if b - a > 0.4 * height)
+                start, edge = None, False
+
+    gutters = list(gaps(len(rows) // 10))
+    # Titles over a group of rows cross a gap that most rows leave open.
+    for a, b in gaps(len(rows) // 4):
+        crossed = sum(any(x0 < a - 1 and x1 > b + 1 for x0, x1 in row) for row in spans)
+        open_rows = sum(any(left[1] <= a + 1 and right[0] >= b - 1 and right[0] - left[1] < 12 * height
+                            for left, right in zip(row, row[1:])) for row in spans)
+        if open_rows > max(4, 3 * crossed) and not any(a < right + 1 and left - 1 < b for left, right in gutters):
+            gutters.append((a, b))
+    # Labels over several lines beside values set in their middle have a line of their own.
+    labels = [max(w["x1"] for w in line) for line in lines if len(_pieces(line)) == 1 and line[-1]["x1"] < events[0][0]]
+    if len(labels) > 1 and max(labels) + 0.4 * height < events[0][0]:
+        gutters.append((max(labels), events[0][0]))
+    return sorted(gutters)
+
+
+def _framed_table(bands, short, sides=()):
+    """Markdown and number of columns of the lines between the rules of a table, or (None, 0).
+
+    The first of several bands is the header.
+    """
+    head = bands[0] if len(bands) > 1 else []
+    body = [line for band in bands[1:] for line in band] if head else bands[0]
+    if len(head) > 6 or sum(len(_pieces(line)) > 1 and line[0]["x0"] < min(row[0]["x0"] for row in head + body) + 9
+                            for line in head) > 2 or sum(
+            2 * sum(bool(_PLAIN_NUMBER.fullmatch(w["text"])) for w in line) > len(line) for line in head) > 1:
+        head, body = [], head + body
+    gutters = _gutters(body, head) or _gutters(head + body)
+    for side in sides:
+        if not any(a - 2 < side < b + 2 for a, b in gutters):
+            gutters.append((side, side))
+    gutters.sort()
+    count = len(gutters) + 1
+    if count < 2 or len(body) < (2 if count > 2 or head else 3) and not (head and count > 2):
+        return None, 0
+    if not head and count == 2 and 2 * sum(any(c.isdigit() for w in line for c in w["text"]) for line in body) < len(body):
+        return None, 0
+    pieces = [piece for line in body for piece in _pieces(line)]
+    if 4 * sum(all(set(w["text"]) <= {"."} for w in piece) for piece in pieces) > len(pieces):
+        return None, 0  # leaders of a form
+    middles = [(a + b) / 2 for a, b in gutters]
+    columns = [*zip([-1e6, *(b for _a, b in gutters)], [*(a for a, _b in gutters), 1e6])]
+
+    def place(line, header):
+        """Cells of a line: {first column: [last column, text]}."""
+        cells: dict[int, list] = {}
+        middle_of = [(piece[0]["x0"] + max(w["x1"] for w in piece)) / 2 for piece in _pieces(line)]
+        for piece in _pieces(line):
+            parts = [[piece[0]]]
+            for before, word in zip(piece, piece[1:]):
+                gap = word["x0"] - before["x1"]
+                if not header and gap > 0.3 * (word["bottom"] - word["top"]) and any(
+                    before["x1"] - 1 <= a and b <= word["x0"] + 1 or before["x1"] <= (a + b) / 2 <= word["x0"] for a, b in gutters
+                ):
+                    parts.append([word])
+                else:
+                    parts[-1].append(word)
+            for part in parts:
+                x0, x1 = part[0]["x0"], max(w["x1"] for w in part)
+                over = [n for n, (a, b) in enumerate(columns) if min(b, x1) - max(a, x0) > min(2, (x1 - x0) / 4)]
+                # Text inside a gap belongs to the nearer column.
+                first, last = (over[0], over[-1]) if over else [sum(middle < (x0 + x1) / 2 for middle in middles)] * 2
+                if header:
+                    y = part[0]["bottom"]
+                    for rule_y, left, right in short:
+                        # The rule under a heading of two lines counts for both.
+                        near = -2 < rule_y - y < 12 or 0 < rule_y - y < 30 and any(
+                            y + 2 < other[0]["bottom"] < rule_y + 2 for other in head) and all(
+                            sum(left < (piece[0]["x0"] + piece[-1]["x1"]) / 2 < right for piece in _pieces(other)) < 2
+                            for other in head if y + 2 < other[0]["bottom"] < rule_y + 2)
+                        if near and left - 3 < (x0 + x1) / 2 < right + 3 and right - left > x1 - x0 - 4 and sum(
+                            left < x < right for x in middle_of) == 1:
+                            first = min(first, sum(middle < left + 2 for middle in middles))
+                            last = max(last, sum(middle < right - 2 for middle in middles))
+                            break
+                text = " ".join(w["text"] for w in part)
+                if first in cells:
+                    cells[first] = [max(last, cells[first][0]), cells[first][1] + " " + text]
+                else:
+                    cells[first] = [last, text]
+        for first, after in zip(sorted(cells), sorted(cells)[1:]):
+            cells[first][0] = min(cells[first][0], after - 1)
+        return cells
+
+    rows: list[dict] = []
+    pending: dict[int, list] = {}
+    for line in head:
+        cells = place(line, True)
+        if any(last > first for first, (last, _text) in cells.items()):
+            if pending:
+                rows.append(pending)
+            spans = {first: cell for first, cell in cells.items() if cell[0] > first}
+            if rows and not pending and {first: cell[0] for first, cell in rows[-1].items()} == {
+                    first: cell[0] for first, cell in spans.items()}:
+                for first, (_last, text) in spans.items():  # the second line of the same headings
+                    rows[-1][first][1] = _join_lines(rows[-1][first][1], text)
+            else:
+                rows.append(spans)
+            pending = {first: cell for first, cell in cells.items() if cell[0] == first}
+        else:
+            for first, (last, text) in cells.items():
+                pending[first] = [last, _join_lines(pending[first][1], text) if first in pending else text]
+    if pending:
+        rows.append(pending)
+    header_rows = len(rows)
+    steps = [b[0]["bottom"] - a[0]["bottom"] for a, b in zip(body, body[1:])]
+    pitch = statistics.median(steps) if steps else 0
+    tight = 1.15 * min(steps, default=0)
+    # Lines set closer than the rows are, and never in all columns, go on with the row above.
+    spaced = sum(step > 1.2 * tight for step in steps) > 0.25 * len(steps) and not any(
+        len(place(line, False)) == count for step, line in zip(steps, body[1:]) if step <= tight)
+    # Between rules that part single rows, everything in a band is one row.
+    single = head and len(bands) > 2 and all(sum(len(place(line, False)) > 1 for line in band) < 2 for band in bands[1:])
+    starts = {id(band[0]) for band in bands[1:]}
+    before = None
+    for line in body:
+        cells = {first: [first, text] for first, (_last, text) in place(line, False).items()}
+        close = before is not None and line[0]["bottom"] - before[0]["bottom"] < 1.3 * pitch
+        old = rows[-1] if len(rows) > header_rows else None
+        label = cells.get(0, [0, ""])[1]
+        wrapped = old and id(line) not in starts if single else close and old and (
+            (spaced and line[0]["bottom"] - before[0]["bottom"] <= tight) or
+            (0 not in cells and line[0]["bottom"] - before[0]["bottom"] < 0.8 * pitch)
+            or (cells.keys() < old.keys() and (label[:1].islower() or label[:1] == "(" or old.get(0, [0, ""])[1][-1:] == "-"))
+            or (0 in cells and list(old) == [0] and label[:1].islower()))
+        if wrapped:
+            for first, (last, text) in cells.items():
+                old[first] = [last, _join_lines(old[first][1], text) if first in old else text]
+        else:
+            rows.append(cells)
+        before = line
+    filled = sum(map(len, rows[header_rows:]))
+    named = header_rows and len(rows[header_rows - 1]) > 0.8 * count and count > 3  # a chart of crosses may be sparse
+    if filled < (0.15 if named else 0.45 if len(body) > 2 else 0.7) * count * (len(rows) - header_rows):
+        return None, 0
+    if count > 2 and 5 * sum(len(row) > 1 for row in rows) < 2 * len(rows):
+        return None, 0  # a flow chart
+    labels = [row[0][1] for row in rows[header_rows:] if 0 in row]
+    if count == 2 and 2 * sum(label in _BULLETS or bool(_LIST_MARKER.fullmatch(label + " ")) for label in labels) >= len(labels):
+        return None, 0  # a list
+    # Chance gaps in prose and labels of a drawing do not share a left edge, right edge or centre.
+    ends: list[list] = [[] for _ in range(count)]
+    for line in body:
+        for piece in _pieces(line):
+            x0, x1 = piece[0]["x0"], max(w["x1"] for w in piece)
+            at = {sum(middle < x for middle in middles) for x in (x0 + 1, x1 - 1)}
+            if len(at) == 1:
+                ends[at.pop()].append((x0, x1))
+    known = sum(map(len, ends))
+    aligned = sum(sum(min(abs(x0 - a), abs(x1 - b), abs(x0 + x1 - a - b) / 2) < 2.5 for a, b in column) > 1
+                  for column in ends for x0, x1 in column)
+    if len(body) > 2 and aligned < 0.7 * known:
+        return None, 0
+    words = [[len(row[n][1].split()) for row in rows[header_rows:] if n in row] for n in range(count)]
+    if not all(words) and not head or min(statistics.median(held) for held in words if held) > 4:
+        return None, 0
+    if any(last > first for row in rows for first, (last, _text) in row.items()):
+        cells = []
+        for row in rows:
+            line, column = [], 0
+            while column < count:
+                last, text = row.get(column, (column, ""))
+                line.append(_Cell(text, last - column + 1))
+                column = last + 1
+            cells.append(line)
+        return _render_table(_TableBlock(0, 0, (0, 0, 0, 0), (), cells, {}), "omit"), count
+    return _pipe([[row.get(n, (n, ""))[1] for n in range(count)] for row in rows]), count
+
+
+def _pipe(grid):
+    # A bracket is only live Markdown in front of "(": keep citations such as [41] readable.
+    return re.sub(r"&#91;([^&]*)&#93;(?!\()", r"[\1]", pipe_table(grid)).rstrip("\n")
+
+
 def _merge_spans(spans, gap):
     """Join spans that overlap or lie within ``gap`` of each other."""
     merged: list[tuple[float, float]] = []
@@ -301,6 +709,12 @@ def _merge_spans(spans, gap):
     return merged
 
 
+def _two_numbers(left, right):
+    """Whether two neighbours are numbers of two or more digits: a wide space between them parts two columns."""
+    digits = [sum(c.isdigit() for c in w["text"]) for w in (left, right)]
+    return min(digits) > 1 and 2 * digits[0] >= len(left["text"]) and 2 * digits[1] >= len(right["text"])
+
+
 def _segments(row):
     """Split one text row into cells at gaps wider than a letter height."""
     row = sorted(row, key=lambda w: w["x0"])
@@ -310,7 +724,7 @@ def _segments(row):
         marker = len(cells) == len(cells[0]) == 1 and (
             row[0]["text"] in _BULLETS or _LIST_MARKER.match(row[0]["text"] + " "))
         dots = word["text"] == "." or all(w["text"] == "." for w in cells[-1])  # leaders are not cells
-        if word["x0"] - cells[-1][-1]["x1"] > height and not marker and not dots:
+        if word["x0"] - cells[-1][-1]["x1"] > (0.45 if _two_numbers(cells[-1][-1], word) else 1) * height and not marker and not dots:
             cells.append([word])
         else:
             cells[-1].append(word)
@@ -355,6 +769,21 @@ def _aligned_tables(words, bold_rows, mono_rows, min_columns, max_words):
         if held == sum(x0 <= (w["x0"] + w["x1"]) / 2 <= x1 and top <= (w["top"] + w["bottom"]) / 2 <= bottom
                        for w in words):
             found.append(((x0, top, x1, bottom), text))
+    return found
+
+
+def _pairs(words, bold_rows, mono_rows):
+    """Five and more rows of short names and values far apart: the columns of the page would be cut between the two."""
+    from .pdf_regions import _is_text_columns
+
+    found = []
+    for box, text in _aligned_tables(words, bold_rows, mono_rows, 2, 4):
+        x0, top, x1, bottom = box
+        lines = _text_rows([w for w in words if x0 < (w["x0"] + w["x1"]) / 2 < x1 and top < (w["top"] + w["bottom"]) / 2 < bottom])
+        gaps = [b[0]["x0"] - a[-1]["x1"] for line in lines for a, b in zip(_pieces(line), _pieces(line)[1:])]
+        height = statistics.median(w["bottom"] - w["top"] for line in lines for w in line)
+        if text.count("\n") > 5 and gaps and statistics.median(gaps) > 2.5 * height and not _is_text_columns(words, box):
+            found.append((box, text))
     return found
 
 
@@ -442,9 +871,7 @@ def _aligned_table(run, min_columns, max_words):
         return None
     bbox = (min(cell[0] for row in run for cell in row["cells"]) - 1, run[0]["top"] - 0.5,
             max(cell[1] for row in run for cell in row["cells"]) + 1, run[-1]["bottom"] + 0.5)
-    # A bracket is only live Markdown in front of "(": keep citations such as [41] readable.
-    text = re.sub(r"&#91;([^&]*)&#93;(?!\()", r"[\1]", pipe_table(grid))
-    return bbox, text.rstrip("\n"), sum(cell[3] for row in run for cell in row["cells"])
+    return bbox, _pipe(grid), sum(cell[3] for row in run for cell in row["cells"])
 
 
 def _table_keeps_text(table, rows, page):
@@ -460,18 +887,30 @@ def _table_keeps_text(table, rows, page):
 
 
 def _table_blocks(page, number, words, counts, options):
-    """The ruled tables of a page as blocks."""
-    detected_tables = _ruled_tables(page, words)
+    """The ruled tables of a page as blocks, and those with horizontal rules only as (bbox, Markdown)."""
+    drawn = _without_white(page)
+    detected_tables = _ruled_tables(page, drawn, words)
+    framed = _open_tables(_without_white(page, 40), words)
     if sum(len(table.cells) for table, _nested in detected_tables) > options.max_cells:
         raise ValueError("PDF tables exceed max_cells on a page")
     table_blocks: list[_TableBlock] = []
     for detected, nested in detected_tables:
         x0, top, x1, bottom = detected.bbox
+        if len(detected.rows) < 4 and any(box[0] < x0 + 5 and x1 - 5 < box[2] and box[1] < top + 5 and bottom - 5 < box[3]
+               and bottom - top < 0.8 * (box[3] - box[1]) and count >= max(len(row.cells) for row in detected.rows)
+               for box, _text, count in framed):
+            continue  # shaded or boxed rows of a larger table
         if any(box[0] < x0 + 5 and box[2] > x1 - 5 and box[2] - box[0] > x1 - x0 + 10 for box, _text in _aligned_tables(
             [w for w in words if top < (w["top"] + w["bottom"]) / 2 < bottom], (), (), 3, 5
         )):
             continue  # rules around the inner columns only: read the whole table by alignment
         raw_rows = cell_texts(page.chars, detected.rows)
+        if _is_coarse(raw_rows):
+            text = _grid_by_lines(detected, words)
+            if text:
+                block = _TableBlock(number, page.height, tuple(detected.bbox), (), [[_Cell(text)]], {}, segments=[{}], text=text)
+                table_blocks.append(block)
+                continue
         if not any(sum(bool(value) for value in row) > 1 for row in raw_rows) and not (options.pdf_mode == "images" and _holds_image(page, detected)):
             continue  # a box around text, not a table: the text is read with the page
         # A grid that captures text it cannot place in cells would remove that text, and
@@ -483,10 +922,12 @@ def _table_blocks(page, number, words, counts, options):
             continue
         repaired_rows: list[list[str]] = []
         repair_count = 0
-        for row in raw_rows:
+        for row, places in zip(raw_rows, detected.rows):
             repaired_row = []
-            for value in row:
+            for value, place in zip(row, places.cells):
                 repaired, changes = _repair_cell_text(value or "")
+                if not changes and "\n" in repaired:
+                    repaired = _unwrapped(repaired, place, words)
                 repaired_row.append(repaired)
                 repair_count += changes
             repaired_rows.append(repaired_row)
@@ -526,7 +967,31 @@ def _table_blocks(page, number, words, counts, options):
             repair_count=repair_count,
             segments=[geometry],
         ))
-    return table_blocks
+    return table_blocks, [(box, text) for box, text, _count in framed if not any(_overlap(box, t.bbox) for t in table_blocks)]
+
+
+def _is_coarse(rows):
+    """Whether a drawn row holds several rows of values: only the outline and the columns have rules."""
+    for row in rows:
+        stacks = [value.split("\n") for value in row if value and value.count("\n") > 1]
+        if len(stacks) > 1 and any(
+            sum(all(map(_PLAIN_NUMBER.fullmatch, line.split())) for line in lines) > 0.8 * len(lines)
+            and any(abs(len(other) - len(lines)) < 2 for other in stacks if other is not lines) for lines in stacks
+        ):
+            return True
+    return False
+
+
+def _grid_by_lines(table, words):
+    """Markdown of a drawn grid with one row for every line of text, or None."""
+    x0, top, x1, bottom = table.bbox
+    inside = [w for w in words if x0 < (w["x0"] + w["x1"]) / 2 < x1 and top < (w["top"] + w["bottom"]) / 2 < bottom]
+    levels = sorted({edge for row in table.rows for edge in (row.bbox[1], row.bbox[3])})
+    bands = [_text_rows([w for w in inside if a < (w["top"] + w["bottom"]) / 2 < b]) for a, b in zip(levels, levels[1:])]
+    sides = [(cell[0], cell[2]) for cell in table.cells if cell[2] - cell[0] < x1 - x0 - 8]
+    short = [(cell[3], cell[0], cell[2]) for cell in table.cells if cell[2] - cell[0] < x1 - x0 - 8]
+    bands = [band for band in bands if band]
+    return _framed_table(bands, short, {x for side in sides for x in side if x0 + 4 < x < x1 - 4})[0] if bands else None
 
 
 def _holds_image(page, table):

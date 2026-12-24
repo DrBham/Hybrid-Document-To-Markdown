@@ -222,9 +222,9 @@ def test_pdf_repairs_structured_wraps_and_stitches_continued_table(tmp_path):
         metadata_mode="omit",
     )).convert(source)
 
-    assert result.markdown.count("<table>") == 1
-    assert "request_id_unik&quot;:75}" in result.markdown
-    assert "request_id_unik&quot;:38,&quot;data_ganda&quot;:0}" in result.markdown
+    assert result.markdown.count("| --- | --- |") == 1
+    assert '"request_id_unik":75}' in result.markdown
+    assert '"request_id_unik":38,"data_ganda":0}' in result.markdown
     assert "38<br>," not in result.markdown
     assert "Partisi total / pemilih ganda" in result.markdown
     assert "Next field" in result.markdown
@@ -248,7 +248,7 @@ def test_pdf_repeated_header_starts_a_new_table(tmp_path):
         metadata_mode="omit",
     )).convert(source)
 
-    assert result.markdown.count("<table>") == 2
+    assert result.markdown.count("| --- | --- |") == 2
     assert not any("table continuations" in warning for warning in result.warnings)
 
 

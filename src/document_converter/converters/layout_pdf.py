@@ -15,7 +15,7 @@ from .office_package import DAMAGED
 from .pdf_regions import _column_boxes, _is_text_columns, _line_numbers, _page_turn, _sideways_lines, _slanted, _turned_back
 from .pdf_scans import fills_page, is_scan, read_scan
 from .pdf_speed import pdfplumber, read_objects, unlocked
-from .pdf_tables import _aligned_tables, _render_table, _stitch_continued_tables, _table_blocks, _TableBlock
+from .pdf_tables import _aligned_tables, _pairs, _render_table, _stitch_continued_tables, _table_blocks, _TableBlock
 from .pdf_text import (
     _BULLETS, _CJK, _LIST_MARKER, _MARKS, _TEX_LIGATURES, _TEX_TEXT, _WORD, _annotation_markdown, _finish, _font_style,
     _join_lines, _light_annotations, _literal, _logical_text, _mark_scripts, _pdfium_page_text, _settle_baselines, _settle_spaces,
@@ -418,7 +418,7 @@ class LayoutPdfConverter:
         # The lines of very small print stand closer than pdfplumber's 3 points.
         line_step = min(3, 0.4 * statistics.median([c["size"] for c in chars])) if chars else 3
         words = [w for w in text_words(page.chars, line_step) if w.get("upright", True)]
-        table_blocks = _table_blocks(page, number, words, counts, self.options)
+        table_blocks, aligned = _table_blocks(page, number, words, counts, self.options)
 
         image_blocks: list[tuple[float, float, str]] = []
         if self.options.pdf_mode == "images" and not scan:
@@ -461,7 +461,8 @@ class LayoutPdfConverter:
         text = free(page.chars)
         # Sideways and slanted characters would be read as reversed lines, or into the lines they cross.
         sideways = [c for c in text if not c.get("upright", True) and c.get("text", "")]
-        text = [c for c in text if c.get("upright", True)]
+        taken.extend(bbox for bbox, _text in aligned)
+        text = [c for c in free(text) if c.get("upright", True)]
         text = [((c["x0"] + c["x1"]) / 2, (c["top"] + c["bottom"]) / 2, c) for c in text]
         words = free(words)
         counters = _line_numbers(words, page.width, page.height)
@@ -482,8 +483,13 @@ class LayoutPdfConverter:
 
         # Across the page first: column detection would cut such a table in two. Long
         # cells there are more likely the columns of the page.
-        aligned = [table for table in _aligned_tables(words, bold_rows, mono_rows, 3, 5) if not _is_text_columns(words, table[0])]
-        taken.extend(bbox for bbox, _text in aligned)
+        unruled = [table for table in _aligned_tables(words, bold_rows, mono_rows, 3, 5) if not _is_text_columns(words, table[0])]
+        aligned += unruled
+        taken.extend(bbox for bbox, _text in unruled)
+        words = free(words)
+        pairs = _pairs(words, bold_rows, mono_rows)
+        aligned += pairs
+        taken.extend(bbox for bbox, _text in pairs)
         words = free(words)
 
         page_left, page_top, page_right, page_bottom = page.bbox
@@ -514,6 +520,9 @@ class LayoutPdfConverter:
                 facts["bold"] = facts["bold"] and not bold_page
                 items.append((line["top"], line["x0"], facts))
             blocks = [(table.bbox, table) for table in table_blocks] + aligned
+            # A rule can lie outside the page; its table still belongs to the box at that corner.
+            blocks = [((min(max(bbox[0], page_left), page_right - 1), min(max(bbox[1], page_top), page_bottom - 1)), block)
+                      for bbox, block in blocks]
             items.extend(
                 (bbox[1], bbox[0], block) for bbox, block in blocks
                 if left <= bbox[0] < right and region_top <= bbox[1] < region_bottom

@@ -65,7 +65,7 @@ def test_structure_of_a_scanned_page(tmp_path):
     assert "# Laporan Tahunan" in markdown
     assert "tahun ini dan membuka dua kantor" in markdown
     assert "- Simpanan wajib naik\n- Pinjaman macet turun\n- Kantor baru dibuka" in markdown
-    assert "<tr><td>Simpanan</td><td>1.250.000</td></tr>" in markdown
+    assert "| Simpanan | 1.250.000 |" in markdown
 
 
 @pytest.mark.parametrize("angle", [90, 180, 270, 4])

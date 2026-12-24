@@ -191,9 +191,8 @@ def test_rows_between_horizontal_rules_form_a_table_with_wrapped_cells(tmp_path)
         commands += [text(x, y, value) for x, value in zip((45, 400, 480), values) if value]
     commands += lines(45, 686, "Network switch with 24 ports, a rack kit and", "two power supplies")
     markdown = markdown_of(tmp_path, commands).markdown
-    assert "<tr><td>Item</td><td>Qty</td><td>Amount</td></tr>" in markdown
-    assert ("<td>Network switch with 24 ports, a rack kit and<br>two power supplies</td>"
-            "<td>2</td><td>6.900.000</td>") in markdown
+    assert "| Item | Qty | Amount |" in markdown
+    assert "| Network switch with 24 ports, a rack kit and<br>two power supplies | 2 | 6.900.000 |" in markdown
 
 
 def test_box_around_text_and_white_boxes_are_not_tables(tmp_path):
@@ -213,7 +212,7 @@ def test_stacked_numbers_in_a_cell_are_not_glued(tmp_path):
     markdown = markdown_of(tmp_path, grid + [
         text(50, 680, "Name"), text(250, 680, "Score"), text(50, 650, "A"), *lines(250, 659, "73.2", "76.4", step=13),
     ]).markdown
-    assert "<td>73.2<br>76.4</td>" in markdown
+    assert "| A | 73.2<br>76.4 |" in markdown
 
 
 def test_repeated_headers_and_page_numbers_are_dropped_with_a_warning(tmp_path):
@@ -392,3 +391,102 @@ def test_link_over_sideways_text_is_labelled_in_reading_order():
 
     annot = {"data": {"Subtype": "Link"}, "uri": "https://arxiv.org/", "x0": 15, "x1": 35, "top": 600, "bottom": 710}
     assert "[arXiv](<https://arxiv.org/>)" in _annotation_markdown([annot], Page)
+
+
+# Tables with horizontal rules only.
+
+def rule(y, x0=40, x1=540):
+    return f"{x0} {y} m {x1} {y} l S"
+
+
+def cells(y, *entries):
+    return [text(x, y, value, 10) for x, value in entries]
+
+
+def test_rules_above_and_below_frame_a_table_with_headings_over_several_columns(tmp_path):
+    markdown = markdown_of(tmp_path, [
+        text(40, 740, "Table 1. Yields by region", 10), rule(730),
+        *cells(718, (230, "First harvest"), (430, "Second harvest")), rule(712, 200, 340), rule(712, 400, 540),
+        *cells(700, (50, "Region"), (210, "Rice"), (300, "Corn"), (410, "Rice"), (500, "Corn")), rule(694),
+        *cells(680, (50, "West Java and"), (210, "12.5"), (300, "3.1"), (410, "11.0"), (500, "2.9")),
+        *cells(669, (50, "the islands")),
+        *cells(650, (50, "Bali"), (210, "8.4"), (410, "7.7"), (500, "1.0")),
+        *cells(630, (50, "Papua"), (210, "2.2"), (300, "0.9"), (410, "2.0"), (500, "0.8")), rule(622),
+        text(40, 600, "Source: field survey", 10),
+    ]).markdown
+    assert '<td colspan="2" rowspan="1">First harvest</td><td colspan="2" rowspan="1">Second harvest</td>' in markdown
+    assert "<tr><td>Region</td><td>Rice</td><td>Corn</td><td>Rice</td><td>Corn</td></tr>" in markdown
+    assert "<tr><td>West Java and the islands</td><td>12.5</td><td>3.1</td><td>11.0</td><td>2.9</td></tr>" in markdown
+    assert "<tr><td>Bali</td><td>8.4</td><td></td><td>7.7</td><td>1.0</td></tr>" in markdown
+    assert markdown.index("Table 1.") < markdown.index("<table>") < markdown.index("Source:")
+
+
+def test_shaded_rows_and_the_rows_between_them_are_one_table(tmp_path):
+    rows = [("Name", "Part", "Price"), ("Alpha", "A-1", "10"), ("Beta", "B-2", "20"), ("Gamma", "C-3", "30"), ("Delta", "D-4", "40")]
+    commands = [f"0.8 g 40 {700 - 20 * n} 400 20 re f 0 g" for n in (1, 3)]
+    for n, row in enumerate(rows):
+        commands += cells(706 - 20 * n, *zip((50, 200, 350), row))
+    markdown = markdown_of(tmp_path, commands).markdown
+    assert ("| Name | Part | Price |\n| --- | --- | --- |\n| Alpha | A-1 | 10 |\n| Beta | B-2 | 20 |\n"
+            "| Gamma | C-3 | 30 |\n| Delta | D-4 | 40 |") in markdown
+
+
+def test_a_grid_that_draws_only_its_columns_gets_a_row_for_every_line(tmp_path):
+    grid = [rule(y, 40, 440) for y in (700, 680, 610)] + [f"{x} 610 m {x} 700 l S" for x in (40, 200, 320, 440)]
+    markdown = markdown_of(tmp_path, grid + cells(686, (50, "Item"), (210, "Count"), (330, "Share")) + [
+        command for n, row in enumerate((("One", "10", "1.5"), ("Two", "20", "2.5"), ("Three", "30", "3.5"), ("Four", "40", "4.5")))
+        for command in cells(668 - 15 * n, *zip((50, 210, 330), row))]).markdown
+    assert "| One | 10 | 1.5 |\n| Two | 20 | 2.5 |\n| Three | 30 | 3.5 |\n| Four | 40 | 4.5 |" in markdown
+
+
+def test_a_column_with_a_single_cross_is_kept(tmp_path):
+    names = ["Red", "Green", "Blue", "White", "Black", "Brown", "Grey", "Pink", "Violet", "Orange", "Yellow", "Cyan"]
+    commands = [rule(730), *cells(718, (50, "Colour"), (200, "North"), (300, "East"), (400, "South"), (500, "West")), rule(712)]
+    for n, name in enumerate(names):
+        commands += cells(698 - 14 * n, (50, name), (500, "x") if n == 7 else (200 + 100 * (n % 3), "x"))
+    markdown = markdown_of(tmp_path, [*commands, rule(530)]).markdown
+    assert "| Colour | North | East | South | West |" in markdown and "| Pink |  |  |  | x |" in markdown
+
+
+def test_no_text_is_lost_when_the_rules_of_a_table_leave_the_page(tmp_path):
+    commands = [rule(850), rule(600)]
+    for n in range(12):
+        commands += cells(780 - 14 * n, (50, f"row{n}"), (250, str(n * 7)), (450, str(n * 9)))
+    markdown = markdown_of(tmp_path, commands).markdown
+    assert all(f"row{n}" in markdown for n in range(12)) and "| row3 | 21 | 27 |" in markdown
+
+
+def test_rules_around_prose_boxes_and_lists_are_no_table(tmp_path):
+    prose = [rule(730), *lines(50, 715, *[f"This sentence number {n} runs over the whole width between the two rules here" for n in range(6)],
+                               step=14), rule(620)]
+    numbered = [rule(500), *(command for n in range(5) for command in cells(
+        485 - 14 * n, (50, f"{n + 1}."), (90, f"step {n} of the work"))), rule(420)]
+    markdown = markdown_of(tmp_path, prose + numbered).markdown
+    assert "<table" not in markdown and "| ---" not in markdown
+
+
+def test_sideways_labels_beside_the_rows_of_a_table_stay(tmp_path):
+    commands = [rule(730), *cells(718, (80, "Filter"), (250, "Low"), (400, "High")), rule(712)]
+    for n in range(6):
+        commands += cells(698 - 14 * n, (80, f"kind{n}"), (250, str(n)), (400, str(n + 90)))
+    commands += ["BT /F1 10 Tf 0 1 -1 0 60 640 Tm (Technical) Tj ET", rule(615)]
+    markdown = markdown_of(tmp_path, commands).markdown
+    assert "| kind3 | 3 | 93 |" in markdown and "Technical" in markdown
+
+
+def test_short_names_and_values_far_apart_are_read_in_pairs(tmp_path):
+    people = [("Name", "Office"), ("Budi Santoso", "Bandung"), ("Siti Aminah", "Surabaya"), ("John Smith", "Medan branch"),
+              ("Ani Wijaya", "Bandung"), ("Eko Prasetyo", "Semarang"), ("Rina Lestari", "Medan branch"), ("Agus Salim", "Bogor")]
+    markdown = markdown_of(tmp_path, [command for n, row in enumerate(people)
+                                      for command in cells(700 - 14 * n, *zip((50, 330), row))]).markdown
+    assert "| Name | Office |" in markdown and "| Rina Lestari | Medan branch |" in markdown
+
+
+def test_lines_of_a_grid_cell_are_joined_only_where_the_next_word_did_not_fit(tmp_path):
+    grid = [rule(y, 40, 260) for y in (700, 660, 600)] + [f"{x} 600 m {x} 700 l S" for x in (40, 150, 260)]
+    markdown = markdown_of(tmp_path, grid + [
+        *cells(686, (45, "Address of the main")), *cells(674, (45, "office")), *cells(686, (155, "Phone")),
+        *cells(646, (45, "Street 1")), *cells(634, (45, "Bandung")), *cells(646, (155, "0221")), *cells(634, (155, "0222")),
+    ]).markdown
+    assert "| Address of the main office | Phone |" in markdown
+    assert "| Street 1<br>Bandung | 0221<br>0222 |" in markdown
