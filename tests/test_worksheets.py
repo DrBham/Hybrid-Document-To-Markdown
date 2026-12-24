@@ -242,6 +242,22 @@ def test_hidden_and_masked_cells_are_counted(tmp_path):
     assert any(warning.startswith("1 cell(s) show nothing") for warning in warnings)
 
 
+def test_a_merged_title_that_starts_in_a_hidden_column_or_row_is_kept(tmp_path):
+    def fill(sheet, book):
+        sheet.merge_range("A1:D1", "SALES REPORT", book.add_format())
+        sheet.write_row("A2", ["Key", "Name", "Sold", "Price"])
+        sheet.write_row("A3", ["k1", "Pen", 5, 15000])
+        sheet.merge_range("B5:B7", "Remark", book.add_format())
+        sheet.write_column("C6", ["first", "second"])
+        sheet.set_column("A:A", None, None, {"hidden": True})
+        sheet.set_row(4, None, None, {"hidden": True})
+
+    markdown, warnings = write(tmp_path, fill)
+    assert markdown.startswith("## S\n\nSALES REPORT\n\n") and "| Pen | 5 | 15000 |" in markdown
+    assert "Remark" in markdown and "k1" not in markdown and "Key" not in markdown
+    assert warnings == ("Hidden rows or columns skipped in worksheet: S (1 row, 1 column)",)
+
+
 def test_discussions_replace_the_note_excel_writes_for_old_versions(tmp_path):
     path = tmp_path / "book.xlsx"
     with xlsxwriter.Workbook(str(path)) as book:

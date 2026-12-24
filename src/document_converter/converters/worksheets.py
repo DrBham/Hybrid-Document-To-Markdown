@@ -138,6 +138,7 @@ class Sheet:
     def __init__(self, title):
         self.title = title
         self.cells = {}  # row: {column: Cell}, only what is visible and not empty
+        self.concealed = {}  # (row, column): Cell, the first ones in hidden rows and columns
         self.formulas = {}  # formula relative to its cell: [text of the first cell, cells, one is visible, its value stands in the table]
         self.hidden_rows, self.hidden_columns, self.skipped_rows, self.skipped_columns = set(), set(), 0, set()
         self.filtered = self.damaged = False
@@ -380,6 +381,8 @@ class Workbook:
                     sheet.cells.setdefault(row, {})
                 else:
                     sheet.skipped_columns.add(column)
+                if len(sheet.concealed) < 10_000:
+                    sheet.concealed[row, column] = Cell(" ".join(shown.split()), numeric, marked)
             return
         if not shown.strip():
             if stored.strip() or kind == "n" and raw and float(raw or 0):
@@ -736,6 +739,19 @@ class _Layout:
         return "<table>" + "".join(output) + "</table>\n"
 
 
+def _uncover(sheet):
+    """A merged cell shows its text as long as a part of it is visible: move it out of the hidden rows and columns."""
+    for index, (top, left, bottom, right) in enumerate(sheet.merged):
+        cell = sheet.concealed.get((top, left))
+        if cell is None:
+            continue
+        row = next((row for row in range(top, min(bottom, top + 1000) + 1) if row not in sheet.hidden_rows), None)
+        column = next((column for column in range(left, right + 1) if column not in sheet.hidden_columns), None)
+        if row and column and column not in sheet.cells.get(row, ()):
+            sheet.cells[row] = dict(sorted({**sheet.cells.get(row, {}), column: cell}.items()))
+            sheet.merged[index] = row, column, bottom, right
+
+
 def _spans(book, sheet):
     """{first cell: last cell} of the merged ranges that show a text; texts below others stay visible."""
     spans, covered = {}, set()
@@ -925,6 +941,7 @@ def _embedded(book, sheet, related, images, objects):
 
 def _sheet_markdown(book, sheet, related, images, visible, warnings, embedded):
     targets = {name: target for _, name, target, external in related if external}
+    _uncover(sheet)
     links, link_notes = _links(book, sheet, targets)
     layout = _Layout(sheet, links, _spans(book, sheet), book.options)
     boxes, objects = _objects(book, sheet, related, images, visible)
