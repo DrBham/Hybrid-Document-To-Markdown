@@ -170,7 +170,7 @@ class OfficeWriter(MarkdownConverter):
     def process_text(self, el, parent_tags, left, right):
         text = str(el)
         if "pre" not in parent_tags:
-            text = re.sub(r"[\t ]+", " ", re.sub(r"[\t \r\n]*[\r\n][\t \r\n]*", "\n", text))
+            text = re.sub(r"[\t ]+", " ", re.sub(r"(?<![\t \r\n])[\t ]*+[\r\n][\t \r\n]*", "\n", text))
         if "_noformat" not in parent_tags:
             text = self.escape(text, parent_tags)
         if left:

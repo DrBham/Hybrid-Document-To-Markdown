@@ -304,8 +304,10 @@ def _to_markdown(soup, held, brackets=False):
     except RecursionError:
         markdown = page.get_text("\n", strip=True)
     markdown = re.sub(r"\n(?:[ \t]*\n){2,}", "\n\n", markdown)  # paragraphs of spaces and line breaks
-    markdown = re.sub(rf"(?: *{line_break})+ *\|", " |", markdown)  # empty lines at the end of a cell
-    markdown = re.sub(f" *{line_break} *", "<br>", markdown)
+    # Each run is looked at from its start only: 30,000 spaces took 15 seconds when every one of them was a start.
+    markdown = re.sub(f"(?:(?<! ) +)?{line_break} *", line_break, markdown)
+    markdown = re.sub(rf"(?<!{line_break})(?:{line_break})+\|", " |", markdown)  # empty lines at the end of a cell
+    markdown = markdown.replace(line_break, "<br>")
     markdown = re.sub(r"\n*(OFFICEBLOCK[0-9A-F]{32})\n*", lambda match: "\n\n" + blocks.get(match[1], match[1]) + "\n\n", markdown)
 
     def shown(match):

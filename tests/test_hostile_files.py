@@ -356,6 +356,27 @@ def test_long_runs_take_linear_time(tmp_path, name, content):
     assert seconds(lambda: real_format(page, page.suffix) if name == "a.xls" else convert(page)) < 2
 
 
+@pytest.mark.parametrize("text", [" " * 40_000, "\n" * 10_000, " \n" * 6_000])
+def test_long_runs_in_office_files_take_linear_time(tmp_path, text):
+    document, deck = docx.Document(), Presentation()
+    document.add_paragraph("a" + text.replace("\n", " ") + "b")
+    document.add_table(1, 2).cell(0, 0).text = "a" + text + "b"
+    document.save(tmp_path / "a.docx")
+    slide = deck.slides.add_slide(deck.slide_layouts[1])
+    slide.placeholders[1].text = "a" + text.replace("\n", " ") + "b"
+    deck.save(tmp_path / "a.pptx")
+    for name in ("a.docx", "a.pptx"):
+        assert seconds(lambda: convert(tmp_path / name)) < 5  # 15 to 60 when each space or break searched the rest
+
+
+def test_line_breaks_in_cells_keep_their_places(tmp_path):
+    document = docx.Document()
+    for cell, text in zip(document.add_table(1, 3).rows[0].cells, ("a  \n  b", "a \n \n", "\n a\n\nb")):
+        cell.text = text
+    document.save(tmp_path / "a.docx")
+    assert convert(tmp_path / "a.docx").markdown.splitlines()[0] == "| a<br>b | a |<br>a<br><br>b |"
+
+
 def test_long_slides_take_linear_time(tmp_path):
     deck = Presentation()
     deck.slides.add_slide(deck.slide_layouts[6]).shapes.add_textbox(0, 0, 9, 9)
