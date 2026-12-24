@@ -778,6 +778,18 @@ def test_a_failed_save_holds_no_result_after_the_list_is_cleared(served, tmp_pat
         gc.enable()
 
 
+def test_a_folder_that_cannot_be_made_is_no_complete_quest(served, tmp_path):
+    window, _service, convert = served
+    window._show_output_folder(tmp_path / "out")
+    window.add_files(create_files(tmp_path, "report.txt"))
+    convert()
+    window._save_all()
+    assert window.said[0] == "Quest complete"
+    window._show_output_folder(tmp_path / "report.txt" / "out")  # a file is in the way
+    window._save_all()
+    assert window.said[0] == "1 file not saved" and window._states["saved"] == 1
+
+
 def test_a_result_too_large_for_the_free_memory_is_kept_and_never_saved_empty(window, tmp_path):
     class Large:
         warnings, room = (), False

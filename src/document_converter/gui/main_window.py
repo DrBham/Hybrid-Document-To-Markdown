@@ -845,7 +845,7 @@ class MainWindow(QMainWindow):
         try:
             folder.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            self._complain(wording.save_failure(exc, folder)[1])
+            self._say(wording.not_saved(0, len(converted), wording.save_failure(exc, folder)[1]), bad=True)
             return
 
         targets = export_targets((outcome.source_path for outcome in converted), folder, self._saved)
