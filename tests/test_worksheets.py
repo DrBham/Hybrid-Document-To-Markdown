@@ -332,7 +332,15 @@ def test_an_entity_bomb_and_endless_text_are_refused(tmp_path):
     with pytest.raises(UnsupportedSource, match="more text"):
         convert(path, max_output_bytes=1_000_000)
     rewrite(path, lambda parts: parts.update({"xl/sharedStrings.xml": b'<!DOCTYPE x [<!ENTITY a "aaaa">]>' + parts["xl/sharedStrings.xml"].partition(b"?>")[2]}))
-    assert any("damaged" in warning for warning in convert(path).warnings)
+    with pytest.raises(UnsupportedSource, match="damaged"):  # nothing is left to show
+        convert(path)
+
+
+def test_a_workbook_without_any_readable_sheet_is_refused(tmp_path):
+    write(tmp_path, lambda sheet, book: sheet.write("A1", "lost"))
+    rewrite(tmp_path / "book.xlsx", lambda parts: parts.update({"xl/worksheets/sheet1.xml": b"<worksheet><sheetD"}))
+    with pytest.raises(UnsupportedSource, match="damaged"):
+        convert(tmp_path / "book.xlsx")
 
 
 def test_a_large_sheet_is_read_and_reports_that_it_goes_on(tmp_path, monkeypatch):

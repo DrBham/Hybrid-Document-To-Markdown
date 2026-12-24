@@ -998,7 +998,7 @@ def workbook_markdown(source, options):
             else:
                 hidden.append(title)
         visible = {title for title, *_ in wanted}
-        uncached, read = 0, set()
+        uncached, read, found = 0, set(), False
         for number, (title, kind, part) in enumerate(wanted):
             title = _clean(title).strip() or f"Sheet {number + 1}"
             related = book.relations(part)
@@ -1013,6 +1013,7 @@ def workbook_markdown(source, options):
                            for text in _objects(book, sheet, related, images, visible)[1]] or ["Chart sheet\n"]
             else:
                 content = _sheet_markdown(book, sheet, related, images, visible, warnings, embedded)
+            found = found or bool(content)
             formulas += [text for text, _, seen, _ in sheet.formulas.values() if seen]
             uncached += sheet.uncached
             if sheet.damaged:
@@ -1030,6 +1031,8 @@ def workbook_markdown(source, options):
         sections.append(names + "\n")
     if hidden:
         warnings.insert(0, "Hidden worksheet skipped: " + ", ".join(hidden))
+    if not found and (damaged or any("damaged" in note for note in book.notes)):
+        raise UnsupportedSource(DAMAGED)  # an empty result would look like an empty workbook
     if damaged:
         warnings.append("Parts of this workbook are damaged and were left out; check the worksheets: " + ", ".join(damaged))
     if uncached:

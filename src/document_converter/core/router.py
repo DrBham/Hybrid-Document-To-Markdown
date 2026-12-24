@@ -146,6 +146,9 @@ class _LazyConverter:
                     raise refusal if str(refusal) in {LOCKED, TOO_LARGE} else UnsupportedSource(DAMAGED) from exc
                 except Exception:
                     raise UnsupportedSource(DAMAGED) from exc
+                left = re.sub("^## .*", "", result.markdown, flags=re.M) if kind.startswith(".xl") else result.markdown
+                if not left.strip():  # nothing but the names of the sheets
+                    raise UnsupportedSource(DAMAGED) from exc
                 notes.append(REPAIRED)
         return replace(result, source_path=path, source_format=self.extension[1:], warnings=(*notes, *result.warnings))
 
