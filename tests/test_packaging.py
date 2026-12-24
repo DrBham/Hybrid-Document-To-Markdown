@@ -1,4 +1,5 @@
 """The packaged app: it re-enters itself as the parser worker, and lacks the libraries that the build leaves out."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -109,6 +110,18 @@ def test_the_package_brings_the_licence_of_every_library(tmp_path, monkeypatch):
     assert folders == pins - NOT_SHIPPED - elsewhere | {"pyinstaller"}  # its start program and hooks are in the .exe
     for name in ("LGPL-3.0.txt", "GPL-3.0.txt", "onnxruntime.txt", "onnxruntime-third-party.txt"):
         assert (tmp_path / "licenses" / name).stat().st_size > 1000
+
+
+def test_sha256sum_can_check_the_zip(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(ROOT / "tools")
+    import build_release
+
+    monkeypatch.setattr(build_release, "RELEASE", tmp_path / "release")
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "a.txt").write_text("x")
+    archive, _digest = build_release.package(tmp_path / "app")
+    line = f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n"
+    assert archive.with_name(archive.name + ".sha256").read_bytes() == line.encode()  # "\r" would be part of the file name
 
 
 def test_word_files_do_not_wait_for_the_powerpoint_library():

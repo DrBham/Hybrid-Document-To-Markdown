@@ -173,7 +173,7 @@ def package(folder: Path) -> tuple[Path, str]:
             if path.is_file():
                 target.write(path, Path(NAME) / path.relative_to(folder))
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    (RELEASE / (archive.name + ".sha256")).write_text(f"{digest}  {archive.name}\n", encoding="ascii")
+    (RELEASE / (archive.name + ".sha256")).write_text(f"{digest}  {archive.name}\n", encoding="ascii", newline="\n")
     return archive, digest
 
 
