@@ -947,7 +947,7 @@ class MainWindow(QMainWindow):
         """Bring every number and key in line with the state of the list."""
         states, files = self._states, len(self._files)
         waiting, unsaved, failed, saved = states["waiting"], self._unsaved(), states["failed"], states["saved"]
-        self.strip.count(files, waiting, unsaved, states["check"], failed + states["not_saved"], saved)
+        self.strip.count(files, waiting, unsaved, states["check"], failed, saved)  # what is not saved is still converted
         if self.log.invitation.isHidden() == (not files):
             self.log.set_empty(not files)  # what had the keyboard is gone with it
             (self.log.files_key if files else self.log.invitation.files_key).setFocus(Qt.FocusReason.MouseFocusReason)

@@ -742,6 +742,7 @@ def test_a_failed_save_gives_one_piece_of_advice(window, tmp_path, monkeypatch):
     window._save_all()
     assert window.said == ("1 file not saved", "Windows does not allow writing there. Choose another folder, then save again.")
     assert window.list.topLevelItem(0).data(0, REASON) == "Writing there is not allowed. Choose another folder."
+    assert window.strip._numbers == (1, 0, 1, 0, 0, 0)  # converted, and not failed as well
     assert window.result._facts[-1] == ("Not saved", window.list.topLevelItem(0).data(0, REASON))
 
 
