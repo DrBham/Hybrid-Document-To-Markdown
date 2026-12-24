@@ -171,6 +171,17 @@ def test_strip_leads_to_failed_files_and_places_to_check():
     strip.close()
 
 
+def test_a_sentence_too_long_for_the_strip_ends_visibly_and_is_whole_in_the_hint():
+    strip = shown(Strip(), 1248, 116)
+    strip.say("3 files to convert", "Added 3 files from Reports. Left out 3: 1 of other types, 1 temporary Office file, 1 hidden folder.")
+    lines = strip._shown.split("\n")
+    assert len(lines) == 2 and max(map(len, lines)) <= 47 and lines[1].endswith(" …")
+    assert "1 hidden folder." in strip.toolTip()
+    strip.say("3 files to convert", "Added 3 files.")
+    assert strip._shown == "Added 3 files." and not strip.toolTip()
+    strip.close()
+
+
 def test_thousands_of_files_stay_inside_a_small_strip():
     strip = Strip()
     strip.set_compact(True)

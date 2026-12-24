@@ -244,6 +244,14 @@ def test_a_drop_without_documents_says_why(window, tmp_path):
     assert "Left out 2: 1 of other types (.exe), 1 not found." in window.said[1]
 
 
+def test_the_name_of_a_folder_leaves_room_for_what_was_left_out(window, tmp_path):
+    folder = tmp_path / "Laporan Keuangan Semester 1 Tahun 2025 Bagian Umum"
+    folder.mkdir()
+    create_files(folder, "a.pdf", "b.exe")
+    window.add_files([folder])
+    assert window.said[1] == "Added 1 file from Laporan Keuan…agian Umum. Left out 1: 1 of other types (.exe)."
+
+
 def test_names_that_windows_tells_apart_stay_apart(window, tmp_path):
     window.add_files(create_files(tmp_path, "Straße.txt", "Strasse.txt"))
     assert window.list.topLevelItemCount() == 2

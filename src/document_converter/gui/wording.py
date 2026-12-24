@@ -147,7 +147,7 @@ def done(converted: int, to_check: int, failed: list[tuple[str, str]], letters: 
     headline = f"{count(converted, 'file')} converted"
     if to_check:
         places = "1 file has a place" if to_check == 1 else f"{to_check:,} files have places"
-        return headline, f"{places} worth a look. Read on the right, or save them all now."
+        return headline, f"{places} worth a look. Read on the right, or save all now."
     if converted == 1:
         return headline, "Read it on the right, or save it now."
     return headline, "Read them on the right, or save them all now."

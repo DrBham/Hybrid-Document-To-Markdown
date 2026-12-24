@@ -4,6 +4,7 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import textwrap
 import time
 from pathlib import Path
 
@@ -92,6 +93,7 @@ def test_lines_of_the_strip_fit_and_keep_the_ending():
         line = wording.converting([(name, 23, 48)], 7, letters)[1]
         assert len(line) <= letters and ".pdf, " in line
     assert wording.middle("a\u202efdp.exe", 40) == "a\ufffdfdp.exe"
+    assert len(textwrap.wrap(wording.done(999, 99, [])[1], 35)) == 2  # the usual end of a batch, in the small window
 
 
 @pytest.mark.parametrize("error, title, password", [

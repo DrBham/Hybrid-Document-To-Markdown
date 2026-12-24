@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from textwrap import shorten, wrap
 
 from PySide6.QtCore import QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter
@@ -11,6 +12,7 @@ from PySide6.QtWidgets import QAbstractButton, QSizePolicy, QWidget
 from . import pictures as art
 from .motion import clock
 from .parts import FocusRing, ring
+from .wording import tip
 
 SHADOW = 4
 
@@ -52,7 +54,7 @@ class Strip(QWidget):
         super().__init__(parent)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._compact = False
-        self._headline = self._sentence = ""
+        self._headline = self._sentence = self._shown = ""
         self._ribbon = 0  # 0 none, 1 to 4 unrolling
         self._bad = False
         self._numbers = (0, 0, 0, 0, 0, 0)
@@ -94,6 +96,7 @@ class Strip(QWidget):
         self._desk.width, self._desk.height = max(1, scene.width() // 2), max(1, scene.height() // 2)
         self._desk.refresh()
         self._place_words()
+        self._shorten()
         self.update()
 
     # what happened
@@ -105,8 +108,17 @@ class Strip(QWidget):
         elif not ribbon:
             self._ribbon = 0
         self._headline, self._sentence, self._bad = headline, sentence, bad
+        self._shorten()
         self.setAccessibleName(f"{headline}. {sentence}".replace("\n", ", "))
         self.update(self._words().adjusted(-1, -3, 1, 1))  # the ribbon rises over the frame in a small window
+
+    def _shorten(self) -> None:
+        """There is room for two lines. A longer sentence ends in "…" there and stands in the hint as a whole."""
+        letters = (self._words().width() - (14 if self._compact else 30)) // 10
+        lines = [line for part in self._sentence.split("\n") for line in wrap(part, letters)]
+        fits = len(lines) < 3
+        self._shown = self._sentence if fits else f"{lines[0]}\n{shorten(' '.join(lines[1:]), letters, placeholder=' …')}"
+        self.setToolTip("" if fits else tip(self._sentence))
 
     def count(self, files: int, waiting: int, converted: int, to_check: int, failed: int, saved: int) -> None:
         numbers = (files, waiting, converted, to_check, failed, saved)
@@ -222,7 +234,7 @@ class Strip(QWidget):
         painter.setPen(QColor(art.RED if self._bad else art.TEXT))
         room = QRect(x, y, area.right() + 1 - x - (4 if self._compact else 12), 50)
         painter.setClipRect(room)
-        painter.drawText(room, Qt.TextFlag.TextWordWrap, self._sentence)
+        painter.drawText(room, Qt.TextFlag.TextWordWrap, self._shown)
         painter.restore()
 
     def _paint_stations(self, painter: QPainter, dirty: QRect) -> None:

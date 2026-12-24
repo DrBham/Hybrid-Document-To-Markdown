@@ -371,7 +371,7 @@ class MainWindow(QMainWindow):
         if full:
             self._say(wording.list_full(len(self._files)))
         elif self._added and (left_out or self._from):
-            added = f"Added {count(self._added, 'file')}" + (f" from {self._from}" if self._from else "")
+            added = f"Added {count(self._added, 'file')}" + (f" from {wording.middle(self._from, 24)}" if self._from else "")
             self._say(wording.ready(self._in_state("waiting"), added, left_out))
         elif self._added:
             self._tell()
