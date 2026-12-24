@@ -8,6 +8,7 @@ from threading import Event
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
+import threading
 from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import QCoreApplication, QMimeData, QPoint, QPointF, QSettings, QSignalBlocker, QSize, QThread, QUrl, Qt
 from PySide6.QtCore import QTimer
@@ -21,6 +22,7 @@ from document_converter.core.models import (
     ConversionResult,
     FileConversionOutcome,
 )
+from document_converter.gui.app import collect_here
 from document_converter.gui import main_window
 from document_converter.gui.batch import export_targets
 from document_converter.gui.intake import KINDS, file_filters
@@ -32,7 +34,11 @@ from document_converter.services.batch_converter import BatchConverter
 
 @pytest.fixture(scope="module")
 def app():
-    return QApplication.instance() or QApplication([])
+    app = QApplication.instance() or QApplication([])
+    collect_here(app)
+    yield app
+    gc.collect()
+    gc.enable()
 
 
 @pytest.fixture(autouse=True)
@@ -771,12 +777,9 @@ def test_a_failed_save_holds_no_result_after_the_list_is_cleared(served, tmp_pat
     monkeypatch.setattr(os, "rename", lambda *_: os.replace(tmp_path / "gone", tmp_path / "x"))
     window._save_all()
     assert window.said[0] == "1 file not saved"
-    gc.disable()  # a large result is a file in TEMP that goes with the last use of it
-    try:
-        window._clear_files()
-        assert result() is None
-    finally:
-        gc.enable()
+    # a large result is a file in TEMP that goes with the last use of it
+    window._clear_files()
+    assert result() is None
 
 
 def test_a_folder_that_cannot_be_made_is_no_complete_quest(served, tmp_path):
@@ -1154,3 +1157,26 @@ def test_a_locked_office_file_has_no_password_field(window, tmp_path):
     window._conversion_finished(BatchConversionResult(".docx", (_failed(
         window._files[0], "UnsupportedSource: This file is password-protected. Remove the password in Office, save it, and convert again."),)))
     assert window.list.findChild(QLineEdit) is None and window.footer.next.text() == "Try 1 again"
+
+
+def test_python_clears_away_objects_only_in_the_thread_of_the_window(app):
+    """By itself it does so in any thread, and Qt crashes when that takes a part of the window along."""
+    kept, here = [], []
+
+    class Knot:  # nothing uses it any more except itself
+        def __init__(self):
+            self.me = self
+
+        def __del__(self):
+            here.append(threading.current_thread() is threading.main_thread())
+
+    Knot()
+    busy = threading.Thread(target=lambda: kept.extend([] for _ in range(50_000)))
+    busy.start()
+    busy.join()
+    assert not here
+    deadline = time.monotonic() + 30
+    while not here and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.01)
+    assert here == [True]

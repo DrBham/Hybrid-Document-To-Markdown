@@ -1,5 +1,6 @@
 """The painted parts of the window: scene, rows, keys, tabs and the clock that moves them."""
 
+import gc
 import os
 import subprocess
 import sys
@@ -13,6 +14,7 @@ from PySide6.QtGui import QFocusEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QTreeWidgetItem, QWidget
 
+from document_converter.gui.app import collect_here
 from document_converter.gui import motion, pictures, rows
 from document_converter.gui.motion import clock
 from document_converter.gui.parts import Key, Meter, Panel, Tabs, Torch, Well
@@ -23,8 +25,11 @@ from document_converter.gui.theme import APP_STYLESHEET, load_theme_fonts
 @pytest.fixture(scope="module", autouse=True)
 def app():
     app = QApplication.instance() or QApplication([])
+    collect_here(app)
     load_theme_fonts()
-    return app
+    yield app
+    gc.collect()
+    gc.enable()
 
 
 @pytest.fixture(autouse=True)

@@ -1,5 +1,6 @@
 """The right panel, the words and the questions of the window."""
 
+import gc
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QWidget
 from document_converter.converters.office_package import DAMAGED, LOCKED
 from document_converter.converters.pictures import TOO_LARGE as LARGE_PICTURE
 from document_converter.core.models import TOO_LARGE, ConversionResult, FileConversionOutcome
+from document_converter.gui.app import collect_here
 from document_converter.gui import questions, result, wording
 from document_converter.gui.parts import Key
 from document_converter.gui.theme import load_theme_fonts
@@ -29,8 +31,11 @@ PICTURE = "data:image/png;base64," + "A" * 4000
 @pytest.fixture(scope="module")
 def app():
     application = QApplication.instance() or QApplication([])
+    collect_here(application)
     load_theme_fonts()
-    return application
+    yield application
+    gc.collect()
+    gc.enable()
 
 
 @pytest.fixture

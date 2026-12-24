@@ -51,12 +51,13 @@ Window and reliability:
 
 - The window is new: a writing desk with four steps, the list of files, a reading pane for the result, and one gold key that names the next step. The effects can be switched off.
 - Pictures can be saved in a folder beside the Markdown file instead of inside it, and the result can be copied as text without its pictures.
-- Notes and failures are in plain words and say what to do next.
+- Notes and failures say what happened and what to do next.
 - Files of different types and whole folders go into one list. Failed files can be tried again.
 - A locked PDF opens with its password, typed in its row. The app does not store the password.
 - The keyboard reaches every part of the window. Ctrl+Enter presses the gold key, Ctrl+O adds files, Ctrl+S saves, and F5 tries failed files again.
 - The app asks before it closes or clears results that are not saved.
 - A crashed parser, a locked file, or a sleeping computer no longer costs a finished result, and paths longer than 260 characters work.
+- Python clears away unused parts of the window only in the thread of the window. In the converting thread, this could crash the app.
 
 For developers: the MarkItDown package is no longer a dependency. The parts still in use (Word equations to LaTeX, and rules for links, pictures, and checkboxes) are in the source with their license notice. The zip has a `licenses` folder with the texts of all libraries in it, and the release workflow unpacks the finished zip and converts one sample of every format with it.
 

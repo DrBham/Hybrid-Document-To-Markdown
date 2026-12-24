@@ -1,13 +1,24 @@
 """Application entry point for the PySide6 desktop interface."""
 
+import gc
 import sys
 
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 from .. import __version__
 from .main_window import PREFERRED_SIZE, MainWindow
 from .theme import APP_LOGO_PATH
+
+
+def collect_here(app: QApplication) -> None:
+    """Let only this thread, the one of the window, clear away unused objects.
+
+    By itself, Python does that in whichever thread runs just then, and Qt crashes when it takes a part of the window along.
+    """
+    gc.disable()
+    QTimer(app, interval=2000, timeout=lambda: gc.get_count()[0] > gc.get_threshold()[0] and gc.collect()).start()
 
 
 def main() -> int:
@@ -20,6 +31,7 @@ def main() -> int:
     if APP_LOGO_PATH.exists():
         app.setWindowIcon(QIcon(str(APP_LOGO_PATH)))
 
+    collect_here(app)
     window = MainWindow()
     if window.size() == PREFERRED_SIZE:
         window.show()
