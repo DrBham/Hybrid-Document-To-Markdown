@@ -82,8 +82,8 @@ def _bands(words, gutter, edge, top, bottom, word_space):
             inside = [w for w in words if start <= (w["top"] + w["bottom"]) / 2 < end and w["text"]]
             sides = [{round(w["top"]) for w in side} for side in (
                 [w for w in inside if w["x1"] <= gutter], [w for w in inside if w["x0"] >= gutter])]
-            # Lines above or below the other side (two signature blocks) are not beside it.
-            split = all(sides) and all(sum(min(other) - 5 < y < max(other) + 5 for y in side) >= 3
+            # Lines above or below the other side (two signature blocks) are not beside it. A title is taller than its neighbour.
+            split = all(sides) and all(sum(min(other) - 12 < y < max(other) + 12 for y in side) >= 3
                                        for side, other in (sides, sides[::-1]))
             # A column of ": value" belongs to the labels on its left.
             split = split and 2 * sum(w["text"][0] == ":" for w in inside if w["x0"] >= gutter) < len(sides[1])
@@ -242,8 +242,10 @@ def _is_text_columns(words, bbox):
     return running >= 2
 
 
-def _crosses_columns(words, bbox):
-    """Whether a suspected table only joins lines of two columns of prose that run on above and below it."""
+def _crosses_columns(words, bbox, prose=True):
+    """Whether a suspected table only joins lines of two columns (of ``prose``) that run on above and below it."""
+    from .pdf_tables import _is_prose_band, _text_rows
+
     x0, top, x1, bottom = bbox
     inside = [w for w in words if x0 <= (w["x0"] + w["x1"]) / 2 <= x1 and top <= (w["top"] + w["bottom"]) / 2 <= bottom]
     reach = 15 * statistics.median(w["bottom"] - w["top"] for w in inside)
@@ -251,9 +253,12 @@ def _crosses_columns(words, bbox):
     left, right = min(w["x0"] for w in near) - 1, max(w["x1"] for w in near) + 1
     sides = [box for box in _column_boxes(near, left, right, top - reach, bottom + reach)
              if box[2] <= top and bottom <= box[3] and box[1] - box[0] < 0.7 * (right - left) and box[0] < x1 and x0 < box[1]]
-    if len(sides) < 2 or not all(_is_prose(_side_lines(
-            [w for w in near if a <= (w["x0"] + w["x1"]) / 2 < b and not top <= (w["top"] + w["bottom"]) / 2 <= bottom]))
-            for a, b, *_rest in sides):
+    around = [_text_rows([w for w in near if a <= (w["x0"] + w["x1"]) / 2 < b and not top <= (w["top"] + w["bottom"]) / 2 <= bottom])
+              for a, b, *_rest in sides]
+    if not prose:
+        return sum(len(lines) >= 5 for lines in around) > 1
+    if len(sides) < 2 or not all(_is_prose_band(lines, lines and max(line[-1]["x1"] for line in lines) - min(
+            line[0]["x0"] for line in lines)) for lines in around):
         return False
     rows: dict[int, set] = {}
     for w in inside:

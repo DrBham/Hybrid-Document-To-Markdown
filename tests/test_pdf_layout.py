@@ -560,3 +560,47 @@ def test_white_boxes_behind_the_lines_of_pasted_text_are_no_rows(tmp_path):
     markdown = markdown_of(tmp_path, boxes + lines(42, 700, "European studies of caffeine in the", "anaerobic power of the young men",
                                                    "increases with the daily dose and", size=10, step=16)).markdown
     assert "| ---" not in markdown and "European studies of caffeine in the" in markdown
+
+
+def row_of(x, top, value, size=9):
+    return [dict(text=m.group(), x0=x + 5 * m.start(), x1=x + 5 * m.end(), top=top, bottom=top + size) for m in re.finditer(r"\S+", value)]
+
+
+def some_prose(n):
+    words = "a text of many words that fills the whole column".split()
+    return " ".join(words[n % 9:] + words[:n % 9])
+
+
+def test_a_title_over_two_lines_beside_another_column_does_not_join_the_columns():
+    from document_converter.converters.pdf_regions import _column_boxes
+
+    left = row_of(40, 39, "The Planning Process", 18) + row_of(40, 71, some_prose(0)) + row_of(40, 84, some_prose(1))
+    left += row_of(40, 97, "a line that reaches out of its column and over the white")  # to x = 320
+    left += [w for n in range(20) for w in row_of(40, 110 + 13 * n, some_prose(n))]
+    right = [w for n in range(25) for w in row_of(330, 46 + 13 * n, some_prose(n + 3))]
+    first = _column_boxes(left + right, 0, 612, 30, 400)[0]
+    assert first[1] < 331 and first[3] < 110
+
+
+def test_lines_with_values_of_their_own_are_rows_of_a_table(tmp_path):
+    commands, y = [rule(730), *cells(718, (50, "Variable"), (200, "Vigor"), (300, "Mean"), (400, "Size")), rule(712)], 712
+    for n, name in enumerate(("Pruning weight", "Number of shoots", "Leaf water", "Chlorophyll")):
+        y -= 8
+        for k, vigor in enumerate("LMH"):
+            y -= 12
+            commands += cells(y, *([(50, name)] if not k else []), (200, vigor), (300, f"{n}.{k}5 (0.{k}1)"), (400, str(10 * n + k + 3)))
+    markdown = markdown_of(tmp_path, commands + [rule(y - 8)]).markdown
+    assert "| Leaf water | L | 2.05 (0.01) | 23 |" in markdown and "|  | M | 2.15 (0.11) | 24 |" in markdown
+
+
+def test_only_columns_that_run_on_reject_a_table_found_by_alignment():
+    from document_converter.converters.pdf_regions import _crosses_columns
+
+    names = ("KRIS BARTLETT", "DON WOLFE", "LINDA DINAN", "BILL DOUBLEDAY", "DEBRA FORSLUND")
+    right = [w for n in range(30) for w in row_of(330, 100 + 10 * n, some_prose(n))]
+    prose_left = [w for n in range(23) for w in row_of(40, 103 + 13 * n, some_prose(n + 4))]
+    names_left = [w for n in range(23) for w in row_of(40, 103 + 13 * n, names[n % 5]) + row_of(160, 103 + 13 * n, some_prose(n)[:22])]
+    box = (39, 220, 571, 275)
+    assert _crosses_columns(right + prose_left, box) and not _crosses_columns(right + names_left, box)
+    alone = [w for w in right + prose_left if box[1] < w["top"] < box[3]]
+    assert _crosses_columns(right + prose_left, box, prose=False) and not _crosses_columns(alone, box, prose=False)

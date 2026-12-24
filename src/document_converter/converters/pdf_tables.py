@@ -638,9 +638,11 @@ def _framed_table(bands, short, sides=()):
     steps = [b[0]["bottom"] - a[0]["bottom"] for a, b in zip(body, body[1:])]
     pitch = statistics.median(steps) if steps else 0
     tight = 1.15 * min(steps, default=0)
-    # Lines set closer than the rows are, and never in all columns, go on with the row above.
-    spaced = sum(step > 1.2 * tight for step in steps) > 0.25 * len(steps) and not any(
-        len(place(line, False)) == count for step, line in zip(steps, body[1:]) if step <= tight)
+    # Lines set closer than the rows are, never in all columns and seldom with a value, go on with the row above.
+    close_lines = [place(line, False) for step, line in zip(steps, body[1:]) if step <= tight]
+    values = sum(any(at and _PLAIN_NUMBER.fullmatch(text) for at, (_last, text) in cells.items()) for cells in close_lines)
+    spaced = sum(step > 1.2 * tight for step in steps) > 0.25 * len(steps) and 2 * values <= len(close_lines) and not any(
+        len(cells) == count for cells in close_lines)
     # Between rules that part single rows, everything in a band is one row.
     single = head and len(bands) > 2 and all(sum(len(place(line, False)) > 1 for line in band) < 2 for band in bands[1:])
     starts = {id(band[0]) for band in bands[1:]}
@@ -788,7 +790,7 @@ def _aligned_tables(words, bold_rows, mono_rows, min_columns, max_words):
 
 def _pairs(words, bold_rows, mono_rows):
     """Five and more rows of short names and values far apart: the columns of the page would be cut between the two."""
-    from .pdf_regions import _is_text_columns
+    from .pdf_regions import _crosses_columns, _is_text_columns
 
     found = []
     for box, text in _aligned_tables(words, bold_rows, mono_rows, 2, 4):
@@ -796,7 +798,8 @@ def _pairs(words, bold_rows, mono_rows):
         lines = _text_rows([w for w in words if x0 < (w["x0"] + w["x1"]) / 2 < x1 and top < (w["top"] + w["bottom"]) / 2 < bottom])
         gaps = [b[0]["x0"] - a[-1]["x1"] for line in lines for a, b in zip(_pieces(line), _pieces(line)[1:])]
         height = statistics.median(w["bottom"] - w["top"] for line in lines for w in line)
-        if text.count("\n") > 5 and gaps and statistics.median(gaps) > 2.5 * height and not _is_text_columns(words, box):
+        if text.count("\n") > 5 and gaps and statistics.median(gaps) > 2.5 * height and not _is_text_columns(
+                words, box) and not _crosses_columns(words, box, prose=False):
             found.append((box, text))
     return found
 
