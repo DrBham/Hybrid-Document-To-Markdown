@@ -114,6 +114,15 @@ def test_line_end_hyphens_join_words_but_keep_compounds(tmp_path):
     assert "only well-known when" in markdown
 
 
+def test_shadows_and_text_drawn_twice_for_a_bold_look_are_read_once(tmp_path):
+    shadowed = [text(72.9 + 2.6, 700 - 2.6, "Annual Report", 66), text(72.9, 700, "Annual Report", 66)]
+    bold = [text(72, 600, "Balloon will sell 11 books"), text(72.4, 600, "Balloon will sell 11 books")]
+    markdown = markdown_of(tmp_path, [*shadowed, *bold, text(72, 560, "Aaaa.... llll 1111 iiii")]).markdown
+    assert "Annual Report" in markdown and "Balloon will sell 11 books" in markdown
+    assert markdown.count("Annual") == markdown.count("Balloon") == 1
+    assert "Aaaa.... llll 1111 iiii" in markdown
+
+
 def test_raised_and_lowered_characters_become_sup_and_sub(tmp_path):
     markdown = markdown_of(tmp_path, [
         text(40, 700, "The mass is 10"), text(118.1, 705, "20", 7), text(130, 700, "kg and water is H"),

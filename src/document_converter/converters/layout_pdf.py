@@ -390,6 +390,24 @@ def _drop_running_lines(pages):
     return dropped
 
 
+def _drawn_once(chars):
+    """The characters without the copies that draw a shadow or a bold look: the same letter again, almost in its place."""
+    places, kept = {}, []
+    for c in chars:
+        x, y, reach = c["x0"], c["top"], 0.08 * c["size"] or 0.1
+        letter, step = (c["text"], c["fontname"]), 2 * reach  # a place in reach is in one of at most four squares
+        left, right, high, low = (x - reach) // step, (x + reach) // step, (y - reach) // step, (y + reach) // step
+        beside = min(reach, 0.4 * (c["x1"] - x))
+        for square in {(letter, left, high), (letter, right, high), (letter, left, low), (letter, right, low)}:
+            other = places.get(square)
+            if other and abs(other[0] - x) <= beside and abs(other[1] - y) <= reach:
+                break
+        else:
+            places[letter, x // step, y // step] = x, y
+            kept.append(c)
+    return kept
+
+
 class LayoutPdfConverter:
     def __init__(self, options):
         self.options = options
@@ -475,6 +493,7 @@ class LayoutPdfConverter:
             media_slots[slots:] = [replace(slot, bbox=_turned_back(slot.bbox, turn, page.width, page.height))
                                    if slot.bbox else slot for slot in media_slots[slots:]]
             return result
+        chars = _drawn_once(chars)
         for c in chars:
             if c["text"] == "\xad":  # a drawn hyphen; some fonts map it to the invisible one
                 c["text"] = "-"
