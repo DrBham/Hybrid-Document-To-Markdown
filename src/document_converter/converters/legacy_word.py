@@ -22,7 +22,7 @@ from ..embedded_media.converter import encode_image_data_uri
 from ..embedded_media.pictures import MAX_UNZIPPED_BYTES, as_png
 from . import embedded
 from .docx_structure import (CAPTION, CODE_FONTS, CODE_LINE, CODE_STYLE, COURIER, FIELD_ARGUMENT, LINK_FIELD, NATIVE_ORDERED,
-                             NUMERIC_LABEL, PAGE_NUMBER, _format, _Level, _meaningful_alt, _Numbering)
+                             NUMERIC_LABEL, PAGE_NUMBER, SECTION_NAME, SECTION_TITLE, _format, _Level, _meaningful_alt, _Numbering)
 from .embedded import part_markdown, part_token
 from .local_html_converter import url_scheme
 from .office_package import DAMAGED, LOCKED
@@ -51,7 +51,7 @@ _FORMATS = ("decimal upperRoman lowerRoman upperLetter lowerLetter ordinal cardi
             "decimalEnclosedCircle decimalFullWidth2 aiueoFullWidth irohaFullWidth decimalZero bullet").split()
 
 # Property modifiers (sprms) and the properties they set. Values are numbers, or bytes for those in _RAW.
-_PARAGRAPH = {0x4600: "style", 0x2640: "outline", 0x260A: "level", 0x460B: "list", 0x2416: "table", 0x2417: "row end", 0x6649: "depth",
+_PARAGRAPH = {0x2461: "align", 0x2403: "align", 0x4600: "style", 0x2640: "outline", 0x260A: "level", 0x460B: "list", 0x2416: "table", 0x2417: "row end", 0x6649: "depth",
               0x244B: "cell end", 0x244C: "row end", 0x442C: "drop cap", 0xD608: "cells", 0x3404: "header",
               12: "auto number", 13: "auto level"}
 _CHARACTER = {0x0835: "bold", 0x0836: "italic", 0x0837: "strike", 0x2A53: "strike", 0x083C: "hidden", 0x0800: "deleted",
@@ -62,7 +62,7 @@ _TOGGLES = {0x0835, 0x0836, 0x0837, 0x083C}
 _OPERAND_SIZES = (1, 1, 2, 4, 2, 2, None, 3)
 _MOVED = {0x6645, 0x6646, 0x646B}  # sprmPHugePapx, sprmPTableProps: the modifiers stand in the Data stream
 # One-byte modifiers of Word 6, which the pieces of later files use too, and what they are called now.
-_OLD_CODES = {2: 0x4600, 12: 12, 13: 13, 24: 0x2416, 25: 0x2417, 46: 0x442C, 65: 0x0800, 68: 0x6A03, 71: 0x0806, 74: 0x6A09,
+_OLD_CODES = {2: 0x4600, 5: 0x2403, 12: 12, 13: 13, 24: 0x2416, 25: 0x2417, 46: 0x442C, 65: 0x0800, 68: 0x6A03, 71: 0x0806, 74: 0x6A09,
               75: 0x080A, 80: 0x4A30,
               85: 0x0835, 86: 0x0836, 87: 0x0837, 92: 0x083C, 93: 0x4A4F, 104: 0x2A48, 117: 0x0855, 118: 0x0856, 120: 0x2640,
               186: 0x3404, 190: 0xD608}
@@ -1138,11 +1138,10 @@ class _Document:
         return [html for html in output if html]
 
     def write_paragraph(self, paragraph, cell):
-        text = self.html(paragraph)
-        if not _shows(text):
+        text, level = self.html(paragraph), self.heading(paragraph)
+        if not _shows(text) and not (level and SECTION_NAME.fullmatch(self.label(paragraph).strip())):
             return ""
         text, label = self.anchor_tags(paragraph) + text, escape(self.label(paragraph))
-        level = self.heading(paragraph)
         if level:
             return f"<h{level}>{label}{_STRONG.sub('', text)}</h{level}>"
         if paragraph.item and paragraph.item[0] == "bullet":
@@ -1174,6 +1173,10 @@ class _Document:
         if name and paragraph.place != "cell":
             return int(name[1])
         text = " ".join(paragraph.text.split())
+        if paragraph.props.get("align") == 1 and not paragraph.place:
+            named = f"{self.label(paragraph).strip()} {text}".strip()
+            if SECTION_NAME.fullmatch(named) or SECTION_TITLE.fullmatch(named):
+                return 2
         if not text or paragraph.place or paragraph.name == _CODE or paragraph.item and paragraph.item[3] == "contents":
             return None
         outline = paragraph.props.get("outline", 9)

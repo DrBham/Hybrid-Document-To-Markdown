@@ -41,7 +41,7 @@ _MORE = re.compile(rb"\\par\b|\\cell\b")
 _TOGGLES = {"b": "bold", "i": "italic", "strike": "strike", "striked": "strike", "v": "hidden", "deleted": "deleted",
             "htmlrtf": "outside"}
 _PLACES = {"outside", "math", "math depth", "nested", "paired"}  # kept with the formats, but not formats: \plain leaves them
-_PARAGRAPH = {"s": 0, "ls": 0, "ilvl": 0, "outlinelevel": 9, "intbl": 1, "itap": 1, "dropcapli": 0}
+_PARAGRAPH = {"s": 0, "ls": 0, "ilvl": 0, "outlinelevel": 9, "intbl": 1, "itap": 1, "dropcapli": 0, "qc": 1}
 _SKIPPED = ("list listoverride colortbl filetbl rxe xe tc tcn txe ixe bxe pntxta pntxtb ftnsep ftnsepc ftncn aftnsep aftnsepc "
             "aftncn template private nonesttables shprslt background nextfile info themedata datastore latentstyles revtbl "
             "rsidtbl generator objname atndate atntime atnicn atnparent objalias objsect falt panose mmathPr").split()
@@ -384,7 +384,8 @@ class _RichText(_Document):
         style = self.styles.get(("s", para.get("s", 0)), {})
         paragraph.name, paragraph.place = style.get("name", ""), "cell" if depth else self.place
         paragraph.props = {"list": para.get("ls", 0), "level": max(0, para.get("ilvl", 0)),
-                           "outline": para.get("outlinelevel", style.get("outlinelevel", 9))}
+                           "outline": para.get("outlinelevel", style.get("outlinelevel", 9)),
+                           "align": para.get("qc", style.get("qc", 0))}
         if story.label is not None or para.get("pn"):
             paragraph.props["auto level"] = story.label, para.get("pn", {})
         story.paragraph = None

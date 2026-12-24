@@ -15,7 +15,7 @@ from .office_package import DAMAGED
 from .pdf_regions import _column_boxes, _is_text_columns, _line_numbers, _page_turn, _sideways_lines, _slanted, _turned_back
 from .pdf_scans import fills_page, is_scan, read_scan
 from .pdf_speed import pdfplumber, read_objects, unlocked
-from .pdf_tables import _aligned_tables, _pairs, _render_table, _stitch_continued_tables, _table_blocks, _TableBlock
+from .pdf_tables import _aligned_tables, _paired_lines, _pairs, _render_table, _stitch_continued_tables, _table_blocks, _TableBlock
 from .pdf_text import (
     _BULLETS, _CJK, _LIST_MARKER, _MARKS, _TEX_LIGATURES, _TEX_TEXT, _WORD, _annotation_markdown, _finish, _font_style,
     _join_lines, _light_annotations, _literal, _logical_text, _mark_scripts, _pdfium_page_text, _settle_baselines, _settle_spaces,
@@ -45,6 +45,12 @@ class _PageRecord:
 _NUMBERED_HEADING = re.compile(r"^(\d{1,2}(?:\.\d+)*)\.?\s+\S")
 _PAGE_NUMBER = re.compile(
     r"^(?:page|hal(?:aman)?\.?|seite|p\.)?\s*[-–—]?\s*\d{1,4}(?:\s*(?:/|of|dari|von|de|sur)\s*\d{1,4})?\s*[-–—]?$", re.I)
+_DASHED_NUMBER = re.compile(r"^[-–—]\s*\d{1,4}\s*[-–—]$")
+# The divisions of an Indonesian law, decree, contract or thesis, alone on their line.
+_DIVISION = re.compile(r"^(?:(BAB\s+(?:[IVXLC]+|\d{1,2})[A-Z]?|BAGIAN\s+KE\w+|PARAGRAF\s+\d{1,2})|PASAL\s+\d{1,3}[A-Z]{0,2})$", re.I)
+# "... dimaksud pada ayat" / "(2) huruf a": the number belongs to the sentence.
+_REFERS = re.compile(r"\b(?:ayat|huruf|angka|nomor|butir|pasal|paragraph|section|article|clause)$", re.I)
+_CATCHWORD = re.compile(r"^(.{2,60}?)\s*(?:(?:\.\s?){3}|…)$")
 _SENTENCE_END = re.compile("[.:?!。？！][\")”’\\]]*(?:\ufdd1[^\ufdd2]*\ufdd2)?$")
 _LEADERS = re.compile(r"(?:\.\s?){5,}")
 
@@ -75,7 +81,9 @@ def _line_facts(line):
         facts["pitch"] = width
     else:
         text = _logical_text(text)
-        lead, symbol = text[:1], re.search(r"wingding|symbol|dingbat", fonts[0], re.I)
+        if facts["scan"]:  # text recognition loses the small space behind a list number
+            text = re.sub(r"^(\(\d{1,2}\)|(?:\d{1,2}|[a-z])[.)])(?=[^\W\d_]{3})", r"\1 ", text)
+        lead, symbol = text[:1], re.search(r"wingding|(?<!ui)(?<!ui )symbol|dingbat", fonts[0], re.I)
         if lead in _BULLETS or (text[1:2] == " " and (symbol or lead == "o" and "ourier" in fonts[0])):
             facts["bullet"] = True
             text = text[1:].strip()
@@ -90,12 +98,37 @@ def _line_facts(line):
             if _CJK.match(c["text"]):
                 break
     facts["first"] = end - first
+    facts["starts"] = [b["x0"] for a, b in zip(line["chars"], line["chars"][1:]) if b["text"].strip()
+                       and (not a["text"].strip() or b["x0"] - a["x1"] > 0.15 * size)]
     marks = sorted(chars, key=lambda c: c["x0"])
     facts["gaps"] = sum(b["x0"] - a["x1"] > 1.5 * size for a, b in zip(marks, marks[1:]))
     return facts
 
 
-def _wrap_limits(lines, right, line_height):
+def _line_gaps(lines):
+    """The spaces between lines that run on, in line heights."""
+    if not lines:
+        return []
+    left, right = min(line["x0"] for line in lines), max(line["x1"] for line in lines)
+    return [gap for a, b in zip(lines, lines[1:])
+            if b["text"][:1].islower() and a["x1"] > right - 0.12 * (right - left) and not _SENTENCE_END.search(a["text"])
+            and 0 < (gap := (b["top"] - a["bottom"]) / (a["bottom"] - a["top"])) < 2.2]
+
+
+def _paragraph_gap(lines, line_height, usual):
+    """The largest space between two lines of one paragraph; theses and drafts are set with double spacing.
+
+    ``usual`` is that of the document, for a page with little text and no closer lines.
+    """
+    gaps = _line_gaps(lines)
+    if len(gaps) > 1:
+        usual = statistics.median(gaps)
+    elif any(0 < b["top"] - a["bottom"] < 0.8 * line_height for a, b in zip(lines, lines[1:])):
+        usual = 0
+    return max(0.8, usual + 0.2) * line_height
+
+
+def _wrap_limits(lines, right, line_height, near):
     """Set the right edge each line could have filled, so a deliberate break is recognizable.
 
     That is the edge of the region, or the edge of an inset paragraph whose lines
@@ -103,14 +136,14 @@ def _wrap_limits(lines, right, line_height):
     """
     runs: list[list[dict]] = []
     for line in lines:
-        if runs and -line_height < line["top"] - runs[-1][-1]["bottom"] <= 0.8 * line_height:
+        if runs and -line_height < line["top"] - runs[-1][-1]["bottom"] <= near:
             runs[-1].append(line)
         else:
             runs.append([line])
     for run in runs:
         edge = max(line["x1"] for line in run)
         wrapped = sum(not _breaks(a, b, edge) for a, b in zip(run, run[1:]))
-        inset = sum(len(line["text"]) for line in run) >= 40 * len(run) and 2 * wrapped >= len(run) - 1
+        inset = sum(len(line["text"]) for line in run) >= 40 * len(run) and (2 * wrapped > len(run) - 1 or len(run) == 1)
         for line in run:
             line["limit"] = edge if inset else right
 
@@ -121,13 +154,18 @@ def _breaks(line, following, limit):
     prose = line["text"].count(" ") > 2 and following["text"][:1].islower() and re.match(
         r"[^\W\d_]+[,;.]?(?:\s|$)", following["text"])
     # On a scan, rows of a label and its value far to the right do not run on.
-    return line["scan"] and line["gaps"] and following["gaps"] and line["text"].count(" ") < 12 or not prose and (
+    leaves = line["x0"] - following["x0"] > 8 * line["size"] and abs(
+        line["x0"] + line["x1"] - following["x0"] - following["x1"]) > 4 * line["size"]
+    # Justified text beside a label ("Menetapkan : PERATURAN ...") hangs below its own first word.
+    hangs = any(abs(x - following["x0"]) < 1.5 for x in line["starts"])
+    return leaves or line["scan"] and line["gaps"] and following["gaps"] and line["text"].count(" ") < 12 or not prose and (
         line["x1"] + 0.75 * line["size"] + following["first"] < limit
-        or (abs(line["x1"] - following["x1"]) < 2 and following["x0"] - line["x0"] > 3 * line["size"])
+        or (abs(line["x1"] - following["x1"]) < 2 and following["x0"] - line["x0"] > 3 * line["size"]
+            and not hangs)
     )
 
 
-def _blocks(items, body_size):
+def _blocks(items, body_size, usual_gap=0):
     """Merge sorted lines into paragraphs, headings, lists and code blocks.
 
     ``items`` are (top, x0, line facts | _TableBlock | text); the result holds
@@ -138,7 +176,8 @@ def _blocks(items, body_size):
         col_left = min(line["x0"] for line in lines)
         col_right = max(line["x1"] for line in lines)
         line_height = statistics.median_high([line["bottom"] - line["top"] for line in lines])
-        _wrap_limits(lines, col_right, line_height)
+        near = _paragraph_gap(lines, line_height, usual_gap)
+        _wrap_limits(lines, col_right, line_height, near)
     following = {id(a): b for a, b in zip(lines, lines[1:])}
     out: list[str | _Heading | _TableBlock] = []
     current: list[dict] = []
@@ -200,17 +239,31 @@ def _blocks(items, body_size):
         gap = item["top"] - previous["bottom"] if previous else 0
         ends = shifted = wraps = False
         if previous:
-            closes = _SENTENCE_END.search(previous["text"]) and not re.search(r"(?:^|\s)[A-Z]\.$", previous["text"])
+            closes = style and previous["text"].endswith(";") or _SENTENCE_END.search(previous["text"]) and not re.search(r"(?:^|\s)[A-Z]\.$", previous["text"])
             breaks = _breaks(previous, item, previous["limit"])
             short = previous["x1"] < col_right - (col_right - col_left) * 0.12
             shifted = abs(item["x0"] - previous["x0"]) > 8
-            hanging = len(current) == 1 and style and item["x0"] > previous["x0"]
+            after = following.get(id(item))
+            hanging = len(current) == 1 and item["x0"] > previous["x0"] and (
+                style or not short and not breaks and after and abs(after["x0"] - item["x0"]) < 1.5)  # a list of sources
             # A paragraph ends at a sentence end that leaves room or is followed by an indent change.
             ends = closes and (short or shifted or breaks) and not hanging
-            wraps = not (closes or breaks or gap > 0.8 * line_height)
+            # Text that hung beside a label is over when a line goes back to the place of the label.
+            ends = ends or (len(current) > 1 and abs(item["x0"] - current[0]["x0"]) < 3
+                            and previous["x0"] > current[0]["x0"] + 3 * item["size"])
+            wraps = not (closes or breaks or gap > near)
         after = following.get(id(item))
+        division = _DIVISION.match(text)
+        if division and wraps and abs(item["x0"] + item["x1"] - col_left - col_right) > 20:
+            division = None
+        over = _DIVISION.match(current[0]["text"]) if current and kind == "heading" else None
         if item["mono"]:
             new_kind = "code"
+        elif division or (over and len(current) < 4 and gap <= near
+                          and abs(item["x0"] + item["x1"] - current[0]["x0"] - current[0]["x1"]) < 6
+                          and (over.lastindex or item["x0"] > col_left + 0.15 * (col_right - col_left)
+                               and not _SENTENCE_END.search(text))):  # "BAB I" and its centred title
+            new_kind = "heading"
         elif item["gaps"] > 1:  # labels side by side: a figure or a form, not a heading
             new_kind = "text"
         elif item["size"] >= body_size * 1.15:
@@ -226,16 +279,17 @@ def _blocks(items, body_size):
         marker = _LIST_MARKER.match(text) if new_kind == "text" else None
         new_style = "-" if item.get("bullet") else ""
         outdented = shifted and len(current) > 1 and item["x0"] < previous["x0"]
-        if marker and not new_style and (not wraps or style or outdented):
+        if marker and not new_style and (not wraps or (style or outdented) and not _REFERS.search(previous["text"])):
             new_style = re.sub(r"\d+", "1", marker.group().strip())
             if new_style in ("·", "–", "-", "*"):
                 new_style = "-"
                 item["text"] = text[marker.end():]
         if previous and (
             new_kind != kind
+            or division
             or (kind == "heading" and (abs(item["size"] - previous["size"]) >= 0.5
                                        or _NUMBERED_HEADING.match(text)))
-            or gap > line_height * (2.5 if kind == "code" else 0.8)
+            or gap > (2.5 * line_height if kind == "code" else near)
             or gap < -line_height  # the next column or a line beside this one
             or (kind == "text" and (ends or new_style))
         ):
@@ -273,6 +327,14 @@ def _drop_running_lines(pages):
     A line also counts as repeated when the number at its start or end follows the page
     count on three or more pages: running heads change their text with each section.
     """
+    def place(entry, page):
+        return re.sub(rf"(?<!\d){page.number}(?!\d)", "#", entry[2]["text"]).casefold(), round(entry[2]["top"] / 3)
+
+    # A tall head (a coat of arms, "PRESIDEN", "- 2 -") reaches below the margin: it stands at the same place on every page.
+    places = Counter(key for page in pages for key in {
+        place(entry, page) for group in page.groups for entry in group
+        if isinstance(entry[2], dict) and entry[2]["bottom"] < 0.2 * page.height})
+
     def margins(page):
         """Lines from each page edge inwards, up to the first one outside the margin."""
         lines = sorted(((entry, group) for group in page.groups for entry in group if isinstance(entry[2], dict)),
@@ -281,7 +343,8 @@ def _drop_running_lines(pages):
             margin = []
             for entry, group in ordered:
                 line = entry[2]
-                inside = line["bottom"] < page.height * 0.1 if side == "top" else line["top"] > page.height * 0.88
+                inside = (line["bottom"] < page.height * 0.1 or places[place(entry, page)] >= 3 if side == "top"
+                          else line["top"] > page.height * 0.88)
                 if not inside or line["size"] >= 1.15 * page.body_size:
                     gap = max(line["top"] - margin[-1][0][2]["bottom"], margin[-1][0][2]["top"] - line["bottom"]) if margin else 0
                     if gap < 0.8 * line["size"]:
@@ -298,13 +361,18 @@ def _drop_running_lines(pages):
 
     seen = Counter(key for page in pages for key in {key for *_line, keys in margins(page) for key in keys})
     kept, dropped = set(), 0
+    # The first lines of the page after each page: one of them starts with the catchword ("Pasal 5 . . .").
+    first = {page.number: [entry[2]["text"] for group in after.groups for entry in group if isinstance(entry[2], dict)][:8]
+             for page, after in zip(pages, pages[1:])}
     for page in pages:
         lines = list(margins(page))
         if len(lines) == sum(map(len, page.groups)):
             continue  # never empty a page
         for entry, group, keys in lines:
-            number = _PAGE_NUMBER.match(entry[2]["text"]) and (keys[0][0] == "bottom" or seen[keys[-1]] >= 3)
-            if number or (seen[keys[0]] >= 3 and keys[0] in kept) or (len(keys) > 1 and seen[keys[1]] >= 3):
+            text = entry[2]["text"]
+            number = _PAGE_NUMBER.match(text) and (keys[0][0] == "bottom" or seen[keys[-1]] >= 3 or _DASHED_NUMBER.match(text))
+            catchword = keys[0][0] == "bottom" and _CATCHWORD.match(text)
+            if number or (catchword and any(line.startswith(catchword[1]) for line in first.get(page.number, ()))) or (seen[keys[0]] >= 3 and keys[0] in kept) or (len(keys) > 1 and seen[keys[1]] >= 3):
                 group.remove(entry)
                 dropped += 1
             else:
@@ -513,6 +581,9 @@ class LayoutPdfConverter:
             narrow = _aligned_tables([w for w in words if inside(w)], bold_rows, mono_rows, 2, 6)
             aligned.extend(narrow)
             taken.extend(bbox for bbox, _text in narrow)
+            paired = _paired_lines([w for w in free(words) if inside(w)], mono_rows)
+            aligned.extend(paired)
+            taken.extend(bbox for bbox, _text in paired)
             lines = text_lines(free([c for x, y, c in text if left <= x < right and region_top <= y < region_bottom]), line_step)
             items: list[tuple[float, float, object]] = []
             for line in lines:
@@ -611,7 +682,10 @@ class LayoutPdfConverter:
         for page in pages:
             page.body_size = max(page.body_size, middle)
         running = _drop_running_lines(pages)
-        contents = [[_blocks(group, page.body_size) for group in page.groups] for page in pages]
+        gaps = [gap for page in pages for group in page.groups
+                for gap in _line_gaps([item for _top, _x, item in group if isinstance(item, dict)])]
+        usual_gap = statistics.median(gaps) if len(gaps) > 5 else 0
+        contents = [[_blocks(group, page.body_size, usual_gap) for group in page.groups] for page in pages]
         levels = _heading_levels([item for columns in contents for column in columns for item in column
                                   if isinstance(item, _Heading)], middle)
         joined = _stitch_continued_tables(pages)

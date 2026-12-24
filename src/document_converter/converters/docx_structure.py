@@ -428,7 +428,10 @@ WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
 CAPTION = re.compile(r"^\s*[^\W\d_]{2,20}\.?\s+(?:\d+|[IVXLC]+)(?:[.\-–]\d+)*\s*[.:\-–]", re.I)
 NUMERIC_LABEL = re.compile(r"\d+(?:\.\d+)*\.?")
 SECTION_NAME = re.compile(r"(?:pasal|bab|bagian|lampiran|article|section|chapter|part|annex|appendix|schedule|exhibit) "
-                          r"(?:\d+|[ivxlc]+|[a-z])\.?", re.I)
+                          r"(?:\d+[a-z]?|[ivxlc]+|[a-z])\.?|paragraf \d+|"
+                          r"bagian ke(?:satu|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan|sepuluh|sebelas|\w+ belas)", re.I)
+# "BAB I" and its title in one centred paragraph, with a line break between them.
+SECTION_TITLE = re.compile(rf"(?=bab |bagian ke|paragraf |chapter )(?:{SECTION_NAME.pattern})\s+(?!ayat|huruf)\S.{{0,100}}[^.,:;]", re.I)
 
 
 def _texts(paragraph):
@@ -508,11 +511,15 @@ def _heading_level(paragraph, label, styles):
     if re.fullmatch(r"heading [1-6]", name):
         return None  # Mammoth already maps built-in headings.
     text = _paragraph_text(paragraph)
-    if SECTION_NAME.fullmatch(f"{label} {text}".strip()):  # "Pasal 1" alone on its line, typed or numbered
+    broken = "".join(" " if node.tag == w("br") else node.text or "" for node in paragraph.iter(w("t"), w("br"))
+                     if not TOKEN.fullmatch(node.text or ""))
+    named = " ".join(f"{label} {broken}".split())
+    section = SECTION_NAME.fullmatch(named)
+    if section or SECTION_TITLE.fullmatch(named):  # "Pasal 1" alone on its line, typed or numbered
         align = None if properties is None else properties.find(w("jc"))
         mark = None if properties is None else properties.find(f"{w('rPr')}/{w('b')}")
         if _val(align) == "center" or styles.centered(style) and align is None or \
-                not text and (styles.flag("paragraph", style, "b") if mark is None else _on(mark)):
+                section and not text and (styles.flag("paragraph", style, "b") if mark is None else _on(mark)):
             return 2
     if not text:
         return None

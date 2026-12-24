@@ -78,8 +78,13 @@ def _bands(words, gutter, edge, top, bottom, word_space):
     for start, end, split in bands:
         if split:
             inside = [w for w in words if start <= (w["top"] + w["bottom"]) / 2 < end and w["text"]]
-            split = all(len({round(w["top"]) for w in side}) >= 3 for side in (
-                [w for w in inside if w["x1"] <= gutter], [w for w in inside if w["x0"] >= gutter]))
+            sides = [{round(w["top"]) for w in side} for side in (
+                [w for w in inside if w["x1"] <= gutter], [w for w in inside if w["x0"] >= gutter])]
+            # Lines above or below the other side (two signature blocks) are not beside it.
+            split = all(sides) and all(sum(min(other) - 5 < y < max(other) + 5 for y in side) >= 3
+                                       for side, other in (sides, sides[::-1]))
+            # A column of ": value" belongs to the labels on its left.
+            split = split and 2 * sum(w["text"][0] == ":" for w in inside if w["x0"] >= gutter) < len(sides[1])
         if found and not split and not found[-1][2]:
             found[-1] = (found[-1][0], end, False)
         else:

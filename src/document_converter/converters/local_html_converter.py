@@ -102,6 +102,17 @@ def item_number(node, numbers):
     return numbers[id(parent)][id(node)]
 
 
+def item_label(node, numbers):
+    """The label a list item shows: "3.", or "- c." where Markdown has no such number."""
+    parent, number = node.parent, item_number(node, numbers)
+    start, kind = str(parent.get("start") or ""), str(parent.get("type") or "")
+    number += (int(start) if start.isdecimal() and len(start) < 10 else 1) - 1
+    if kind in {"a", "A", "i", "I"} and 0 < number < 4000:
+        from .docx_structure import _format
+        return f"- {_format(number, ('lower' if kind.islower() else 'upper') + ('Letter' if kind in 'aA' else 'Roman'))}."
+    return f"{number}."
+
+
 class OfficeWriter(MarkdownConverter):
     """Link, picture and checkbox rules adapted from Microsoft MarkItDown 0.1.9 (MIT, (c) Microsoft Corporation)."""
 
@@ -167,9 +178,8 @@ class OfficeWriter(MarkdownConverter):
             return "\n"
         mark = "- "
         if el.parent is not None and el.parent.name == "ol":
-            start = str(el.parent.get("start") or "")
-            mark = f"{(int(start) if start.isdecimal() and len(start) < 10 else 1) + item_number(el, self._numbers) - 1}. "
-        return mark + re.sub(r"\n(?=[^\n])", "\n" + " " * len(mark), text) + "\n"
+            mark = item_label(el, self._numbers) + " "
+        return mark + re.sub(r"\n(?=[^\n])", "\n" + " " * (2 if mark[0] == "-" else len(mark)), text) + "\n"
 
     def convert_tr(self, el, text, parent_tags):
         before = el.previous_sibling
@@ -630,7 +640,7 @@ def tidy_table(soup, table):
             row.append(soup.new_tag(cells[-1].name))
         for node in [node for cell in cells for node in cell(BLOCKS)]:
             if node.name == "li":
-                node.insert(0, f"{item_number(node, numbers)}. " if node.parent.name == "ol" else "- ")
+                node.insert(0, item_label(node, numbers).removeprefix("- ") + " " if node.parent.name == "ol" else "- ")
             node.insert_before(soup.new_tag("br"))
             node.insert_after(soup.new_tag("br"))
         for node in row(BLOCKS):
@@ -751,7 +761,8 @@ class LocalHtmlConverter:
             if jagged or node.find("table") or node.find("pre") or any(map(spans, cells)):
                 for inner in [node, *node.find_all(True)]:
                     inner.attrs = {name: value for name, value in inner.attrs.items()
-                                   if name in {"colspan", "rowspan", "href", "src", "alt", "start"}}
+                                   if name in {"colspan", "rowspan", "href", "src", "alt", "start"}
+                                   or name == "type" and inner.name == "ol"}
                 for inner in node(["span", "font"]):
                     inner.unwrap()
                 for row in node("tr"):

@@ -68,7 +68,7 @@ def _repair_cell_text(value: str) -> tuple[str, int]:
         punctuation_fragment = (
             left_char in "_@={[("
             or (left_char in ".:" and structured and (right_char.islower() or right_char.isdigit()))
-            or (left_char in "-/" and len(left_token) > 1)
+            or (left_char in "-/" and len(left_token) > 1 and left_token[-2:] not in {",-", ".-"})  # a price: "Rp 5.000,-"
             or right_char in ",;)]}"
             or (right_char in "._:@=" and not stacked)
         )
@@ -715,6 +715,10 @@ def _two_numbers(left, right):
     return min(digits) > 1 and 2 * digits[0] >= len(left["text"]) and 2 * digits[1] >= len(right["text"])
 
 
+# A text of a signature block: words, or the dotted line for a name.
+_PAIRED = re.compile(r"[^\W\d_]{3}|^\(?[.\u2026_\s]{6,}\)?$")
+
+
 def _segments(row):
     """Split one text row into cells at gaps wider than a letter height."""
     row = sorted(row, key=lambda w: w["x0"])
@@ -749,6 +753,10 @@ def _aligned_tables(words, bold_rows, mono_rows, min_columns, max_words):
         height = statistics.median(w["bottom"] - w["top"] for w in row)
         cells = _segments(row)
         single = len(cells) == 1
+        labelled = [before["cells"] for before in runs[-1][-20:] if any(cell[2][0] == ":" for cell in before["cells"][1:])]
+        if len(labelled) > 1 and not any(cell[2][0] == ":" for cell in cells) and (
+                not single or cells[0][0] < labelled[0][1][0] - 3):
+            runs.append([])  # "Label : value" lines end before a row or a line of another kind
         if single and all(len(before["cells"]) == 1 for before in runs[-1][-2:]):
             runs.append([])  # three lines in a row without cells are a paragraph
         if runs[-1]:
@@ -784,6 +792,51 @@ def _pairs(words, bold_rows, mono_rows):
         height = statistics.median(w["bottom"] - w["top"] for line in lines for w in line)
         if text.count("\n") > 5 and gaps and statistics.median(gaps) > 2.5 * height and not _is_text_columns(words, box):
             found.append((box, text))
+    return found
+
+
+def _paired_lines(words, mono_rows):
+    """Two or more rows of two short texts far apart, such as the names below a contract, as (bbox, Markdown)."""
+    rows: list[list] = []
+    for word in sorted(words, key=lambda w: w["bottom"]):
+        if rows and word["bottom"] - rows[-1][0]["bottom"] <= 2:
+            rows[-1].append(word)
+        else:
+            rows.append([word])
+    runs: list[list] = [[]]
+    for row in rows:
+        top, bottom = min(w["top"] for w in row), max(w["bottom"] for w in row)
+        height, cells, run = bottom - top, _segments(row), runs[-1]
+
+        def side(cell):
+            """The column whose texts share an edge or the centre with this one."""
+            return next((n for n in (0, 1) if any(min(
+                abs(cell[0] - other[0]), abs(cell[1] - other[1]), abs(cell[0] + cell[1] - other[0] - other[1]) / 2) < 3
+                for before in run[-20:] for other in [before["cells"][n]] if other)), None)
+
+        pair = (len(cells) == 2 and round(bottom) not in mono_rows and cells[1][0] - cells[0][1] > 3 * height
+                and all(cell[3] <= 8 and _PAIRED.search(cell[2]) for cell in cells))
+        near = run and top - run[-1]["bottom"] < 9 * height
+        if pair:
+            if not (near and side(cells[0]) == 0 and side(cells[1]) == 1):
+                runs.append([])
+            runs[-1].append({"top": top, "bottom": bottom, "cells": cells})
+        elif near and len(cells) == 1 and side(cells[0]) is not None and (side(cells[0]) or top - run[-1]["bottom"] < height):
+            run.append({"top": top, "bottom": bottom, "cells": [None, cells[0]] if side(cells[0]) else [cells[0], None]})
+        else:
+            runs.append([])
+    found = []
+    for run in runs:
+        while run and not run[-1]["cells"][1]:
+            run.pop()  # a note below the block
+        if sum(all(row["cells"]) for row in run) < 2:
+            continue
+        cells = [cell for row in run for cell in row["cells"] if cell]
+        x0, top = min(cell[0] for cell in cells) - 1, run[0]["top"] - 0.5
+        x1, bottom = max(cell[1] for cell in cells) + 1, run[-1]["bottom"] + 0.5
+        if sum(cell[3] for cell in cells) == sum(
+                x0 <= (w["x0"] + w["x1"]) / 2 <= x1 and top <= (w["top"] + w["bottom"]) / 2 <= bottom for w in words):
+            found.append(((x0, top, x1, bottom), pipe_table([[cell[2] if cell else "" for cell in row["cells"]] for row in run]).rstrip("\n")))
     return found
 
 
@@ -847,7 +900,16 @@ def _aligned_table(run, min_columns, max_words):
 
     while run and len(run[0]["cells"]) == 1:
         run = run[1:]
-    while len(run[-1]["cells"]) == 1 and not column_of(run[-1]["cells"][0]):
+
+    def stray(cell):
+        """A line below the table: in its first column or none, or in line with no cell of its column."""
+        at = column_of(cell)
+        if at and -2.5 < cell[0] - min(other[0] for other in members[at] if other is not cell) < 2 * run[-1]["height"]:
+            return False  # a value goes on below ": value"
+        return not at or min(abs(a - b) for other in members[at] if other is not cell for a, b in (
+            (cell[0], other[0]), (cell[1], other[1]), ((cell[0] + cell[1]) / 2, (other[0] + other[1]) / 2))) > 2.5
+
+    while len(run[-1]["cells"]) == 1 and stray(run[-1]["cells"][0]):
         run = run[:-1]
     # Baseline steps between rows that have a first cell: the pitch of real rows.
     steps = [b["bottom"] - a["bottom"] for a, b in zip(run, run[1:]) if column_of(b["cells"][0]) == 0]
@@ -863,7 +925,8 @@ def _aligned_table(run, min_columns, max_words):
             crowded += bool(texts[at])
             texts[at] = (texts[at] + " " + cell[2]).strip()
         # A row with no first cell that hugs the row above holds that row's wrapped text.
-        if grid and not texts[0] and row["bottom"] - run[index - 1]["bottom"] < 0.75 * pitch:
+        if grid and not texts[0] and (row["bottom"] - run[index - 1]["bottom"] < 0.75 * pitch
+                                      or len(columns) == 2 and grid[-1][1][:1] == ":" != texts[1][:1]):
             grid[-1] = [_join_lines(old, new) if old and new else old or new for old, new in zip(grid[-1], texts)]
         else:
             grid.append(texts)

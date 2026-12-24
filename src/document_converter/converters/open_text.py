@@ -726,6 +726,7 @@ class OpenText(_Document):
         master = self.styles.chain("paragraph", style)
         self.masters |= {found: True for _, entry in master if (found := entry.get(q("style:master-page-name")))}
         self.phrases(node, paragraph, look)
+        paragraph.props["align"] = int(self.styles.value("paragraph", style, "fo:text-align") == "center")
         shown = [span for span in paragraph.spans if span.html.strip()]
         if len(shown) == 1 and shown[0].html in self.equations and self.place != "cell":
             self.parts[shown[0].html] = f"$${self.equations[shown[0].html]}$$"

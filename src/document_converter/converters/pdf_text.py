@@ -16,7 +16,7 @@ _BULLETS = "•∙▪◦●○■□‣⁃➢➤►✓✔\uf0b7\uf0a7\uf0d8\uf0f
 # [n], (1) / 1. / 1) and a. / a); not initials ("A.") or abbreviations ("no.", "vol.").
 _LIST_MARKER = re.compile(r"^(?:\[\d+\]|[·\-–*]|\(?\d{1,2}[.)]|\(?[a-z][.)])\s")
 _CJK = re.compile("[\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef]")
-_BOLD = re.compile(r"bold|black|heavy|demi|medi(?!um)|cmbx|sfbx|cmssbx", re.I)
+_BOLD = re.compile(r"bold|black|heavy|demi|medi(?!um)|cmbx|sfbx|cmssbx|-\d-[6-9]00$", re.I)
 # Old TeX text fonts name no Unicode for their ligatures; the slots are the same in all of them.
 _TEX_TEXT = re.compile(r"(?:^|\+)cm(?:r|bx|ti|sl|ss)[a-z]*\d", re.I)
 _TEX_LIGATURES = {"(cid:11)": "ff", "(cid:12)": "fi", "(cid:13)": "fl", "(cid:14)": "ffi", "(cid:15)": "ffl"}
@@ -157,8 +157,10 @@ def _finish(markdown):
         left, right = match.groups()
         low = left.lower(), right.lower()
         # Keep the hyphen of a compound; drop the one a line break put inside a word.
+        # "masing-masing", "perundang-undangan": the second part repeats the first.
+        repeats = low[0] == low[1] or any(low[0].endswith(low[1][:size]) for size in range(4, min(len(low[1]), 30) + 1))
         if not left or not right or "".join(low) not in words and (
-            right[0].isupper() or "-".join(low) in compounds or (low[0] in words and low[1] in words)
+            repeats or right[0].isupper() or "-".join(low) in compounds or (low[0] in words and low[1] in words)
         ):
             return left + "-" + right
         return left + right

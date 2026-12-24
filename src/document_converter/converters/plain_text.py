@@ -19,6 +19,7 @@ _ART = re.compile("[\u2500-\u259f]|^\\s*[+|].*[+|]\\s*$")
 _ITEM = re.compile(r"^(?:[\u2022\u00b7\u25aa\u25e6\u2023]\s*|(?:[-*+]|\(?(?:\d{1,3}|[A-Za-z]|[ivxIVX]{1,5})[.)])\s+)(?=\S)")
 _LEADER = re.compile(r"(?<!\.)(?<!\. )(?:\. ?){4,}+\s*\w+$")
 _BULLET = re.compile(r"^[\u2022\u00b7\u25aa\u25e6\u2023]\s*(?=\S)")
+_REFERS = re.compile(r"\b(?:ayat|huruf|angka|nomor|butir|pasal|paragraph|section|article|clause)$", re.I)  # "ayat" / "(1) ..."
 _FIELD = re.compile(r"^\s*[\w ()/.-]{1,40}:(?:\s|$)")
 
 
@@ -199,6 +200,11 @@ def _join(block, width):
             if numbered or above + 1 < indents[index] and below + 1 < indents[index] and len(line) > 40:
                 output[-1] = output[-1].rstrip()
                 output.append("")
-        breaks = not last and not _ITEM.match(lines[index + 1]) and (short[index] or _LEADER.search(line))
+        item = not last and _ITEM.match(lines[index + 1])
+        if item:  # "(1)" and "a." are no list for Markdown, which would run them together
+            breaks = re.match(r"[(A-Za-z]", lines[index + 1]) and not _REFERS.search(line) and (
+                short[index] or _ITEM.match(line) or line.endswith((".", ":", ";")))
+        else:
+            breaks = not last and (short[index] or _LEADER.search(line))
         output.append(line + "  " * bool(breaks) if not _RULE.match(line) else line)
     return output
