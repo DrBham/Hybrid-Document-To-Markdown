@@ -229,7 +229,7 @@ def test_pdf_repairs_structured_wraps_and_stitches_continued_table(tmp_path):
     assert "Partisi total / pemilih ganda" in result.markdown
     assert "Next field" in result.markdown
     assert "## Page 2" not in result.markdown
-    assert any("structured token" in warning for warning in result.warnings)
+    assert any("broken across lines" in warning for warning in result.warnings)
     assert any("table continuations" in warning for warning in result.warnings)
 
 
@@ -267,4 +267,4 @@ def test_pdf_image_is_mapped_into_its_table_cell(tmp_path):
     assert table_start < image < table_end
     assert "data:image/png;base64," in result.markdown
     assert "HYBRIDPAGE" not in result.markdown
-    assert not any("marker unavailable" in warning for warning in result.warnings)
+    assert not any("no clear place" in warning for warning in result.warnings)

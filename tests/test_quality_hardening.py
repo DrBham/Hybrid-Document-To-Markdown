@@ -161,7 +161,7 @@ def test_pdf_pixel_budget(tmp_path):
     for mode in ("pages", "images"):
         extractor = DocumentImageExtractor(options=ConversionOptions(max_page_pixels=10, pdf_mode=mode))
         assert extractor.extract(source, tmp_path / mode) == ()
-        assert "max_page_pixels" in extractor.warnings[0]
+        assert "too large" in extractor.warnings[0]
 
 
 def test_pdf_oversized_image_keeps_text(tmp_path):

@@ -719,8 +719,7 @@ class LayoutPdfConverter:
         )
         if repaired:
             warnings.append(
-                f"Repaired {repaired} structured token wrap(s) inside PDF table cells; "
-                "verify source values."
+                f"{repaired} word(s) or number(s) broken across lines in table cells were joined. Check them."
             )
         if joined:
             warnings.append(
@@ -798,8 +797,7 @@ class LayoutPdfConverter:
             warnings.append("No text was found in this file.")
         if counts["two_column_pages"]:
             warnings.append(
-                f"Detected multiple text columns on {counts['two_column_pages']} PDF page(s) from page "
-                "geometry; review the reading order for irregular layouts."
+                f"{counts['two_column_pages']} page(s) have several columns. Check that their text is in the right order."
             )
         markdown = _finish("\n\n".join(sections))
         unmapped = len(re.findall(r"\(cid:\d+\)", markdown))

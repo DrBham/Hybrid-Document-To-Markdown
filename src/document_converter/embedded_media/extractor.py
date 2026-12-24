@@ -215,7 +215,7 @@ class DocumentImageExtractor:
                                 continue
                             width, height = obj.get_px_size()
                             if width * height > self.options.max_page_pixels:
-                                self.warnings.append(f"{label} exceeds max_page_pixels and was left out.")
+                                self.warnings.append(f"{label} is too large and was left out.")
                                 continue
                             left, bottom, right, top = obj.get_bounds()
                             if right - left < 5 and top - bottom < 5:
@@ -269,7 +269,7 @@ class DocumentImageExtractor:
                         continue
                     width, height = page.get_size()
                     if math.ceil(width * 2) * math.ceil(height * 2) > self.options.max_page_pixels:
-                        self.warnings.append(f"PDF page {page_index + 1} exceeds max_page_pixels; its image was left out.")
+                        self.warnings.append(f"PDF page {page_index + 1} is too large to show as a picture.")
                         continue
                     bitmap = page.render(scale=2)
                     picture = bitmap.to_pil()

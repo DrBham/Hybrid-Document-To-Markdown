@@ -32,6 +32,8 @@ MIME_TYPES = {
 
 
 _RESERVE = 64 * 1024  # room for the names of the pictures
+_PDF_NOTE = "Drawings made of lines, such as charts, are not in the result. Compare tables and the order of the text with the PDF."
+_NO_PLACE = "Some pictures have no clear place in the text. They are at the end."
 _NO_ROOM = "The Markdown file reached its size limit: the pictures that did not fit are named in their place."
 
 
@@ -73,9 +75,7 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
         if base_result.inline_images or base_result.page_media_slots or base_result.replaced_images or (file_path.suffix.lower() == ".xlsx" and self.options.sheets):
             return self._place_media(file_path, base_result)
         if file_path.suffix.lower() == ".pdf":
-            if self.options.pdf_mode == "images":
-                warnings.append("PDF image extraction may re-encode images and omit masks/vector artwork; use pages mode for page appearance.")
-            warnings.append("PDF reading order and complex tables require source review.")
+            warnings.append(_PDF_NOTE)
         with TemporaryDirectory(prefix="hybrid-document-media-") as temporary:
             images = self._extractor.extract(file_path, Path(temporary))
             warnings.extend(getattr(self._extractor, "warnings", ()))
@@ -96,7 +96,7 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
         markdown = base_result.markdown
         if sections:
             if self.options.media_placement == "context":
-                warnings.append("Source media has no verified inline position; preserved in appendix.")
+                warnings.append(_NO_PLACE)
             separator = "" if markdown.endswith("\n\n") else (
                 "\n" if markdown.endswith("\n") else "\n\n"
             )
@@ -190,7 +190,7 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
                     rendered = render(data, mime, image.context)
                     appendix.append(rendered)
                     if self.options.media_placement == "context":
-                        warnings.append("Additional source media has no verified inline position; preserved in appendix.")
+                        warnings.append(_NO_PLACE)
 
             used_positions = set()
             places = defaultdict(list)  # by page, and by page and corner in steps of 4 points
@@ -236,7 +236,7 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
             ]
             if remaining:
                 appendix.extend(remaining)
-                warnings.append("PDF image page marker unavailable; preserved in appendix.")
+                warnings.append(_NO_PLACE)
 
         if appendix or definitions:
             separator = "" if markdown.endswith("\n\n") else ("\n" if markdown.endswith("\n") else "\n\n")
@@ -251,5 +251,5 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
         if len(markdown.encode("utf-8")) > self.options.max_output_bytes:
             raise UnsupportedSource(TOO_LARGE)
         if file_path.suffix.lower() == ".pdf" and self.options.pdf_mode == "images":
-            warnings.append("PDF images may be re-encoded and omit masks/vector artwork; use pages mode for page appearance.")
+            warnings.append(_PDF_NOTE)
         return ConversionResult(result.source_path, result.source_format, markdown, tuple(dict.fromkeys(warnings)))

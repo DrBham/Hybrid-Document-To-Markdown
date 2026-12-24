@@ -283,7 +283,7 @@ def test_unmatched_pdf_bbox_falls_back_without_losing_image(tmp_path):
 
     assert "TOKEN" not in result.markdown
     assert base64.b64encode(image.read_bytes()).decode() in result.markdown
-    assert any("marker unavailable" in warning for warning in result.warnings)
+    assert any("no clear place" in warning for warning in result.warnings)
 
 
 def test_text_that_only_looks_like_a_picture_stays_text(tmp_path):
