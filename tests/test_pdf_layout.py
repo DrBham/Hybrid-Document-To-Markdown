@@ -513,3 +513,50 @@ def test_a_space_drawn_over_the_next_letter_does_not_cut_a_word():
 
     assert order(4.9, 4.7) == "on "  # kerned: the letters touch
     assert order(6.5, 6) == "o n"  # a scan's text layer: the words stand apart
+
+
+def test_the_border_of_a_page_does_not_frame_a_table(tmp_path):
+    border = ["24 24 547 744 re S"]
+    intro = lines(72, 700, "Please circle a number at a point which best describes the way in", "which you see yourself in comparison to others.", size=10)
+    scale = [command for n, (low, high) in enumerate((("Inferior", "Superior"), ("Left out", "Accepted"), ("Weaker", "Stronger"),
+                                                       ("Different", "Same"), ("Untalented", "More talented")))
+             for command in cells(560 - 30 * n, (80, low), *((150 + 25 * k, str(k + 1)) for k in range(10)), (420, high))]
+    markdown = markdown_of(tmp_path, border + intro + scale).markdown
+    assert "best describes the way in which you see yourself in comparison to others.\n" in markdown
+    assert "| Left out | 1 | 2 |" in markdown
+
+
+def test_headings_with_numbers_beside_another_column_are_no_table(tmp_path):
+    prose = "words of a paragraph that fills the whole column of the page"
+    commands = lines(40, 740, *[prose] * 12, size=9, step=12.5) + lines(320, 740, *[prose] * 14, size=9, step=10)
+    left, right = 740 - 12.5 * 12, 740 - 10 * 14
+    commands += [text(40, left - 10, "end of the last paragraph.", 9), text(332, left - 10, "pp. 141-177.", 9)]
+    commands += [text(320, left - 20, "Broughton, M., 2009. Music and movement: an", 9), text(332, left - 30, "investigation of gesture in music and", 9),
+                 text(40, left - 30, "4.3.", 9), text(80, left - 30, "Experiment 2", 9), text(332, left - 40, "communicating expression to an audience.", 9),
+                 text(40, left - 50, "4.3.1.", 9), text(80, left - 50, "Participants", 9), text(332, left - 50, "Music 37, 137-153.", 9)]
+    commands += lines(40, left - 62.5, *[prose] * 12, size=9, step=12.5) + lines(320, left - 60, *[prose] * 14, size=9, step=10)
+    markdown = markdown_of(tmp_path, commands).markdown
+    assert "| ---" not in markdown and markdown.index("Participants") < markdown.index("Broughton")
+
+
+def test_the_last_word_of_a_long_label_stays_in_its_column(tmp_path):
+    reasons = ["It was late", "Nobody told me", "I thought that I was too old for any of it", "My money was gone", "The office had closed",
+               "I thought that I could not get any of it so soon before without getting", "Somebody else needed it more", "Weather",
+               "I forgot about it", "There were no seats", "A friend was ill", "Other"]
+    commands = [rule(730), "0.5 Tw", *cells(718, (50, "Reason"), (422, "Total"), (500, "Share")), rule(712)]  # wide spaces
+    for n, label in enumerate(reasons):
+        commands += cells(698 - 14 * n, (50, label), (422, str(n + 10)), (500, str(n + 40)))
+    markdown = markdown_of(tmp_path, commands + [rule(530)]).markdown
+    assert "so soon before without getting | 15 | 45 |" in markdown
+
+
+def test_a_title_beside_small_print_is_no_pair(tmp_path):
+    commands = [text(40, 700, "Motion software", 24), text(380, 697, "Features", 9), text(40, 660, "Simple programs", 24), text(380, 657, "Languages", 9)]
+    assert "| ---" not in markdown_of(tmp_path, commands + lines(40, 600, "Some words about it all.", size=10)).markdown
+
+
+def test_white_boxes_behind_the_lines_of_pasted_text_are_no_rows(tmp_path):
+    boxes = ["1 1 1 rg", *(f"40 {696 - 16 * n} 270 16 re f" for n in range(3)), "0 0 0 rg 5.5 Tw"]  # justified: wide spaces
+    markdown = markdown_of(tmp_path, boxes + lines(42, 700, "European studies of caffeine in the", "anaerobic power of the young men",
+                                                   "increases with the daily dose and", size=10, step=16)).markdown
+    assert "| ---" not in markdown and "European studies of caffeine in the" in markdown

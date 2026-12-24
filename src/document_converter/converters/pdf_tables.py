@@ -342,7 +342,7 @@ def _row_rule_grids(page, words, strips):
         yield [(x0, top, x1, bottom) for top, bottom, _held in bands for x0, x1 in zip(edges, edges[1:])]
 
 
-def _open_tables(page, words):
+def _open_tables(page, drawn, words):
     """Tables framed by horizontal rules alone, as (bbox, Markdown, columns): books, papers and reports set them so."""
     from .pdf_regions import _is_text_columns
 
@@ -390,11 +390,16 @@ def _open_tables(page, words):
         if run:
             found.append((run, x0, x1))
     tables = []
+    visible = {round(e["top"]) + step for e in drawn.edges if e["orientation"] == "h" for step in (-1, 0, 1)}
     upright = [(round(e["x0"]), e["top"], e["bottom"]) for e in page.edges if e["orientation"] == "v" and e["bottom"] - e["top"] > 5]
     for run, x0, x1 in (part for run, x0, x1 in found for part in _tables_in_frame(run, x0, x1)):
         while len(run) > 1 and (all(len(_pieces(line)) == 1 for line in run[0][2]) or _CAPTION.match(run[0][2][0][0]["text"])):
             run = run[1:]  # a title between rules
         top, bottom = run[0][0], run[-1][1]
+        if len(run) == 1 and bottom - top > 0.6 * page.height:
+            continue  # the border of the page, or its head and foot rule
+        if sum(round(y) in visible for y in {y for band in run for y in band[:2]}) < 2:
+            continue  # white boxes behind the lines of pasted text
         inside = [w for w in words if top < (w["top"] + w["bottom"]) / 2 < bottom]
         if any(w["x0"] < side - 3 and w["x1"] > side + 3 for side in (x0, x1) for w in inside):
             continue  # the rules do not frame the text
@@ -576,7 +581,8 @@ def _framed_table(bands, short, sides=()):
             for before, word in zip(piece, piece[1:]):
                 gap = word["x0"] - before["x1"]
                 if not header and gap > 0.3 * (word["bottom"] - word["top"]) and any(
-                    before["x1"] - 1 <= a and b <= word["x0"] + 1 or before["x1"] <= (a + b) / 2 <= word["x0"] for a, b in gutters
+                    before["x1"] - 1 <= a and b <= word["x0"] + 1 or before["x1"] <= (a + b) / 2 <= word["x0"] and word["x1"] > b
+                    for a, b in gutters  # a word inside the gap ends a long label
                 ):
                     parts.append([word])
                 else:
@@ -814,7 +820,9 @@ def _paired_lines(words, mono_rows):
                 abs(cell[0] - other[0]), abs(cell[1] - other[1]), abs(cell[0] + cell[1] - other[0] - other[1]) / 2) < 3
                 for before in run[-20:] for other in [before["cells"][n]] if other)), None)
 
+        sizes = [w["bottom"] - w["top"] for w in row]  # a title beside small print is no pair
         pair = (len(cells) == 2 and round(bottom) not in mono_rows and cells[1][0] - cells[0][1] > 3 * height
+                and max(sizes) < 1.4 * min(sizes)
                 and all(cell[3] <= 8 and _PAIRED.search(cell[2]) for cell in cells))
         near = run and top - run[-1]["bottom"] < 9 * height
         if pair:
@@ -953,7 +961,7 @@ def _table_blocks(page, number, words, counts, options):
     """The ruled tables of a page as blocks, and those with horizontal rules only as (bbox, Markdown)."""
     drawn = _without_white(page)
     detected_tables = _ruled_tables(page, drawn, words)
-    framed = _open_tables(_without_white(page, 40), words)
+    framed = _open_tables(_without_white(page, 40), drawn, words)
     if sum(len(table.cells) for table, _nested in detected_tables) > options.max_cells:
         raise ValueError("PDF tables exceed max_cells on a page")
     table_blocks: list[_TableBlock] = []

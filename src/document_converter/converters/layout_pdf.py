@@ -12,7 +12,9 @@ from ..core import progress
 from ..core.models import ConversionResult, PageMediaSlot, UnsupportedSource
 from ..core.serialization import fenced
 from .office_package import DAMAGED
-from .pdf_regions import _column_boxes, _is_text_columns, _line_numbers, _page_turn, _sideways_lines, _slanted, _turned_back
+from .pdf_regions import (
+    _column_boxes, _crosses_columns, _is_text_columns, _line_numbers, _page_turn, _sideways_lines, _slanted, _turned_back,
+)
 from .pdf_scans import fills_page, is_scan, read_scan
 from .pdf_speed import pdfplumber, read_objects, unlocked
 from .pdf_tables import _aligned_tables, _paired_lines, _pairs, _render_table, _stitch_continued_tables, _table_blocks, _TableBlock
@@ -551,7 +553,8 @@ class LayoutPdfConverter:
 
         # Across the page first: column detection would cut such a table in two. Long
         # cells there are more likely the columns of the page.
-        unruled = [table for table in _aligned_tables(words, bold_rows, mono_rows, 3, 5) if not _is_text_columns(words, table[0])]
+        unruled = [table for table in _aligned_tables(words, bold_rows, mono_rows, 3, 5)
+                   if not _is_text_columns(words, table[0]) and not _crosses_columns(words, table[0])]
         aligned += unruled
         taken.extend(bbox for bbox, _text in unruled)
         words = free(words)

@@ -242,6 +242,25 @@ def _is_text_columns(words, bbox):
     return running >= 2
 
 
+def _crosses_columns(words, bbox):
+    """Whether a suspected table only joins lines of two columns of prose that run on above and below it."""
+    x0, top, x1, bottom = bbox
+    inside = [w for w in words if x0 <= (w["x0"] + w["x1"]) / 2 <= x1 and top <= (w["top"] + w["bottom"]) / 2 <= bottom]
+    reach = 15 * statistics.median(w["bottom"] - w["top"] for w in inside)
+    near = [w for w in words if top - reach < (w["top"] + w["bottom"]) / 2 < bottom + reach]
+    left, right = min(w["x0"] for w in near) - 1, max(w["x1"] for w in near) + 1
+    sides = [box for box in _column_boxes(near, left, right, top - reach, bottom + reach)
+             if box[2] <= top and bottom <= box[3] and box[1] - box[0] < 0.7 * (right - left) and box[0] < x1 and x0 < box[1]]
+    if len(sides) < 2 or not all(_is_prose(_side_lines(
+            [w for w in near if a <= (w["x0"] + w["x1"]) / 2 < b and not top <= (w["top"] + w["bottom"]) / 2 <= bottom]))
+            for a, b, *_rest in sides):
+        return False
+    rows: dict[int, set] = {}
+    for w in inside:
+        rows.setdefault(round(w["bottom"] / 2), set()).add(sum(box[0] <= (w["x0"] + w["x1"]) / 2 for box in sides))
+    return sum(len(row) > 1 for row in rows.values()) < 0.8 * len(rows)  # a real table has cells on both sides
+
+
 def _slanted(char):
     a, b = abs(char["matrix"][0]), abs(char["matrix"][1])
     return min(a, b) > 0.2 * max(a, b)
