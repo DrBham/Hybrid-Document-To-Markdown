@@ -4,9 +4,9 @@
 
 # Hybrid Document to Markdown
 
-A Windows desktop app that converts local documents into one clean Markdown file, with images kept inside.
+A Windows desktop app that turns Word, PDF, Excel, PowerPoint, mail, scans, and other files into Markdown text, on your own computer.
 
-[![Tests](https://img.shields.io/badge/tests-303%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
+[![Tests](https://img.shields.io/badge/tests-1036%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
 [![Python](https://img.shields.io/badge/python-3.13-3776AB?style=flat-square&logo=python&logoColor=white)](#-run-from-source)
 [![PySide6](https://img.shields.io/badge/PySide6-6.12-41CD52?style=flat-square&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Release](https://img.shields.io/github/v/release/DrBham/Hybrid-Document-To-Markdown?include_prereleases&style=flat-square&color=B59A68)](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases)
@@ -16,64 +16,198 @@ A Windows desktop app that converts local documents into one clean Markdown file
 </div>
 
 <p align="center">
-  <img src="docs/images/app-window.png" alt="The app after converting two Word files: the format list on the left marks DOCX, the queue shows one row as Converted and one as Converted with warnings, and the Markdown tab shows the resulting heading, numbered list, and table" width="900">
+  <img src="docs/images/window-result.png" alt="The window after converting seven files: the list on the left shows five files as Converted, one as 2 to check, and a locked PDF that asks for its password; the pane on the right shows the Markdown of a Word file with headings, a numbered list, and a table; the gold key at the bottom says Save 6 files" width="900">
 </p>
 
 ## 💡 In plain words
 
-You give the app a document, for example a Word report with a table and a photo. It gives back one text file in Markdown, a simple format that AI chat tools and note apps read well. The text, headings, tables, and pictures stay together in that one file. Everything happens on your own computer, so the document never leaves it.
+You give the app a document, for example a Word report with a table and a photo, or a scanned letter. It writes the same content into one text file in Markdown, a simple format that note apps, wikis, and chat tools can read. Headings, lists, tables, and pictures stay. All of this happens on your own computer: there is no account, and nothing is sent to the internet.
 
-## 🔎 Overview
+## ✨ Features
 
-Hybrid Document to Markdown turns Word, PDF, Office, web, and text files into Markdown that people and LLMs can read. It runs entirely on your computer, with no cloud service, account, or API key. Each document becomes one `.md` file, and its images travel inside that file as Base64.
+- Reads files with 50 different extensions, from Word, PDF, Excel, and PowerPoint to e-mail, e-books, and Office files from the 1990s. Microsoft Office is not needed.
+- Reads the printed text in scans and pictures without internet, and keeps the picture so that you can compare.
+- Keeps headings, numbered lists, tables, footnotes, links, comments, and Word equations.
+- Converts files inside files, such as a sheet in a Word document or an attachment of a mail, up to 50 for each document.
+- Takes whole folders and any mix of file types in one list. A file that fails does not stop the others.
+- Shows the result before you save it, and names the places that are worth a look.
+- Saves pictures inside the Markdown file or in a folder beside it.
+- Opens a locked PDF with its password, typed in its row. The password is not kept.
+- Leaves out hidden sheets, slides, and text, and tells you what it left out.
 
 > [!NOTE]
 > This is an independent portfolio project, not affiliated with Microsoft. Its Word equation support is adapted from [Microsoft MarkItDown](https://github.com/microsoft/markitdown) (MIT license).
 
-## ✨ Features
-
-- One self-contained `.md` file per document, with images embedded as Base64.
-- Headings, numbered lists, tables, footnotes, and Word equations (as LaTeX) carry over when the source defines them.
-- Batches of same-type files convert together, and one failed file does not stop the rest.
-- Hidden sheets, slides, and text are left out, with a warning that names what was skipped.
-- Content outside the main text is kept: PDF links, form values, and comments; Excel formula results, links, comments, and chart titles; Word headers, footers, and comments; PowerPoint links.
-- Each file in the queue shows its own progress and status, and counters at the top track files, conversions, warnings, and saves.
-- A preview shows the Markdown, any warnings, and file details before you copy or save it.
-- Each conversion runs in a separate process, so the window stays responsive a stuck file times out after 120 seconds, and a file that needs more than 2 GiB of memory stops with a clear message.
-
 ## ⬇️ Download
 
-The portable build runs on 64-bit Windows 10 or 11 and needs no Python. Current version: **0.1.0-beta.6** (beta).
+The app is a zip file that needs no installation and no Python. It runs on 64-bit Windows 10 (version 1809 or later) and Windows 11, on screens from 1024 x 600. Current version: **0.1.0-beta.7** (beta).
 
-1. Open [v0.1.0-beta.6](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases/tag/v0.1.0-beta.6), or the [list of all releases](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases), and download `HybridDocToMarkdown-<version>-windows-x64.zip` (about 87 MB).
-2. Extract the zip to any folder (about 195 MB).
+1. Open [v0.1.0-beta.7](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases/tag/v0.1.0-beta.7), or the [list of all releases](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases), and download `HybridDocToMarkdown-0.1.0-beta.7-windows-x64.zip` (about 47 MB).
+2. Extract the zip to any folder (about 101 MB).
 3. Run `HybridDocToMarkdown.exe` inside the extracted `HybridDocToMarkdown` folder.
 
 > [!IMPORTANT]
 > The app is not code-signed yet, so Windows SmartScreen may say it "protected your PC". Choose **More info**, then **Run anyway**.
 
-To check that the download is intact, compare its hash with the `.sha256` file on the release page:
+If you use an older version, please replace it. In v0.1.0-beta.6, a prepared PDF could make Windows sign in to a stranger's server with your account, and the versions before it use the same PDF library. The [changelog](CHANGELOG.md) has the details.
+
+To check that the download is intact, also download the `.sha256` file from the release page. In File Explorer, hold **Shift**, right-click an empty spot in the download folder, choose **Open in Terminal** or **Open PowerShell window here**, and run:
 
 ```powershell
-Get-FileHash .\HybridDocToMarkdown-<version>-windows-x64.zip -Algorithm SHA256
+$zip = "HybridDocToMarkdown-0.1.0-beta.7-windows-x64.zip"; (Get-FileHash $zip).Hash -eq (Get-Content "$zip.sha256").Split()[0]
 ```
+
+`True` means that the file is complete and unchanged. After `False`, delete it and download it again.
+
+## 🔬 Try it
+
+These four scenarios take about 10 minutes and use your own files. The results were checked on 2026-12-24 by driving the window from a script, off screen, with real conversions. Dragging files, the file dialogs, and **Open folder** were not part of that run.
+
+### Scenario 1: Convert a few documents and save them
+
+1. Drag three documents onto the window, for example a Word file, an Excel file, and a CSV file. **Add files** and **Add folder** do the same.\
+   ✅ The headline says *3 files to convert*, and every row in **Quest log** says *Waiting*.
+2. Click the gold key **Convert 3 files**.\
+   ✅ Each row changes to *Converted*, or to *1 to check* when a place is worth a look. The headline says *3 files converted*.
+3. Click a row.\
+   ✅ The **Markdown** tab on the right shows the text of that file.
+4. Look at **Save to** at the bottom. The folder is `Documents\Markdown Output`; **Change** picks another one.
+5. Click **Save 3 files**.\
+   ✅ The headline says *Quest complete*, the rows say *Saved*, and the gold key becomes **Open folder**.
+6. Click **Open folder**.\
+   ✅ Windows Explorer shows one `.md` file for each document.
+
+### Scenario 2: Read a scan
+
+1. Click **New batch** to empty the list. Add a picture of a printed page, such as a `.png` or `.jpg` file, or a scanned PDF.
+2. Click **Convert 1 file**.\
+   ✅ The row says *1 to check*, or *2 to check* for a PDF. The **Markdown** tab shows the text of the page and the picture itself.
+3. Open the **To check** tab.\
+   ✅ It says that the page was read by text recognition, and asks you to check names, numbers, and amounts against the picture.
+4. Click **Text only**, beside **Copy**.\
+   ✅ The text is on your clipboard. A note such as *[Picture: Page 1]* stands where a picture was.
+
+### Scenario 3: Open a locked PDF
+
+1. Add a PDF that needs a password, and click **Convert 1 file**.\
+   ✅ The row says *Failed* and *Needs a password*, and a field opens in it.
+2. Type the password and press **Enter**.\
+   ✅ The headline says *1 file converted*. If the password was wrong, the row says *Wrong password*, and you can type it again.
+
+<p align="center">
+  <img src="docs/images/window-password.png" alt="A locked PDF is selected: its row says Failed and Needs a password, with a field and the key Unlock; the pane on the right explains what happened and offers the keys Enter password and Remove" width="760">
+</p>
+
+### Scenario 4: Keep pictures in a folder
+
+1. Add a document with pictures and convert it.
+2. Click **Pictures inside** at the bottom and choose **In a folder beside the file**.\
+   ✅ The key now says **Pictures beside**.
+3. Click **Save 1 file**.\
+   ✅ For `report.docx`, the output folder has `report.md` and a folder `report_files` with `image1.png`.
+
+### Example result
+
+A Word file with a heading, a paragraph, a numbered list, a table, and an equation becomes this Markdown:
+
+```markdown
+# Quarterly results
+
+Revenue grew in every region.
+
+1. North
+2. South
+
+| Region | Growth |
+| --- | --- |
+| North | 12% |
+
+Growth rate: $\frac{new}{old}$
+```
+
+### If something goes wrong
+
+| What you see | What to do |
+|---|---|
+| Windows says "Windows protected your PC" | Choose **More info**, then **Run anyway**. The app is not code-signed yet. |
+| A row says *Failed* | Click it. The tab **What happened** gives the reason and the next step. |
+| A row says *2 to check* | The file is converted. The tab **To check** says what is worth a look. PDF files nearly always have such notes, because their reading order and tables can be read in more than one way. |
+| *Needs a password. Add a copy without one.* | The app unlocks PDF files only. Save a copy without the password in Word, Excel, or PowerPoint, and add that. |
+| *Stopped: no progress for a long time.* | The file gave no new page for 120 seconds, or longer on a slow computer. Open it in its own program, save a new copy, and add that. |
+| The text of a scan has mistakes | Compare it with the picture. A straight and sharp scan of printed text gives the best result. |
+| *Files with these names exist* | Choose **Replace**, **Save only new names**, or **Cancel**. |
+
+To start over, click **Clear all**. Saved files stay in the output folder until you delete them.
+
+## 🗂️ Supported formats
+
+| Kind | File types | What carries over |
+|---|---|---|
+| Word | `.docx` `.docm` `.dotx` `.dotm` `.doc` `.dot` | Headings, list numbers, tables, equations, notes, comments, pictures |
+| PDF | `.pdf` | Text in reading order, tables, links, form values, comments, pictures, printed text of scanned pages |
+| PowerPoint | `.pptx` `.pptm` `.ppsx` `.ppsm` `.potx` `.potm` `.ppt` `.pps` `.pot` | Slide text, nested lists, tables, speaker notes, chart data, pictures |
+| Excel | `.xlsx` `.xlsm` `.xltx` `.xltm` `.xlsb` `.xls` `.xlt` | Cells as Excel shows them, formulas, links, comments, pictures |
+| OpenDocument | `.odt` `.ods` `.odp` | The same as Word, Excel, and PowerPoint |
+| Rich text | `.rtf` | Text, headings, lists, tables, notes, pictures |
+| Web pages | `.html` `.htm` `.xhtml` `.mht` `.mhtml` | Text, headings, lists, tables, links, code |
+| E-mail | `.eml` `.msg` | Subject, sender, recipients, date, text, and attachments of the kinds in this table |
+| E-books | `.epub` `.fb2` | Chapters, notes, pictures |
+| Scans and pictures | `.png` `.jpg` `.jpeg` `.tif` `.tiff` `.bmp` `.webp` `.gif` | The printed text and the picture |
+| Notebooks | `.ipynb` | Text, code, and saved results |
+| Text and tables | `.txt` `.csv` `.tsv` | The same words; line breaks and columns stay, and tables become Markdown tables |
+| Data | `.json` `.xml` | The content as it is, in a code block |
+
+Files of Word 2 to 2003, Excel 2 to 2003, and PowerPoint 97 to 2003 are included. The app looks at the content of a file as well as its name, so a web page that was saved as `.xls` is read as a web page.
+
+## 🧭 Usage
+
+The gold key at the bottom right is always the next step: convert, save, open the folder. These shortcuts do the same work from the keyboard, and **Tab** reaches every part of the window.
+
+| Keys | What they do |
+|---|---|
+| **Ctrl+O**, **Ctrl+Shift+O** | Add files, add a folder |
+| **Ctrl+Enter** | Press the gold key |
+| **Ctrl+S** | Save everything that is converted |
+| **F5** | Try the failed files again |
+| **Delete** | Remove the selected files from the list; the documents stay where they are |
+
+- **Cancel** stops the work. Files that are done stay done, and the others wait for the next **Convert**.
+- The torch at the bottom left switches the effects off and on. They start switched off when Windows has its animations off.
+- The app asks before it replaces a file, and before it closes or clears results that are not saved.
 
 ## 🔒 Privacy and trust
 
-- **No network use.** The app opens no network connections. Conversion runs in a separate process that blocks Python network access, and links or remote images inside documents are never fetched.
-- **No hidden script in the output.** Text in a document that looks like an HTML tag, such as `<script>`, is written as `\<script>`, so a Markdown viewer shows it instead of running it. Event handlers and `javascript:` links are removed from HTML kept for complex tables.
-- **Your files stay where you put them.** The app reads only the files you add, writes Markdown only when you press **Save Markdown**, and deletes the worker's temporary files after each conversion.
-- **Built in public.** From v0.1.0-beta.2 on, each release is built by [GitHub Actions](.github/workflows/release.yml) from the tagged source, tested, smoke-tested as a packaged app, and published with a signed build-provenance attestation.
+- **No network use.** The app opens no network connection. Links, pictures on the web, and linked files in a document are never opened, and the process that reads documents blocks Python network access.
+- **No hidden script in the output.** Text in a document that looks like an HTML tag, such as `<script>`, is written as `\<script>`, so a Markdown viewer shows it and does not run it. Pictures on the web become links, so opening the result contacts no server. The app removes location, camera, and author data from photos.
+- **Your files stay where you put them.** The app reads only the files you add and writes Markdown only when you press **Save**. While it works, temporary copies are in the TEMP folder of your Windows user, for a locked PDF also an unlocked copy. The app deletes them, at the latest when it closes or, after a crash, at the next start. The password itself is never written to the disk.
+- **Two settings are remembered** in the Windows registry, where programs keep their settings: where pictures go, and whether the effects are on.
+- **Built in public.** From v0.1.0-beta.2 on, [GitHub Actions](.github/workflows/release.yml) builds each release from the tagged source, runs the tests, tries the finished app, and publishes a signed record of the build.
 
-To confirm a download came from that workflow, use the [GitHub CLI](https://cli.github.com/):
+To confirm that a download came from that workflow, use the [GitHub CLI](https://cli.github.com/):
 
 ```powershell
-gh attestation verify .\HybridDocToMarkdown-<version>-windows-x64.zip --repo DrBham/Hybrid-Document-To-Markdown
+gh attestation verify .\HybridDocToMarkdown-0.1.0-beta.7-windows-x64.zip --repo DrBham/Hybrid-Document-To-Markdown
 ```
+
+## ⚠️ Limitations
+
+> [!WARNING]
+> Text recognition makes mistakes. On 40 scanned test pages it found 93.7 % of the words, on forms 81 %. Handwriting and poor photos are worse. Always compare names and amounts with the picture.
+
+- Text recognition knows Latin and Greek letters, Chinese, and Japanese. Other scripts, such as Arabic and Cyrillic, are not read. It needs a processor with SSE4.1; without it, scans keep their picture and get a note.
+- Tables in PDF files need a look. On 188 benchmark pages, 634 of 1,020 checks of tables pass.
+- Locked Word, Excel, PowerPoint, and OpenDocument files, and e-books with copy protection (DRM), cannot be opened.
+- Files attached to a PDF are named in the result, not converted.
+- A file that makes no progress for 120 seconds is stopped; a slow computer gets more time.
+- Files over 100 MB, PDF files over 500 pages, and workbooks over 1,000,000 cells are refused. Split them first.
+- One conversion may use half of the installed memory, at least 768 MB and at most 2 GB. These limits were tested on a fast computer, not yet on an old one with 2 GB.
+- A Markdown file with its pictures inside is about one third larger than the pictures alone, and some viewers do not show them. **Pictures beside** avoids both.
+- A code sample in a text file can show `\<div>` instead of `<div>` when it stands inside a line.
+- The window is in English. To remove the app, delete its folder.
 
 ## 🚀 Run from source
 
-You need Windows 10 or 11, Python 3.13, and Git. Dependencies are installed locally and are not stored in this repository.
+This part is for developers. You need Windows 10 or 11, Python 3.13, and Git. Dependencies are installed locally and are not stored in this repository.
 
 1. Clone the repository:
 
@@ -109,98 +243,11 @@ You need Windows 10 or 11, Python 3.13, and Git. Dependencies are installed loca
    python -m document_converter
    ```
 
-   The window from the screenshot above opens.
+   The window from the first picture opens with an empty list.
 
-5. Drop a document onto the window, press **Convert files**, and then **Save Markdown**.
+5. Drop a document onto the window, click **Convert 1 file**, and then **Save 1 file**.
 
 `requirements.txt` pins the tested versions. `requirements.in` lists the direct dependencies.
-
-## 🔬 Try it
-
-These scenarios take about 10 minutes and use two Word documents of your own (any `.docx` files) plus one `.csv` file. Every result below was checked on 2026-12-15 by driving the app's window from a script, off screen, with real conversions.
-
-### Scenario 1: Convert Word documents and save the Markdown
-
-1. In **Formats** on the left, click **DOCX**.
-   ✅ The dashed drop strip reads *Drop .DOCX files here, or*.
-2. Click **Choose files** and pick your two `.docx` files. You can also drop them onto the drop strip.
-   ✅ **Quest log** shows *2 files selected · .DOCX batch*, both rows say *Pending*, and the **DOCX** button shows *2*.
-3. Click **Convert files**.
-   ✅ Each row moves from *Pending* to *Converting* to *Converted* (or *Converted with warnings*) as its file finishes. A notice says *Converted 2 files — ready to save*, the **converted** counter at the top reads *2*, and the **Markdown** tab shows the first file.
-4. Check the folder field under the preview, or click **Folder** to pick another one. The default is `Documents\Markdown Output`.
-5. Click **Save Markdown**.
-   ✅ Both rows change to *Saved*, a notice says *Saved 2 files to …*, the **saved** counter reads *2*, and the folder now holds one `.md` file per document.
-
-### Scenario 2: Review a result and copy it
-
-1. Click a row in **Quest log**.
-   ✅ The **Markdown** tab shows that file's Markdown, and the **Details** tab lists its size, status, output name, and line count.
-2. If the row says *Converted with warnings*, click the yellow **1 warning** chip under the preview.
-   ✅ The **Warnings · 1** tab opens and lists the notes, for example *Hidden Word text was skipped*. Warnings are not errors; the file is saved normally.
-3. Click **Copy**.
-   ✅ The button shows *Copied!* for a moment, and the full Markdown is on your clipboard, ready to paste into a chat or note.
-
-### Scenario 3: One file type per batch
-
-1. Drop a `.docx` file and a `.csv` file onto the drop strip at the same time.
-   ✅ A message explains that dropped files use different formats and asks for one file type per batch.
-2. Click **Clear all**.
-   ✅ The list empties and reads *0 files selected*, ready for a new batch.
-
-### Example result
-
-A Word file with a heading, a paragraph, a numbered list, a table, and an equation becomes this Markdown:
-
-```markdown
-# Quarterly results
-
-Revenue grew in every region.
-
-1. North
-2. South
-
-| Region | Growth |
-| --- | --- |
-| North | 12% |
-
-Growth rate: $\frac{new}{old}$
-```
-
-### If something goes wrong
-
-| Symptom | Fix |
-|---|---|
-| Windows shows "Windows protected your PC" | The app is not code-signed yet. Choose **More info**, then **Run anyway**. |
-| *Dropped files use different formats* | Add one file type per batch; click **Clear all** before switching types. |
-| The file picker does not show your files | Click the matching format under **Formats** first; dropping files works for any supported type. |
-| A scanned PDF gives images but no text | The app does not read text from pictures (no OCR). |
-| A row says *Failed* | Click it to read the reason. Encrypted, damaged, or over-100 MiB files cannot be converted. |
-
-To start over, click **Clear all**. Saved `.md` files stay in the output folder until you delete them; when you save again, the app asks before overwriting files with the same name.
-
-## 🗂️ Supported formats
-
-| Format | Extensions | What carries over | Status |
-|---|---|---|:---:|
-| Word | `.docx` | Headings, list numbering, tables, equations, footnotes, images | ✅ |
-| PDF | `.pdf` | Text layout, ruled tables, images placed in their table cells | ✅ |
-| PowerPoint | `.pptx` | Slide text, images, chart data | ✅ |
-| Excel | `.xlsx` | Cell values, formulas, images by cell anchor | ✅ |
-| Text and data | `.txt`, `.csv`, `.json`, `.xml` | Source text, unchanged | ✅ |
-| Web | `.html`, `.htm` | Text, tables, preformatted blocks | ✅ |
-| Scanned PDF | `.pdf` (image only) | Page images are kept; text is not extracted (no OCR) | ⚠️ |
-| Older Office files | `.doc`, `.xls`, `.xlsb`, `.ppt`, `.rtf` | Text, headings, lists, tables, notes, links, images | 🔜 |
-| OpenDocument | `.odt`, `.ods`, `.odp` | Text, headings, lists, tables, notes, images | 🔜 |
-| E-books and notebooks | `.epub`, `.fb2`, `.ipynb` | Chapters, notes, images; code cells with their output | 🔜 |
-| Mail and web archives | `.eml`, `.msg`, `.mht`, `.mhtml` | Sender, date, body, attachments the app can read | 🔜 |
-
-Rows marked 🔜 are in the source code on `main` and come with the next beta. The v0.1.0-beta.6 download does not have them.
-
-## 🧭 Usage
-
-- **Cancel** appears while a batch runs. It stops the current file and keeps the files that already finished.
-- From the keyboard, press **Tab** until the drop strip is focused, then **Enter** or **Space** opens the file picker.
-- The app writes nothing except the `.md` files you save. If a file with the same name already exists, it asks whether to overwrite it, keep it, or cancel.
 
 <details>
 <summary>Use the converter from Python</summary>
@@ -215,45 +262,49 @@ result = ConverterRouter().convert(Path("report.docx"))
 MarkdownExporter().export(result.markdown, Path("report.md"), overwrite=False)
 ```
 
-Use `BatchConverter().convert(paths)` for several files of one type. Encoding, PDF modes, sheet selection, and asset ZIP export are covered in [docs/QUALITY_IMPLEMENTATION.md](docs/QUALITY_IMPLEMENTATION.md#api-and-compatibility).
+`BatchConverter().convert(paths)` takes several files of any supported type and converts them outside your own process. Encoding, PDF modes, sheet selection, and export with picture files are covered in [docs/QUALITY_IMPLEMENTATION.md](docs/QUALITY_IMPLEMENTATION.md#api-and-compatibility).
 
 </details>
 
 ## 🔄 How it works
 
-The diagram shows one document's path: validation, a format converter, and image extraction run before the Markdown reaches the preview.
+The diagram shows the way of one document: the app checks it, a reader for its format turns it into Markdown, scans take the way through text recognition, and you look at the result before it is saved.
 
 ```mermaid
 flowchart LR
-    A[Document]:::input --> B[Validate]:::process
-    B --> C[Route by extension]:::process
-    C --> D[Format converter]:::process
-    C --> E[Extract images]:::process
-    D --> F[Markdown with Base64 images]:::output
+    A[Document]:::input --> B[Check size and content]:::process
+    B --> C[Reader for the format]:::process
+    B --> D[Text recognition for scans]:::process
+    C --> E[Pictures]:::process
+    C --> F[Markdown]:::output
+    D --> F
     E --> F
-    F --> G[Preview and save]:::output
+    F --> G[Look and save]:::output
 
     classDef input fill:#B59A68,stroke:#5E4F33,color:#171512
     classDef process fill:#2C2924,stroke:#B59A68,color:#D8D2C5
     classDef output fill:#879285,stroke:#4A5248,color:#171512
 ```
 
-Each format has its own converter. DOCX uses Mammoth plus Word XML parsing, PDF uses pdfplumber geometry, PPTX uses python-pptx, XLSX uses openpyxl, and the text formats keep their source as is.
+Files convert in processes of their own, outside the window, with a time limit and a memory limit. A crash costs only the file at work. Up to four files run side by side, depending on the processor and the free memory.
+
+Related formats share a path: `.doc`, `.rtf`, and `.odt` become a page like `.docx`, and `.xls`, `.xlsb`, and `.ods` become a plain `.xlsx` first. Word files use Mammoth and direct reading of the Word XML, slides use python-pptx, and PDF pages use pdfplumber and PDFium with separate code for columns and tables. ONNX Runtime runs two small PP-OCR models for text recognition.
 
 <details>
 <summary>Project structure</summary>
 
 ```text
 src/document_converter/
-├── converters/      Format-specific converters (DOCX, PDF, Office, HTML, text)
-├── core/            Models, options, validation, routing, output contract
-├── embedded_media/  Image extraction and Base64 placement
-├── services/        Batch runs, worker process, export
-└── gui/             PySide6 window, pixel theme and widgets
-tests/               Unit, integration, and GUI tests
-tools/               Quality probes and the benchmark gate
+├── converters/      One reader for each family of formats, text recognition, equations
+├── core/            File checks, choice of the reader, options, rules for the output
+├── embedded_media/  Finds pictures, cleans them, puts them in their place
+├── services/        Batches, the separate process, limits, saving
+└── gui/             The PySide6 window: strip, list, result pane, bottom row
+assets/              Logo, pixel fonts (SIL OFL), window pictures, text recognition models
+tests/               Unit, integration, window, and hostile-file tests
+tools/               Release build, smoke test, benchmark, model builder
+packaging/           Start file of the packaged app, extra license texts
 docs/                Acceptance reports, benchmark results, screenshots
-assets/              Logo and bundled pixel fonts (SIL OFL)
 ```
 
 </details>
@@ -266,30 +317,39 @@ With the virtual environment active:
 python -m pytest -q
 ```
 
-Expected last line:
+Expected last line, with the time your computer needs:
 
 ```text
-303 passed
+1036 passed
 ```
 
-The benchmark converts a generated corpus in fresh processes and exits non-zero if any check fails:
+The benchmark converts a generated set of files in fresh processes and exits with an error if any check fails:
 
 ```powershell
 python tools/evaluate_q5.py --repeat 3 --output benchmark-result.json
 ```
 
-The latest recorded run is in [docs/benchmarks/q6-final-windows.json](docs/benchmarks/q6-final-windows.json).
+The readers were also tried on public files that are not part of this repository. These results were recorded in December 2026, while the readers were written:
+
+| Files | Result |
+|---|---|
+| 629 Word 97-2003 and older | 615 converted, 13 damaged or locked ones refused with a message, 1 was an Excel file with a wrong name |
+| 656 Excel 97-2003 and older, and `.xlsb` | 629 converted, the others refused with a message |
+| 390 PowerPoint 97-2003 | 357 converted, the others refused with a message |
+| 238 mails and web archives | 237 converted |
+| 60 notebooks and FictionBook files | All converted |
+| 1,187 PDF files | The same Markdown as before in half of the processor time (316 s instead of 619 s) |
 
 <details>
 <summary>Build the portable release</summary>
 
 ```powershell
-python -m pip install pyinstaller
+python -m pip install -r requirements-build.txt
 python tools/build_release.py
-python tools/smoke_release.py dist/HybridDocToMarkdown/HybridDocToMarkdown.exe <folder-with-sample-files>
+python tools/smoke_release.py (Get-Item release/*.zip).FullName
 ```
 
-`build_release.py` writes the app folder to `dist/` and the zip plus its `.sha256` to `release/`. `smoke_release.py` starts the packaged window off screen and converts every file in the sample folder (or one generated sample per format when no folder is given) with the packaged parser; it exits non-zero on any failure.
+`build_release.py` writes the app folder to `dist/` and the zip with its `.sha256` file to `release/`. `smoke_release.py` unpacks the zip into a folder with a space and an accent in its name, opens the window off screen, and converts one sample of every format; it exits with an error on any failure.
 
 Published releases are built by GitHub Actions instead. Versions follow [Semantic Versioning](https://semver.org/): set `__version__` in `src/document_converter/__init__.py`, commit, then push a matching tag. The workflow refuses a tag that differs from `__version__` and creates a draft release to review and publish.
 
@@ -300,34 +360,19 @@ git push origin v<version>
 
 </details>
 
-## ⚠️ Limitations
-
-> [!WARNING]
-> Base64 makes a file about one third larger than its original images, and not every Markdown viewer or AI chat displays embedded images.
-
-- Images are kept, not described. There is no OCR.
-- A batch accepts one file type at a time, and files over 100 MiB are rejected.
-- Encrypted or damaged files may fail to convert.
-- A file that needs more than 2 GiB of memory to convert stops with a memory message.
-- Scanned PDFs, and PDF text whose font has no Unicode mapping (shown as `(cid:N)` with a warning), need OCR, which the app does not do.
-- In text files, tags outside top-level ``` code blocks are escaped, so `<div>` inside inline code shows as `\<div>` in a viewer.
-- The app ships as a portable zip with no installer: to remove it, delete its folder.
-
 ## 🗺️ Roadmap
 
 | Milestone | Scope | Status |
 |---|---|:---:|
-| Conversion core | Ten extensions, desktop app, embedded images | ✅ |
-| Quality hardening | Fidelity, reliability, and benchmark gate ([final audit](docs/Q6_FINAL_AUDIT.md)) | ✅ |
-| Word fidelity | Equations, list numbering, headings, image alt text | ✅ |
-| Portable release | Windows zip on GitHub Releases (v0.1.0-beta) | ✅ |
-| Trusted builds | Releases built by GitHub Actions with build provenance and file version info (v0.1.0-beta.2) | ✅ |
-| Quest Log window | Format list, per-file progress, Markdown / Warnings / Details tabs (v0.1.0-beta.3) | ✅ |
-| Stress-tested parsing | 2,443 public test files; damaged images, odd encodings, and malformed CSV or JSON no longer fail a whole file (v0.1.0-beta.4) | ✅ |
-| Safe Markdown output | Document text shaped like HTML tags stays text; HTML tables lose event handlers and script links (v0.1.0-beta.5) | ✅ |
-| Nothing silently dropped | 2,231 public files checked word by word; links, notes, form values, formula results, and headers or footers now reach the Markdown (v0.1.0-beta.6) | ✅ |
-| More formats, faster, lighter | Older Office files, OpenDocument, e-books, mail, notebooks; files convert side by side (next beta, see [Unreleased](CHANGELOG.md#unreleased)) | 🔜 |
-| Code signing | Signed executable to reduce SmartScreen warnings | 🔜 |
+| Conversion core | Ten file extensions, desktop app, embedded pictures | ✅ Done |
+| Quality hardening | Fidelity, reliability, and benchmark gate ([final audit](docs/Q6_FINAL_AUDIT.md)) | ✅ Done |
+| Portable release | Windows zip on GitHub Releases (v0.1.0-beta) | ✅ Done |
+| Trusted builds | Releases built by GitHub Actions with build provenance (v0.1.0-beta.2) | ✅ Done |
+| Stress-tested parsing | 2,443 public and generated test files; damaged pictures and odd encodings no longer fail a whole file (v0.1.0-beta.4) | ✅ Done |
+| Safe Markdown output | Document text shaped like HTML tags stays text (v0.1.0-beta.5) | ✅ Done |
+| Nothing silently dropped | 2,231 public files checked word by word (v0.1.0-beta.6) | ✅ Done |
+| Old formats, scans, new window | 50 file extensions, text recognition, files inside files, the window with four steps (v0.1.0-beta.7) | ✅ Done |
+| Code signing | A signed program, so that SmartScreen warns less | 🔜 Next |
 
 See [CHANGELOG.md](CHANGELOG.md) for the full history.
 
@@ -335,15 +380,19 @@ See [CHANGELOG.md](CHANGELOG.md) for the full history.
 
 | Term | Meaning |
 |---|---|
-| Markdown (`.md`) | A plain-text format that marks headings, lists, and tables with simple symbols such as `#` and `-`. |
-| LLM | A large language model, the kind of AI behind chat assistants. |
-| Base64 | A way to write a picture as plain text so it can live inside the `.md` file. |
-| OCR | Optical character recognition: reading text out of a picture. This app does not do it. |
-| LaTeX | A text notation for math formulas, such as `\frac{a}{b}` for a fraction. |
-| SHA256 hash | A fingerprint of a file; if one byte changes, the fingerprint changes. |
-| SmartScreen | The Windows feature that warns about apps it does not know yet. |
-| Build provenance | A signed record, kept by GitHub, of which source code and workflow produced a download. |
+| Markdown (`.md`) | A plain-text format that marks headings, lists, and tables with simple signs such as `#` and `-`. |
+| Text recognition (OCR) | Reading the letters in a picture of a page and writing them as text. |
+| OpenDocument | The file formats of LibreOffice and OpenOffice. |
+| Notebook (Jupyter) | A file that mixes text, program code, and results, used for work with data. |
+| CSV | A table saved as plain text, with a comma or another sign between the columns. |
+| LaTeX | A way to write formulas as text, such as `\frac{a}{b}` for a fraction. The app writes Word equations this way. |
+| Zip | One file that holds a whole folder. Windows opens it with a right-click and **Extract All**. |
+| SmartScreen | The part of Windows that warns about programs it does not know yet. |
+| SHA256 hash | A fingerprint of a file. If one byte changes, the fingerprint changes. |
+| Build provenance | A signed record, kept by GitHub, of the source code and the workflow that made a download. |
+| DRM | Copy protection of e-books that were bought. |
+| SSE4.1 | A group of processor instructions that very old processors do not have. |
 
 ## 📄 License
 
-Project code is released under the [MIT License](LICENSE). Third-party libraries and the bundled fonts keep their own licenses, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Project code is released under the [MIT License](LICENSE). Third-party libraries, the bundled fonts, and the text recognition models keep their own licenses, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

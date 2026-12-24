@@ -1,8 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-beta.7 — Old formats, scans, and a new window
 
-Changes on `main` since v0.1.0-beta.6. No download contains them yet.
+The app reads 50 file extensions instead of 10, reads the printed text in scans without internet, and has a new window. Please replace older versions; the security part says why.
+
+Security:
+
+- v0.1.0-beta.6 has a hole: a prepared PDF could name a font table on a network address, and Windows would have signed in to that server with the user's account. Such names are never opened now. The versions before beta.6 use the same PDF library, so please replace them too.
+- Pictures that a document loads from the internet become links, and the camera and location data of pictures is removed.
+- Files built to use up memory or time (deep nesting, repeated cells, huge pictures) are refused or cut with a warning.
+- The new readers were attacked again with prepared files, and what was found is fixed. Three examples: a saved SVG drawing could run a script in a browser, text attached to a mail could become a live `javascript:` link, and a formula in a notebook could load a picture from the web.
 
 New formats, all read without Microsoft Office:
 
@@ -11,45 +18,44 @@ New formats, all read without Microsoft Office:
 - OpenDocument (`.odt`, `.ods`, `.odp`), EPUB and FictionBook (`.fb2`) books, and Jupyter notebooks (`.ipynb`).
 - Macro, template, and slide-show variants of the Office formats, Strict Open XML, `.tsv`, and `.xhtml`.
 - Scanned PDF pages and pictures (`.png`, `.jpg`, `.tif`, `.bmp`, `.webp`, `.gif`). The app reads the printed text itself, without internet. The picture stays in the result, so the text can be compared with it.
-- Files inside files: a sheet, document, slide deck, or PDF inside a Word, PowerPoint, Excel, or OpenDocument file is converted where it stands or listed under "Embedded files", at most 50 for one document. Linked files are named, never opened.
-- The app looks at the content of a file, not only at its name, so a web page saved as `.xls` is read as a web page.
+- Files inside files: a sheet, document, slide deck, or PDF inside a Word, PowerPoint, Excel, or OpenDocument file is converted where it stands or listed under "Embedded files", at most 50 for one document. Linked files are named, never opened. Files attached to a PDF are named, not converted.
+- The app looks at the content of a file as well as its name, so a web page saved as `.xls` is read as a web page.
 
 Better results:
 
 - PDF: tables with few or no ruled lines, superscripts, nested lists, words joined again after a line-end hyphen, and page numbers and repeated headers written once.
+- PDF: tables that only have horizontal lines, shaded rows, two columns, or wrapped cells. On 188 benchmark pages, 634 of 1,020 table checks pass; without this work it was 539.
 - PDF: pages with several columns, pages set sideways, and slanted text come out in reading order. A watermark is kept once.
+- Excel: a sheet reads the way Excel shows it. Numbers, dates, and currencies keep their format, links stand in their cells, tables that share a sheet stay apart, and each formula is listed once below its table. Text boxes, discussions, choice lists, and check boxes are kept.
+- Excel: `.xls`, `.xlsb`, and XML workbooks keep their merged cells and may have up to 1,000,000 cells. A damaged list of links, notes, or pictures costs only itself, with a warning.
 - Word: labels nest as Word shows them, so "(a)" stands below "1.", in every number format of Word. A damaged Word file keeps the parts that can still be read.
 - Word and PowerPoint: contents lists, charts, SmartArt, text boxes, task lists, and nested lists.
-- Excel: numbers as Excel shows them, and text boxes.
+- Web pages saved by Word, Excel, Outlook, LibreOffice, or Google Docs keep their lists, notes, comments, and tables. A workbook saved as one web page gives a table for each sheet.
+- Indonesian laws, letters, contracts, and theses: "BAB I", "Bagian Kesatu", and "Pasal 1" become headings with their titles in PDF, Word, RTF, and OpenDocument files, signature blocks and lines such as "Nama : ..." stay together, and "undang-undang" keeps its hyphen at a line end. This was checked with documents built for the tests.
 - EMF, WMF, and TIFF pictures are redrawn as PNG, because browsers cannot show the originals.
 - Plain text keeps its line breaks, columns, and boxes, and rows with tabs become a table.
 
 Speed and old computers:
 
+- The download has about 47 MB, text recognition included; v0.1.0-beta.6 has 87 MB.
 - Files convert side by side, and a parser process stays ready for the next file. Fourteen Word files took 16.4 s and take 7.0 s; ten PDFs took 17.4 s and take 7.9 s.
 - PDFs need about half the processor time: 316 s instead of 619 s for 1,187 public files, with the same result.
 - The memory limit follows the computer: half of the installed memory, at least 768 MB and at most 2 GB. Conversions run below normal priority.
-- The 120 second limit starts again after every finished page, slide, sheet, or chapter.
+- The 120 second limit starts again after every finished page, slide, sheet, or chapter, and a slow computer gets more time.
 - The window fits a 1024 x 600 screen.
 - Large books convert chapter by chapter. A book of 3,000 chapters (27 MB) takes 85 s and 510 MB of memory; the time limit stopped such books before.
-- A local test build of the zip has 47 MB, text recognition included; the v0.1.0-beta.6 download has 87 MB.
-
-Security:
-
-- A prepared PDF could name a font table on a network address, and Windows would have signed in to that server with the user's account. Such names are never opened now. This also affects v0.1.0-beta.6.
-- Pictures that a document loads from the internet become links, and the camera and location data of pictures is removed.
-- Files built to use up memory or time (deep nesting, repeated cells, huge pictures) are refused or cut with a warning.
 
 Window and reliability:
 
 - The window is new: a writing desk with four steps, the list of files, a reading pane for the result, and one gold key that names the next step. The effects can be switched off.
-- Pictures can be saved in a folder beside the Markdown file instead of inside it.
+- Pictures can be saved in a folder beside the Markdown file instead of inside it, and the result can be copied as text without its pictures.
 - Files of different types and whole folders go into one list. Failed files can be tried again.
 - A locked PDF opens with its password, typed in its row. The app does not store the password.
+- The keyboard reaches every part of the window. Ctrl+Enter presses the gold key, Ctrl+O adds files, Ctrl+S saves, and F5 tries failed files again.
 - The app asks before it closes or clears results that are not saved.
 - A crashed parser, a locked file, or a sleeping computer no longer costs a finished result, and paths longer than 260 characters work.
 
-The MarkItDown package is no longer a dependency. The parts still in use (Word equations to LaTeX, and rules for links, pictures, and checkboxes) are in the source with their license notice.
+For developers: the MarkItDown package is no longer a dependency. The parts still in use (Word equations to LaTeX, and rules for links, pictures, and checkboxes) are in the source with their license notice. The zip has a `licenses` folder with the texts of all libraries in it, and the release workflow unpacks the finished zip and converts one sample of every format with it.
 
 ## 0.1.0-beta.6 — Nothing silently dropped
 
@@ -206,7 +212,7 @@ Tested against 2,443 public and synthetic files (pdf.js and Apache POI test corp
 - Clarify the GUI helper text: the selector filters Browse while drag-and-drop detects the file type automatically.
 - Follow up on the supplied Windows recording: make the complete Add documents card—including its labels, selector, and button—the sole document drop target.
 - Add seventeen Q6 GUI cases covering all ten extensions, uppercase names, spaces, Unicode, multiple files, unsupported payloads, mixed formats, visual drag state, Add documents child routing, and Browse regression.
-- Validation: 29 focused GUI tests and the complete **222-test** suite pass. Native Explorer automation could not run because the Codex Windows UI helper failed to initialize; a manual recheck is documented.
+- Validation: 29 focused GUI tests and the complete **222-test** suite pass. Native Explorer automation could not run because the Windows UI helper failed to initialize; a manual recheck is documented.
 
 ## Unreleased — Q5 reliability and evaluation complete (2026-11-11)
 
