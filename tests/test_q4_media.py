@@ -291,3 +291,19 @@ def test_text_that_only_looks_like_a_picture_stays_text(tmp_path):
     with ZipFile(target) as archive:
         assert archive.namelist() == ["document.md"]
         assert archive.read("document.md") == b"![bad](data:image/png;base64,a)"
+
+
+def test_tiles_of_a_pattern_are_no_pictures(tmp_path):
+    from tools.q5_corpus import make_pdf
+
+    def picture(x, y, size, grey):
+        return f"q {size} 0 0 {size} {x} {y} cm BI /W 1 /H 1 /CS /G /BPC 8 /F /AHx ID {grey:02x}> EI Q"
+
+    source = tmp_path / "slide.pdf"
+    make_pdf(source, ["\n".join([
+        "BT /F1 12 Tf 72 700 Td (Before the pattern) Tj ET", *(picture(72 + 4 * n, 650, 4, 128) for n in range(60)),
+        picture(72, 500, 90, 200), "BT /F1 12 Tf 72 400 Td (After the picture) Tj ET"])])
+    result = ConverterRouter(options=ConversionOptions(pdf_mode="images", metadata_mode="omit")).convert(source)
+    assert result.markdown.count("![") == 1
+    text = re.sub(r"!\[.*", "", result.markdown)
+    assert "Before the pattern\n\n" in text and "After the picture" in text and "\n\n\n\n\n" not in text

@@ -217,6 +217,9 @@ class DocumentImageExtractor:
                             if width * height > self.options.max_page_pixels:
                                 self.warnings.append(f"{label} exceeds max_page_pixels and was left out.")
                                 continue
+                            left, bottom, right, top = obj.get_bounds()
+                            if right - left < 5 and top - bottom < 5:
+                                continue  # smaller than a letter: a tile of a pattern, and a page can hold thousands
                             prefix = output_directory / f"page-{page_index + 1:04d}-image-{index:04d}"
                             written = (".jpg", ".jp2", ".png")
                             try:
@@ -250,7 +253,6 @@ class DocumentImageExtractor:
                                     image_path.unlink()
                                     continue
                                 total_bytes += image_path.stat().st_size
-                                left, bottom, right, top = obj.get_bounds()
                                 page_height = page.get_size()[1]
                                 bbox = (
                                     left,
