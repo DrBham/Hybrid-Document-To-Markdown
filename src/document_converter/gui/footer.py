@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
 from . import pictures as art
 from .log import KindButton, Line, Menu
-from .parts import Key, Meter, Torch
+from .parts import Key, Meter
 
 PLACES = (("Inside the file", "One file to send or to keep. It gets large."),
           ("In a folder beside the file", "report.md, and report_files with image1.png"))
@@ -44,7 +44,9 @@ class Footer(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.torch = Torch()
+        self.update_key = Key("Update", "retry")
+        self.update_key.setAccessibleName("Check for updates")
+        self.update_key.setToolTip("Ask GitHub whether there is a newer version")
         self.path = Line(colour=art.STRONG)
         self.change = Key("Change", "folder")
         self.change.setAccessibleName("Change the folder")
@@ -69,7 +71,7 @@ class Footer(QWidget):
         self._row = QHBoxLayout(self)
         self._row.setContentsMargins(0, 0, 0, 0)
         self._row.setSpacing(0)
-        self._row.addWidget(self.torch)
+        self._row.addWidget(self.update_key)
         self._row.addSpacing(14)
         self._row.addWidget(Line("Save to"))
         self._row.addSpacing(10)
@@ -85,13 +87,14 @@ class Footer(QWidget):
         self._row.addWidget(self.meter)
         self.second.hide()
         self.meter.hide()
-        for key in (self.change, self.pictures, self.second, self.next):
+        for key in (self.update_key, self.change, self.pictures, self.second, self.next):
             key.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._compact = self._beside = False
         self.set_compact(False)
 
     def set_compact(self, compact: bool) -> None:
         self._compact = compact
+        self.update_key.show_as("" if compact else "Update", "retry")
         self.change.show_as("" if compact else "Change", "folder")
         self.change.setMinimumWidth(55 if compact else 0)
         self.next.set_room(12 if compact else 20)

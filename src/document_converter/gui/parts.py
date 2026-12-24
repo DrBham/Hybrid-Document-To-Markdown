@@ -6,10 +6,9 @@ import time
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import QAbstractButton, QFrame, QPushButton, QSizePolicy, QToolTip, QWidget
+from PySide6.QtWidgets import QFrame, QPushButton, QSizePolicy, QToolTip, QWidget
 
 from . import pictures as art
-from .motion import clock
 
 RING = 4  # room around a key for its outline and the ring of the keyboard focus
 
@@ -305,30 +304,3 @@ class Meter(QWidget):
         if blocks > 2:
             width = blocks * 4 + 6 if blocks == 19 else blocks * 4 + 3
             art.show(painter, box.right() + 1 - 12 - width * 2, box.y() + 12, art.meter(self._share, 1, width, height=10))
-
-
-class Torch(FocusRing, QAbstractButton):
-    """Burns while animations are on; pressing it puts them out."""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setFixedSize(44 + 2 * RING, 44 + 2 * RING)
-        self.setCheckable(True)
-        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setAccessibleName("Calm: no animations")
-        self.clicked.connect(lambda: clock().set_calm(not clock().calm))
-        clock().calm_changed.connect(self._show)
-        self._show(clock().calm)
-
-    def _show(self, calm: bool) -> None:
-        self.setChecked(calm)
-        self.setToolTip("Calm. Press to turn animations on." if calm else "Animations are on. Press for calm.")
-        self.update()
-
-    def paintEvent(self, event) -> None:
-        painter, box = QPainter(self), self.rect().adjusted(RING, RING, -RING, -RING)
-        art.key(painter, box, "key hover" if self.underMouse() else "key", self.isDown())
-        art.show(painter, box.x() + 10, box.y() + (12 if self.isDown() else 10), art.picture("torch_off" if self.isChecked() else "torch_on"))
-        if self.has_ring():
-            ring(painter, self.rect())

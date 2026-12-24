@@ -66,7 +66,6 @@ class Strip(QWidget):
         self._check.setToolTip("Go to the next file with a place worth a look")
         self._failed.clicked.connect(self.failed_clicked)
         self._check.clicked.connect(self.check_clicked)
-        clock().calm_changed.connect(self._set_calm)
 
     # where things are
 
@@ -158,13 +157,6 @@ class Strip(QWidget):
         self._move()
 
     # motion
-
-    def _set_calm(self, calm: bool) -> None:
-        self._desk.calm = calm
-        if calm:
-            self._desk.settle()
-            self._ribbon = min(1, self._ribbon) * 4
-        self._move()
 
     def _move(self) -> None:
         self._repaint(self._desk.refresh())

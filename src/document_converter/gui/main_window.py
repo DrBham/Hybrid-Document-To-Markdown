@@ -33,6 +33,7 @@ from .result import ResultPanel
 from .rows import DONE, REASON, STATE, TOTAL, WORD
 from .strip import Strip
 from .theme import APP_LOGO_PATH, APP_STYLESHEET, load_theme_fonts
+from .updater import Updater
 from .wording import count, tip, was_cancelled
 
 TITLE = f"Hybrid Document to Markdown {__version__}"
@@ -90,6 +91,7 @@ class MainWindow(QMainWindow):
         self._output = Path(self._source_folder or Path.home()) / "Markdown Output"
         self._thread: QThread | None = None
         self._worker: ConversionWorker | None = None
+        self.updater = Updater(self, lambda *question: self._ask(*question))
         self.said = ("", "")  # headline and sentence of the strip
 
         self.setWindowTitle(TITLE)
@@ -166,6 +168,10 @@ class MainWindow(QMainWindow):
         self.result.retry.connect(self._retry)
         self.result.remove.connect(self._remove_selected)
         self.result.said.connect(self._copy_said)
+        footer.update_key.clicked.connect(self.updater.check)
+        self.updater.said.connect(lambda title, words, bad: (bad or not self._busy()) and self._say((title, words), bad))
+        self.updater.busy_changed.connect(lambda busy: footer.update_key.set_off("The update is on its way" if busy else ""))
+        self.updater.ready.connect(self.close)
         footer.change.clicked.connect(self._choose_output_directory)
         footer.beside_changed.connect(self._choose_place)
         footer.next.clicked.connect(lambda: self._do(self._step))
@@ -1046,4 +1052,5 @@ class MainWindow(QMainWindow):
                 return
         self._incoming = None
         self._batch_converter.close()
+        self.updater.window_closed()
         event.accept()

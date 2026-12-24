@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Update** at the bottom left asks GitHub for a newer version, shows what is new, and installs it after you agree. The download is checked against its SHA-256 checksum, other files in the app folder stay, and the old version comes back if the replacement fails. The app contacts GitHub only when you press the button.
+- The torch that switched the effects is gone. The effects follow the animation setting of Windows.
+
 ## 0.1.0-beta.7 — Old formats, scans, and a new window
 
 The app reads 50 file extensions instead of 10, reads the printed text in scans without internet, and has a new window. Please replace older versions; the security part says why.

@@ -8,6 +8,7 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 from .. import __version__
+from ..services import update
 from .main_window import PREFERRED_SIZE, MainWindow
 from .theme import APP_LOGO_PATH
 
@@ -37,6 +38,11 @@ def main() -> int:
         window.show()
     else:
         window.showMaximized()  # a small screen has no room to spare
+    if "--updated" in sys.argv:
+        QTimer.singleShot(5000, update.clean)  # the program that installed this one may still be ending
+        window._say(("Updated", f"This is version {__version__} now."))
+    elif "--update-failed" in sys.argv:
+        window._say(("Update failed", "Another window of the app may be open. Close it and try again. The app is unchanged."), bad=True)
     return app.exec()
 
 

@@ -967,7 +967,7 @@ def test_the_window_works_from_the_keyboard(served, app, tmp_path):
 def test_tab_goes_round_the_whole_window(window, app, tmp_path, files):
     window.show()
     window.add_files(create_files(tmp_path, *("a.txt", "b.txt")[:files]))
-    start = window.footer.torch
+    start = window.footer.update_key
     start.setFocus()
     passed = []
     while start not in passed and len(passed) < 60:
@@ -1024,7 +1024,7 @@ def test_every_part_fits_in_every_size(served, app, tmp_path, size, compact):
     assert window.compact is compact and window.size() == QSize(*size)
     area = window.centralWidget()
     assert (area.horizontalScrollBar().maximum(), area.verticalScrollBar().maximum()) == (0, 0)
-    parts = (window.footer.torch, window.footer.path, window.footer.change, window.footer.second, window.footer.next)
+    parts = (window.footer.update_key, window.footer.path, window.footer.change, window.footer.second, window.footer.next)
     edges = [(part.geometry().left(), part.geometry().right()) for part in parts]
     assert all(before[1] < after[0] for before, after in zip(edges, edges[1:]))
     assert window.footer.second.width() >= window.footer.second.sizeHint().width()

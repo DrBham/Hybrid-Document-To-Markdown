@@ -6,7 +6,7 @@
 
 A Windows desktop app that turns Word, PDF, Excel, PowerPoint, mail, scans, and other files into Markdown text, on your own computer.
 
-[![Tests](https://img.shields.io/badge/tests-1285%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
+[![Tests](https://img.shields.io/badge/tests-1300%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
 [![Python](https://img.shields.io/badge/python-3.13-3776AB?style=flat-square&logo=python&logoColor=white)](#-run-from-source)
 [![PySide6](https://img.shields.io/badge/PySide6-6.12-41CD52?style=flat-square&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Release](https://img.shields.io/github/v/release/DrBham/Hybrid-Document-To-Markdown?include_prereleases&style=flat-square&color=B59A68)](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases)
@@ -21,7 +21,7 @@ A Windows desktop app that turns Word, PDF, Excel, PowerPoint, mail, scans, and 
 
 ## 💡 What it does
 
-The app turns a document, such as a Word report or a scanned letter, into a Markdown file. Markdown is plain text with simple marks for headings, lists, tables, and pictures, and AI chat tools, note apps, and wikis can read it. The conversion runs on your own computer. You need no account, and the app sends nothing to the internet.
+The app turns a document, such as a Word report or a scanned letter, into a Markdown file. Markdown is plain text with simple marks for headings, lists, tables, and pictures, and AI chat tools, note apps, and wikis can read it. The conversion runs on your own computer. You need no account, and your documents never leave it.
 
 ## ✨ Features
 
@@ -172,15 +172,16 @@ The gold key at the bottom right does the next step: convert, save, or open the 
 | **Delete** | Remove the selected files from the list; the documents stay where they are |
 
 - **Cancel** stops the work. Files that are done stay done, and the others wait for the next **Convert**.
-- The torch at the bottom left switches the effects off and on. They start switched off when Windows has its animations off.
+- **Update** at the bottom left asks GitHub for a newer version. If there is one, the app shows what is new and how large the download is, and nothing is downloaded until you agree. Then the app checks the SHA-256 checksum of the zip, closes, replaces its own files, and opens again. If the replacement fails, the old version is put back. This button comes with the version after v0.1.0-beta.7; until then, download new versions by hand.
+- The effects are off when Windows has its animations off. In v0.1.0-beta.7, a torch at the bottom left switches them.
 - The app asks before it replaces a file, and before it closes or clears results that are not saved.
 
 ## 🔒 Privacy and trust
 
-- The app opens no network connection. It never opens links, web pictures, or linked files in a document, and the process that reads documents blocks Python network access.
+- The app connects to the internet only when you press **Update** (after v0.1.0-beta.7; older versions never connect). It then contacts GitHub, which sees your IP address as with any download, and sends nothing from your documents. The app never opens links, web pictures, or linked files in a document, and the process that reads documents blocks Python network access.
 - Text in a document that looks like an HTML tag, such as `<script>`, is written as `\<script>`, so a Markdown viewer shows it and does not run it. Pictures on the web become links, so opening the result contacts no server. The app removes location, camera, and author data from photos.
 - The app reads only the files you add and writes Markdown only when you press **Save**. While it works, temporary copies are in the TEMP folder of your Windows user, for a locked PDF also an unlocked copy. The app deletes them, at the latest when it closes or, after a crash, at the next start. The password itself is never written to the disk.
-- The app stores two settings in the Windows registry: where pictures go, and whether the effects are on.
+- The app stores one setting in the Windows registry: where pictures go. v0.1.0-beta.7 also stores whether the effects are on.
 - From v0.1.0-beta.2 on, [GitHub Actions](.github/workflows/release.yml) builds each release from the tagged source, runs the tests, tries the finished app, and publishes a signed record of the build.
 
 To confirm that a download came from that workflow, use the [GitHub CLI](https://cli.github.com/):
@@ -320,7 +321,7 @@ python -m pytest -q
 Expected last line, with the time your computer needs:
 
 ```text
-1285 passed
+1300 passed
 ```
 
 The benchmark converts a generated set of files in fresh processes and exits with an error if any check fails:
@@ -372,6 +373,7 @@ git push origin v<version>
 | Safe Markdown output | Document text shaped like HTML tags stays text (v0.1.0-beta.5) | ✅ Done |
 | Nothing silently dropped | 2,231 public files checked word by word (v0.1.0-beta.6) | ✅ Done |
 | Old formats, scans, new window | 50 file extensions, text recognition, files inside files, the window with four steps (v0.1.0-beta.7) | ✅ Done |
+| Update button | The app finds, checks, and installs its next version after you agree | 🔜 Next |
 | Code signing | A signed program, so that SmartScreen warns less | 🔜 Next |
 
 See [CHANGELOG.md](CHANGELOG.md) for the full history.

@@ -252,12 +252,6 @@ class Desk:
         self._flights += [_Flight("book", (at["bench"] + 3 + i * 7, floor - 24), (at["chest"] + 12, floor - 27), 8, 1 + books - i) for i in range(books)]
         self.lid, self._opening, self._loot_at = 0, 1, books + 5
 
-    def settle(self) -> None:
-        """Nothing moves any more: everything stands where it belongs."""
-        self._drop, self._flights, self._loot = None, [], None
-        if self._opening:
-            self.lid, self._opening = 3, 0
-
     # the clock
 
     @property

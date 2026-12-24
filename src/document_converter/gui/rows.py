@@ -136,15 +136,6 @@ class FileList(FocusRing, QTreeWidget):
         self._pressed: QTreeWidgetItem | None = None
         self._frame = self._queue = 0
         self._dirty = QRect()
-        clock().calm_changed.connect(self._calm_changed)
-
-    def _calm_changed(self, calm: bool) -> None:
-        if calm:  # every row shows its final picture
-            self._stamps.clear()
-            self._new.clear()
-        elif self._writing:
-            clock().run(self, self._step)
-        self.viewport().update()
 
     def set_compact(self, compact: bool) -> None:
         self._compact = compact

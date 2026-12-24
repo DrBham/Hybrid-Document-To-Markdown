@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Callable
 
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, QSettings, QTimer, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QTimer
 from PySide6.QtWidgets import QWidget
 from shiboken6 import isValid
 
@@ -26,12 +26,9 @@ def windows_animates() -> bool:
 class Clock(QObject):
     """Moves every part that asked for it; stops with the last one, in calm, and while the window is out of sight."""
 
-    calm_changed = Signal(bool)
-
     def __init__(self) -> None:
         super().__init__(QCoreApplication.instance())
-        saved = QSettings().value("window/calm")
-        self._calm = not windows_animates() if saved is None else str(saved).lower() in ("true", "1")
+        self._calm = not windows_animates()
         self._steps: dict[Callable[[], bool], QWidget] = {}
         self._timer = QTimer(self, interval=PICTURE_MS)
         self._timer.timeout.connect(self._tick)
@@ -39,16 +36,6 @@ class Clock(QObject):
     @property
     def calm(self) -> bool:
         return self._calm
-
-    def set_calm(self, calm: bool) -> None:
-        if calm == self._calm:
-            return
-        self._calm = calm
-        QSettings().setValue("window/calm", calm)
-        if calm:
-            self._steps.clear()
-        self._wind()
-        self.calm_changed.emit(calm)
 
     @property
     def running(self) -> bool:

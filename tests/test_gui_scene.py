@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QApplication, QTreeWidgetItem, QWidget
 from document_converter.gui.app import collect_here
 from document_converter.gui import motion, pictures, rows
 from document_converter.gui.motion import clock
-from document_converter.gui.parts import Key, Meter, Panel, Tabs, Torch, Well
+from document_converter.gui.parts import Key, Meter, Panel, Tabs, Well
 from document_converter.gui.strip import Strip
 from document_converter.gui.theme import APP_STYLESHEET, load_theme_fonts
 
@@ -34,7 +34,7 @@ def app():
 
 @pytest.fixture(autouse=True)
 def lively():
-    """Effects on, without touching what the user chose; nothing may move after a test."""
+    """Effects on, whatever Windows says; nothing may move after a test."""
     moving = clock()
     was, moving._calm = moving._calm, False
     yield moving
@@ -138,26 +138,6 @@ def test_clock_runs_only_while_something_moves_and_is_in_sight(lively):
     strip.close()
 
 
-def test_choice_of_calm_is_remembered_and_starts_with_windows(monkeypatch):
-    kept = {}
-
-    class Settings:
-        def value(self, key):
-            return kept.get(key)
-
-        def setValue(self, key, value):
-            kept[key] = value
-
-    monkeypatch.setattr(motion, "QSettings", Settings)
-    monkeypatch.setattr(motion, "windows_animates", lambda: False)
-    first = motion.Clock()
-    assert first.calm
-    first.set_calm(False)
-    assert not motion.Clock().calm
-    kept["window/calm"] = "true"  # as the registry gives it back
-    assert motion.Clock().calm
-
-
 def test_strip_leads_to_failed_files_and_places_to_check():
     strip = shown(Strip(), 1248, 116)
     heard = []
@@ -244,21 +224,6 @@ def test_rows_stop_moving_when_they_are_done_or_gone(lively):
     tree.close()
 
 
-def test_calm_during_a_batch_shows_final_rows_and_ends_calm_again(lively):
-    tree = shown(rows.FileList(), 656, 464)
-    done, item = fill(tree, ("a.pdf", "converted"), ("b.pdf", "writing"))
-    tree.stamp(done)
-    tree.mark_new([done])
-    lively.set_calm(True)
-    assert not lively.running and not tree._stamps and not tree._new
-    lively.set_calm(False)
-    assert lively.running  # the quill writes on
-    item.setData(0, rows.STATE, "converted")
-    lively._tick()
-    assert not lively.running
-    tree.close()
-
-
 def test_clock_stops_when_the_row_at_work_is_taken_away(lively):
     tree = shown(rows.FileList(), 656, 464)
     item, = fill(tree, ("a.pdf", "writing"))
@@ -308,15 +273,17 @@ def test_tabs_work_with_mouse_and_arrows():
     tabs.close()
 
 
-def test_frames_meter_and_torch_paint_in_the_colours_of_the_design(lively):
+def test_effects_follow_the_setting_of_windows(monkeypatch):
+    for animates in (True, False):
+        monkeypatch.setattr(motion, "windows_animates", lambda: animates)
+        assert motion.Clock().calm is not animates
+
+
+def test_frames_and_meter_paint_in_the_colours_of_the_design(lively):
     meter = Meter()
     meter.set(1, 2, "1 of 2 done")
     assert {pictures.GOLD.lower(), pictures.WELL} <= colours(shown(meter, 324, 52)) and meter.accessibleName() == "1 of 2 done, 50 percent"
     assert "#211f1c" in colours(shown(Panel(), 100, 80)) and pictures.WELL in colours(shown(Well(), 100, 80))
-    torch = shown(Torch(), 52, 52)
-    burning = torch.grab().toImage()
-    torch._show(True)
-    assert torch.grab().toImage() != burning
 
 
 def test_focus_ring_follows_the_keyboard_and_survives_another_window():
