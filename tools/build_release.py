@@ -113,7 +113,8 @@ def licenses(folder: Path) -> None:
     from importlib.metadata import distribution
 
     shutil.copytree(ROOT / "packaging" / "licenses", folder)
-    for line in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines():
+    pins = (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
+    for line in [*pins, "pyinstaller"]:  # its start program and hooks are in the .exe
         name = line.partition("==")[0]
         if line.startswith("#") or not name or name.lower() in NOT_SHIPPED:
             continue

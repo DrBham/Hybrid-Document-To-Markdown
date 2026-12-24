@@ -52,7 +52,7 @@ These come with the packages above or with Python and are in the release too:
 | [six](https://github.com/benjaminp/six) | 1.17.0 | MIT |
 | [soupsieve](https://github.com/facelessuser/soupsieve) | 4.0.1 | MIT |
 | [typing_extensions](https://github.com/python/typing_extensions) | 4.16.0 | PSF-2.0 |
-| [PyInstaller](https://pyinstaller.org/) start program | 6.22.3 | GPL-2.0-or-later with an exception that allows any license for the packaged app |
+| [PyInstaller](https://pyinstaller.org/) start program | 6.22.3 | GPL-2.0-or-later with an exception that allows any license for the packaged app; its run-time hooks are Apache-2.0 |
 | Microsoft Visual C++ runtime (`MSVCP140.dll`, `VCRUNTIME140.dll`) | from the PySide6 packages | Microsoft redistributable code |
 
 [pytest](https://github.com/pytest-dev/pytest) and [python-docx](https://github.com/python-openxml/python-docx) are used only by the tests and are not in the release.

@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+import pytest
+
 from document_converter.__main__ import run
 from document_converter.core.validator import SUPPORTED_FORMATS
 from document_converter.services.process_converter import ProcessConverter
@@ -93,6 +95,20 @@ def test_notices_name_every_library_of_the_package(monkeypatch):
         name, _, version = pin.partition("==")
         if version and name not in NOT_SHIPPED - {"onnxruntime"}:
             assert any(called.get(name, name) in line and version in line for line in lines), pin
+
+
+def test_the_package_brings_the_licence_of_every_library(tmp_path, monkeypatch):
+    pytest.importorskip("PyInstaller")
+    monkeypatch.syspath_prepend(ROOT / "tools")
+    from build_release import NOT_SHIPPED, licenses
+
+    licenses(tmp_path / "licenses")
+    pins = {line.partition("==")[0].lower() for line in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines() if "==" in line}
+    elsewhere = {"cobble", "pyside6_essentials", "shiboken6"}  # see THIRD_PARTY_NOTICES.md
+    folders = {path.name.lower() for path in (tmp_path / "licenses").iterdir() if path.is_dir() and any(path.iterdir())}
+    assert folders == pins - NOT_SHIPPED - elsewhere | {"pyinstaller"}  # its start program and hooks are in the .exe
+    for name in ("LGPL-3.0.txt", "GPL-3.0.txt", "onnxruntime.txt", "onnxruntime-third-party.txt"):
+        assert (tmp_path / "licenses" / name).stat().st_size > 1000
 
 
 def test_word_files_do_not_wait_for_the_powerpoint_library():
