@@ -16,7 +16,7 @@ A Windows desktop app that turns Word, PDF, Excel, PowerPoint, mail, scans, and 
 </div>
 
 <p align="center">
-  <img src="docs/images/window-result.png" alt="The window after converting seven files: the list on the left shows five files as Converted, one as 2 to check, and a locked PDF that asks for its password; the pane on the right shows the Markdown of a Word file with headings, a numbered list, and a table; the gold key at the bottom says Save 6 files" width="900">
+  <img src="docs/images/window-result.png" alt="The window after converting seven files: the list on the left shows five files as Converted, one as 1 to check, and a locked PDF that asks for its password; the pane on the right shows the Markdown of a Word file with headings, a numbered list, and a table; the gold key at the bottom says Save 6 files" width="900">
 </p>
 
 ## 💡 What it does
@@ -40,9 +40,9 @@ The app turns a document, such as a Word report or a scanned letter, into a Mark
 
 ## ⬇️ Download
 
-The app is a zip file that needs no installation and no Python. It runs on 64-bit Windows 10 (version 1809 or later) and Windows 11, on screens from 1024 x 600. Current version: **0.1.0-beta.7** (beta).
+The app is a zip file that needs no installation and no Python. It runs on 64-bit Windows 10 (version 1809 or later) and Windows 11, on screens from 1024 x 600. Current version: **0.1.0-beta.8** (beta).
 
-1. Open [v0.1.0-beta.7](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases/tag/v0.1.0-beta.7), or the [list of all releases](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases), and download `HybridDocToMarkdown-0.1.0-beta.7-windows-x64.zip` (about 47 MB).
+1. Open [v0.1.0-beta.8](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases/tag/v0.1.0-beta.8), or the [list of all releases](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases), and download `HybridDocToMarkdown-0.1.0-beta.8-windows-x64.zip` (about 47 MB).
 2. Extract the zip to any folder (about 101 MB).
 3. Run `HybridDocToMarkdown.exe` inside the extracted `HybridDocToMarkdown` folder.
 
@@ -54,7 +54,7 @@ If you use an older version, please replace it. In v0.1.0-beta.6, a prepared PDF
 To check that the download is intact, also download the `.sha256` file from the release page. In File Explorer, hold **Shift**, right-click an empty spot in the download folder, choose **Open in Terminal** or **Open PowerShell window here**, and run:
 
 ```powershell
-$zip = "HybridDocToMarkdown-0.1.0-beta.7-windows-x64.zip"; (Get-FileHash $zip).Hash -eq (Get-Content "$zip.sha256").Split()[0]
+$zip = "HybridDocToMarkdown-0.1.0-beta.8-windows-x64.zip"; (Get-FileHash $zip).Hash -eq (Get-Content "$zip.sha256").Split()[0]
 ```
 
 `True` means that the file is complete and unchanged. After `False`, delete it and download it again.
@@ -172,22 +172,22 @@ The gold key at the bottom right does the next step: convert, save, or open the 
 | **Delete** | Remove the selected files from the list; the documents stay where they are |
 
 - **Cancel** stops the work. Files that are done stay done, and the others wait for the next **Convert**.
-- **Update** at the bottom left asks GitHub for a newer version. If there is one, the app shows what is new and how large the download is, and nothing is downloaded until you agree. Then the app checks the SHA-256 checksum of the zip, closes, replaces its own files, and opens again. If the replacement fails, the old version is put back. This button comes with the version after v0.1.0-beta.7; until then, download new versions by hand.
-- The effects are off when Windows has its animations off. In v0.1.0-beta.7, a torch at the bottom left switches them.
+- **Update** at the bottom left asks GitHub for a newer version. If there is one, the app shows what is new and how large the download is, and nothing is downloaded until you agree. Then the app checks the SHA-256 checksum of the zip, closes, replaces its own files, and opens again. If the replacement fails, the old version is put back. Versions before v0.1.0-beta.8 do not have this button: download the new version by hand once.
+- The effects are off when Windows has its animations off.
 - The app asks before it replaces a file, and before it closes or clears results that are not saved.
 
 ## 🔒 Privacy and trust
 
-- The app connects to the internet only when you press **Update** (after v0.1.0-beta.7; older versions never connect). It then contacts GitHub, which sees your IP address as with any download, and sends nothing from your documents. The app never opens links, web pictures, or linked files in a document, and the process that reads documents blocks Python network access.
+- The app connects to the internet only when you press **Update**. It then contacts GitHub, which sees your IP address as with any download, and sends nothing from your documents. The app never opens links, web pictures, or linked files in a document, and the process that reads documents blocks Python network access.
 - Text in a document that looks like an HTML tag, such as `<script>`, is written as `\<script>`, so a Markdown viewer shows it and does not run it. Pictures on the web become links, so opening the result contacts no server. The app removes location, camera, and author data from photos.
 - The app reads only the files you add and writes Markdown only when you press **Save**. While it works, temporary copies are in the TEMP folder of your Windows user, for a locked PDF also an unlocked copy. The app deletes them, at the latest when it closes or, after a crash, at the next start. The password itself is never written to the disk.
-- The app stores one setting in the Windows registry: where pictures go. v0.1.0-beta.7 also stores whether the effects are on.
+- The app stores one setting in the Windows registry: where pictures go.
 - From v0.1.0-beta.2 on, [GitHub Actions](.github/workflows/release.yml) builds each release from the tagged source, runs the tests, tries the finished app, and publishes a signed record of the build.
 
 To confirm that a download came from that workflow, use the [GitHub CLI](https://cli.github.com/):
 
 ```powershell
-gh attestation verify .\HybridDocToMarkdown-0.1.0-beta.7-windows-x64.zip --repo DrBham/Hybrid-Document-To-Markdown
+gh attestation verify .\HybridDocToMarkdown-0.1.0-beta.8-windows-x64.zip --repo DrBham/Hybrid-Document-To-Markdown
 ```
 
 ## ⚠️ Limitations
@@ -373,7 +373,7 @@ git push origin v<version>
 | Safe Markdown output | Document text shaped like HTML tags stays text (v0.1.0-beta.5) | ✅ Done |
 | Nothing silently dropped | 2,231 public files checked word by word (v0.1.0-beta.6) | ✅ Done |
 | Old formats, scans, new window | 50 file extensions, text recognition, files inside files, the window with four steps (v0.1.0-beta.7) | ✅ Done |
-| Update button | The app finds, checks, and installs its next version after you agree | 🔜 Next |
+| Update button | The app finds, checks, and installs its next version after you agree (v0.1.0-beta.8) | ✅ Done |
 | Code signing | A signed program, so that SmartScreen warns less | 🔜 Next |
 
 See [CHANGELOG.md](CHANGELOG.md) for the full history.

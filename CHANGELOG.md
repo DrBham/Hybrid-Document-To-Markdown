@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-beta.8 — Update from inside the app
+
+This is the first version that can update itself. Older versions have no Update button, so download this one by hand.
 
 - **Update** at the bottom left asks GitHub for a newer version, shows what is new, and installs it after you agree. The download is checked against its SHA-256 checksum, other files in the app folder stay, and the old version comes back if the replacement fails. The app contacts GitHub only when you press the button.
 - The torch that switched the effects is gone. The effects follow the animation setting of Windows.
