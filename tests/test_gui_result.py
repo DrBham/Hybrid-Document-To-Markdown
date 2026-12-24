@@ -125,6 +125,8 @@ def test_every_error_has_a_reason_and_steps(error, title, password):
 
 def test_a_folder_that_takes_nothing():
     assert "room left on E:" in wording.save_failure(OSError(28, "No space left"), "E:\\Out")[0]
+    for error in (OSError(28, "full"), PermissionError(13, "denied"), FileNotFoundError(2, "gone"), OSError(22, "other")):
+        assert len(wording.save_failure(error, "E:\\Out")[0]) <= 58  # the second line of a row at 1280
     assert "does not allow" in wording.save_failure(PermissionError(13, "denied"), "E:\\Out")[1]
     replaced = PermissionError(13, "denied", "new.tmp", 5, "report.md")  # os.replace over a file that is open
     assert all("the old file" in text for text in wording.save_failure(replaced, "E:\\Out"))

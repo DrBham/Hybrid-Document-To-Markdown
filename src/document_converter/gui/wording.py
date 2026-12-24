@@ -272,14 +272,14 @@ def save_failure(error: OSError, folder: str | Path) -> tuple[str, str]:
     drive = where[:2] if where[1:2] == ":" else "the drive"
     code = getattr(error, "winerror", None)
     if error.errno in (28, 122) or code in (39, 112):
-        return (f"No room left on {drive}. Choose another folder, then save again.",
+        return (f"No room left on {drive}. Choose another folder.",
                 f"There is no room left on {drive}. Choose another folder, then save again.")
     if isinstance(error, PermissionError) and error.filename2:  # only the file that is there already is in the way
         text = "Windows blocks the old file. Close it in other programs"
         return f"{text}.", f"{text}, or choose another folder."
     if isinstance(error, PermissionError):
-        text = "Windows does not allow writing there. Choose another folder."
-        return text, text.replace("folder.", "folder, then save again.")
+        return ("Writing there is not allowed. Choose another folder.",
+                "Windows does not allow writing there. Choose another folder, then save again.")
     if isinstance(error, FileNotFoundError):
         return ("The folder is not there any more. Choose another one.",
                 "The folder is not there any more. Choose another one, then save again.")
