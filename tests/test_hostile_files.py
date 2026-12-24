@@ -24,7 +24,7 @@ from document_converter.converters.pdf_text import _finish, _literal
 from document_converter.core.models import UnsupportedSource
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
-from document_converter.core.serialization import escape_active, escape_inline, markdown_link
+from document_converter.core.serialization import escape_active, escape_inline, markdown_link, still_formulas
 from document_converter.embedded_media.pictures import without_metadata
 from document_converter.services.asset_package import AssetPackageExporter, export_with_folder
 from tools.q5_corpus import make_pdf
@@ -669,3 +669,45 @@ def test_a_tiff_that_breaks_off_keeps_its_first_pages(tmp_path):
     struct.pack_into("<I", data, first + 2 + 12 * count, 0x7FFFFFFF)  # where the second page is
     result = convert(write(tmp_path, "cut.tif", bytes(data)))
     assert result.markdown.count("data:image/png") == 1 and "Page 2 and the pages after it are damaged" in result.warnings[0]
+
+
+# Formulas and marks of our own ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("formula", [
+    r"\href{javascript:alert(1)}{x}", "\\url \n{file://server/x}", r"\style{background:url(https://t.example/p.png)}{x}", r"\class{menu}{x}",
+    r"\cssId{menu}{x}", r"\htmlStyle{color:red}{x}", r"\require{[tex]/../x}", r"\mmlToken{mi}[href='file://server/x']{x}",
+    r"\bbox[background:url(https://t.example/p.png)]{x}", r"\includegraphics[height=1em]{https://t.example/p.png}",
+    r"\def\a{\href}\a{javascript:alert(1)}{x}", r"\let\a\href\a{javascript:alert(1)}{x}", "\\href%\n{javascript:alert(1)}{x}",
+    r"\\href{javascript:alert(1)}{x}"])
+def test_formulas_follow_and_load_nothing(tmp_path, formula):
+    """A viewer with all of MathJax or KaTeX knows these commands, whatever format the formula came from."""
+    document = docx.Document()
+    document.add_paragraph(f"a ${formula}$ b")
+    document.add_paragraph("m ")._p.append(parse_xml(f"<m:oMath {WORD}><m:r><m:t>{html.escape(formula)}</m:t></m:r></m:oMath>"))
+    document.add_table(1, 1).cell(0, 0).text = f"${formula}$"
+    document.save(tmp_path / "a.docx")
+    notebook = {"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": [
+        {"cell_type": "markdown", "metadata": {}, "source": "\\begin{align}" + formula + "\\end{align}"}]}
+    for path in (tmp_path / "a.docx", write(tmp_path, "a.txt", f"a $${formula}$$ b"), write(tmp_path, "a.ipynb", json.dumps(notebook)),
+                 write(tmp_path, "a.html", f"<p>a \\({html.escape(formula)}\\) b</p>")):
+        markdown = convert(path).markdown
+        assert "x" in markdown and not re.search(
+            r"\\(?:href|url|style|class|cssId|html[A-Z]|mmlToken|bbox|includegraphics|require\{\[)", markdown), (path.suffix, markdown)
+
+
+@pytest.mark.parametrize("text", [
+    r"$\frac{a}{b}$, $\href{https://example.com/}{x}$, $\require{cancel}\cancel{x}$, $\bbox[5px, border: 2px solid red]{x}$, $\color{red}{x}$",
+    r"$\hrefs{a}$ costs $5 in C:\style\main.css and C:\class\a", r"\style{a} and \url{example.com} without a formula"])
+def test_ordinary_formulas_and_paths_stay_as_they_are(text):
+    assert still_formulas(text) == text
+
+
+@pytest.mark.parametrize("mark", ["EMBEDDEDPART", "HYBRIDIMAGE", "HYBRIDPAGE", "PRESERVED", "OFFICEBLOCK", "OFFICEREFERENCE", "HDMLIST"])
+def test_a_document_that_holds_a_mark_of_ours_is_not_refused(tmp_path, mark):
+    text = f"before {mark}{'0123456789ABCDEF' * 2} after"
+    document = docx.Document()
+    document.add_paragraph(text)
+    document.save(tmp_path / "a.docx")
+    for path in (tmp_path / "a.docx", write(tmp_path, "a.html", f"<p>{text}</p>"), write(tmp_path, "a.txt", text)):
+        assert " ".join(convert(path).markdown.split()) == text

@@ -57,10 +57,9 @@ def test_output_contract_rejects_mismatched_format(tmp_path):
         route_broken(tmp_path, result)
 
 
-def test_output_contract_rejects_unresolved_placeholder(tmp_path):
-    result = ConversionResult(tmp_path / "source.txt", "txt", "PRESERVEDTABLE" + "A" * 32)
-    with pytest.raises(ValueError, match="placeholder"):
-        route_broken(tmp_path, result)
+def test_output_contract_warns_of_a_placeholder_that_is_left(tmp_path):
+    result = route_broken(tmp_path, ConversionResult(tmp_path / "source.txt", "txt", "before PRESERVEDTABLE" + "A" * 32 + " after"))
+    assert result.markdown.startswith("before") and result.markdown.endswith("after") and "missing there" in result.warnings[0]
 
 
 def test_output_contract_repairs_broken_characters_and_removes_control_codes(tmp_path):

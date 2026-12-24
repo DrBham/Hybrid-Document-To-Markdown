@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 
 from .models import TOO_LARGE, ConversionResult, UnsupportedSource
+from .serialization import still_formulas
 
 
 _INTERNAL_PLACEHOLDER = re.compile(
@@ -25,8 +26,8 @@ def finalize_result(
 ) -> ConversionResult:
     """Validate and canonicalize the public result contract.
 
-    Converters may use private placeholders while building Markdown, but none
-    may escape through the router.  Source identity and format are verified so
+    Converters use private placeholders while building Markdown; one that is
+    left over costs a warning, not the document.  Source identity and format are verified so
     a parser cannot silently return a result for a different document type.
     """
 
@@ -48,8 +49,10 @@ def finalize_result(
         text = re.sub(r"[\x0b\x0c]|(?<=[<\]&\\`~!])" + _CONTROL.pattern + "+", " ", result.markdown)
         result = replace(result, markdown=_CONTROL.sub("", text))
         source_warnings += ("NUL and other control characters in the source were removed.",)
-    if _INTERNAL_PLACEHOLDER.search(result.markdown):
-        raise ValueError("Markdown contains an unresolved internal placeholder")
+    if _INTERNAL_PLACEHOLDER.search(result.markdown):  # our mistake, or a document that holds such a word itself
+        source_warnings += ("A long code in capital letters and digits stands in the text. Something of the document may be "
+                            "missing there: compare that place with the original.",)
+    result = replace(result, markdown=still_formulas(result.markdown))
 
     try:
         encoded = result.markdown.encode("utf-8")

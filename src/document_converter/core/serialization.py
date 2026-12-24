@@ -8,6 +8,13 @@ ENTITY = r"&(?=#?\w+;)"  # Markdown would show the character it names
 _ACTIVE = re.compile(r"[\\&*`|<_\]~\r\n]")
 # What would start a heading, list, quote, rule or code block at the start of a line.
 _LINE_START = re.compile(r"^(?:\d{1,9}(?=[.)](?:\s|$))|(?=#{1,6}(?:\s|$)|>|[+-](?:\s|$)|[=-]+\s*$|~~~))")
+_FORMULA = re.compile(r"\$|\\begin\{|\\[(\[]")
+_NEW_COMMAND = re.compile(r"\\(?:(?:future)?let|[gex]?def|(?:re)?newcommand|providecommand)(?![A-Za-z])")
+_GAP = r"(?:\s|<br>|\\)*"  # a viewer that reads the Markdown first takes "\{" for "{", and MathJax a <br> for a space
+_COMMANDS = (rf"\\(?=(?:(?:href|url)(?!{_GAP}\{{\s*(?:https?:|mailto:))|style|class|cssId|html[A-Z][A-Za-z]*|mmlToken|includegraphics"
+             r"|require(?!\s*\{\w+\})|bbox(?!\s*\[[\w\s.,:;%#-]*\]))")
+_COMMAND = re.compile(_COMMANDS + _GAP + r"[{}\[%])")
+_COMMAND_NAMED = re.compile(_COMMANDS + "(?![A-Za-z]))")  # a new command may stand for it, without a brace behind it
 # Line endings as CommonMark counts them; str.splitlines also splits on \u2028 and friends.
 _LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
 
@@ -79,6 +86,19 @@ def escape_text(text: str, after: str = "") -> str:
 def escape_inline(value: str) -> str:
     """One line of source text for a heading, list item or link label."""
     return escape(r"[\[\]]", escape_text(" ".join(str(value).split())))
+
+
+def still_formulas(text: str) -> str:
+    """The text with formulas that link to nothing but the web, load nothing and change no page.
+
+    MathJax and KaTeX have commands for that. "\\ href" is a space and four letters in every viewer,
+    also in those that read the Markdown first, where "\\\\href" would be the command again.
+    """
+    formula = _FORMULA.search(text)
+    if formula is None:
+        return text
+    command = _COMMAND_NAMED if _NEW_COMMAND.search(text, formula.start()) else _COMMAND
+    return text[:formula.start()] + command.sub(r"\\ ", text[formula.start():])
 
 
 def link_target(uri: str) -> str | None:

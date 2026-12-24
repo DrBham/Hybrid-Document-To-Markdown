@@ -306,7 +306,7 @@ def _to_markdown(soup, held, brackets=False):
     markdown = re.sub(r"\n(?:[ \t]*\n){2,}", "\n\n", markdown)  # paragraphs of spaces and line breaks
     markdown = re.sub(rf"(?: *{line_break})+ *\|", " |", markdown)  # empty lines at the end of a cell
     markdown = re.sub(f" *{line_break} *", "<br>", markdown)
-    markdown = re.sub(r"\n*(OFFICEBLOCK[0-9A-F]{32})\n*", lambda match: "\n\n" + blocks[match.group(1)] + "\n\n", markdown)
+    markdown = re.sub(r"\n*(OFFICEBLOCK[0-9A-F]{32})\n*", lambda match: "\n\n" + blocks.get(match[1], match[1]) + "\n\n", markdown)
 
     def shown(match):
         # A link inside superscript is one held piece inside another.
