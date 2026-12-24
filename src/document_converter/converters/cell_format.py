@@ -33,14 +33,14 @@ _TOKEN = re.compile(r'"([^"]*)"?|\\(.)|\[([^\]]*)\]|_(.)|\*(.)|(General)|(AM/PM|
                     r"|(y+|m+|d+|h+|s+(?:\.0+)?|b+|e+|g+)|(;)|(.)", re.I | re.S)
 _CONDITION = re.compile(r"(<=|>=|<>|<|>|=)\s*(-?\d+(?:\.\d+)?)$")
 _LAST_DAY = 2958466  # Excel knows no date after 9999-12-31
-_Section = namedtuple("_Section", "kind tokens condition names")
+_Section = namedtuple("_Section", "kind tokens condition names colour")
 
 
 @lru_cache(4096)
 def _sections(code):
     """The parts between the semicolons as (kind, tokens, condition, names of months and days)."""
     code = _SYSTEM.get(code.lower(), code)[:1000]
-    sections, tokens, condition, names = [], [], None, _ENGLISH
+    sections, tokens, condition, names, colour = [], [], None, _ENGLISH, ""
 
     def close():
         kinds = {kind for kind, _ in tokens}
@@ -48,13 +48,13 @@ def _sections(code):
                 "general" if "general" in kinds else "text" if "@" in kinds else "literal" if tokens else "empty")
         if kind != "date":  # outside dates these letters stand for themselves
             tokens[:] = [("literal", text) if kind == "half" else (kind, text) for kind, text in tokens]
-        sections.append(_Section(kind, _minutes(tokens) if kind == "date" else tuple(tokens), condition, names))
+        sections.append(_Section(kind, _minutes(tokens) if kind == "date" else tuple(tokens), condition, names, colour))
 
     for match in _TOKEN.finditer(code):
         quoted, escaped, bracket, space, fill, general, half, exponent, moment, end, char = match.groups()
         if end:
             close()
-            tokens, condition, names = [], None, _ENGLISH
+            tokens, condition, names, colour = [], None, _ENGLISH, ""
         elif bracket is not None:
             found = _CONDITION.match(bracket)
             if bracket.startswith("$"):
@@ -66,6 +66,8 @@ def _sections(code):
                 condition = found[1], Decimal(found[2])
             elif re.fullmatch("h+|m+|s+", bracket, re.I):
                 tokens.append(("elapsed", bracket.lower()))
+            else:
+                colour = bracket.lower()
         elif general:
             tokens.append(("general", ""))
         elif half:
@@ -112,6 +114,15 @@ def _choose(sections, value):
     if value < 0 and len(numeric) > 1:
         return numeric[1], True
     return numeric[2 if value == 0 and len(numeric) > 2 else 0], False
+
+
+def _only_coloured(sections, section):
+    """Whether nothing but its colour tells a negative number from a positive one, as in 0.00;[Red]0.00."""
+    if len(sections) < 2:
+        return False
+    other = sections[section is sections[0]]
+    own, common = ({text.strip() for kind, text in part.tokens if kind == "literal"} for part in (section, other))
+    return section.colour != other.colour and own <= common | {""}
 
 
 def _plain(value):
@@ -341,8 +352,8 @@ def number_text(raw, number_format, typed=True, date1904=False):
         general = text if typed else None
         if code == "General":
             return _general(value, general)
-        section, signed = _choose(_sections(code), value)
-        sign = "-" if value < 0 and not signed else ""
+        section, signed = _choose(sections := _sections(code), value)
+        sign = "-" if value < 0 and (not signed or _only_coloured(sections, section)) else ""  # colours are not shown here
         size = abs(value)
         if section.kind == "date":
             shown = _moment(section, value, typed, date1904)

@@ -56,6 +56,7 @@ def rewrite(path, change):
     ("46023", "mmmm\\ yyyy", "January 2026"), ("46030", "mmmm\\ yyyy", "January 2026 (2026-01-08)"),
     ("46030", "[$-421]dddd, dd mmmm yyyy", "Kamis, 08 Januari 2026"), ("46030", "[$-409]d\\-mmm\\-yy;@", "8-Jan-26"),
     ("1.5", "[h]:mm:ss", "36:00:00"), ("0.5625", "h:mm AM/PM", "1:30 PM"), ("0.51", "mm:ss.0", "14:24.0"), ("0.56253", "h:mm", "13:30 (13:30:03)"),
+    ("-1234.5", "#,##0.00;[Red]#,##0.00", "-1,234.50"), ("-5", "[Red][<0]0;[Blue]0", "-5"), ("-5", "0;[Red](0)", "(5)"),  # no colour here
     ("60", "d mmm yyyy", "29 Feb 1900"), ("-3", "yyyy-mm-dd", "-3"), ("1E+300", "yyyy", "1E+300"), ("abc", "0%", "abc"),
 ])
 def test_a_typed_number_shows_its_format_and_all_its_decimals(raw, code, shown):
