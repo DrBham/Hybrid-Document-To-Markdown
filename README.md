@@ -351,7 +351,7 @@ python tools/smoke_release.py (Get-Item release/*.zip).FullName
 
 `build_release.py` writes the app folder to `dist/` and the zip with its `.sha256` file to `release/`. `smoke_release.py` unpacks the zip into a folder with a space and an accent in its name, opens the window off screen, and converts one sample of every format; it exits with an error on any failure.
 
-Published releases are built by GitHub Actions instead. Versions follow [Semantic Versioning](https://semver.org/): set `__version__` in `src/document_converter/__init__.py`, commit, then push a matching tag. The workflow refuses a tag that differs from `__version__` and creates a draft release to review and publish.
+Published releases are built by GitHub Actions instead. Versions follow [Semantic Versioning](https://semver.org/): set `__version__` in `src/document_converter/__init__.py`, write the text of the release page in `.github/release-notes.md`, commit, then push a matching tag. The workflow refuses a tag that differs from `__version__` and creates a draft release to review and publish.
 
 ```powershell
 git tag v<version>

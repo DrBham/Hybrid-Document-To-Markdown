@@ -24,7 +24,7 @@ release/
 # Local converter output
 Markdown Output/
 
-# Local environment and editor/agent settings
+# Local environment and editor settings
 .env
 .env.*
 !.env.example

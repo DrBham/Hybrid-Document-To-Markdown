@@ -31,6 +31,7 @@ jobs:
         run: |
           $version = python -c "import sys; sys.path.insert(0, 'src'); import document_converter; print(document_converter.__version__)"
           if ("v$version" -ne $env:TAG) { throw "Tag $env:TAG does not match app version $version" }
+          if (-not (Select-String -Quiet -SimpleMatch "/$env:TAG/" .github/release-notes.md)) { throw ".github/release-notes.md is not about $env:TAG" }
 
       - name: Install pinned dependencies
         run: python -m pip install --disable-pip-version-check -r requirements.txt -r requirements-build.txt
@@ -61,4 +62,5 @@ jobs:
           draft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           files: release/*
+          body_path: .github/release-notes.md
           generate_release_notes: true
