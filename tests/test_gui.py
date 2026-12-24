@@ -743,6 +743,22 @@ def test_a_failed_save_gives_one_piece_of_advice(window, tmp_path, monkeypatch):
     assert window.result._facts[-1] == ("Not saved", window.list.topLevelItem(0).data(0, REASON))
 
 
+def test_an_old_file_that_another_program_holds_is_named_as_the_reason(served, tmp_path):
+    window, _service, convert = served
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "report.md").write_text("old", encoding="utf-8")
+    window._show_output_folder(out)
+    window.add_files(create_files(tmp_path, "report.txt"))
+    convert()
+    with open(out / "report.md", encoding="utf-8") as held:
+        window._save_all()
+        assert held.read() == "old"
+    assert window.said == ("1 file not saved", "Windows blocks the old file. Close it in other programs, or choose another folder.")
+    window._save_all()
+    assert window.said[0] == "Quest complete"
+
+
 def test_a_result_too_large_for_the_free_memory_is_kept_and_never_saved_empty(window, tmp_path):
     class Large:
         warnings, room = (), False
