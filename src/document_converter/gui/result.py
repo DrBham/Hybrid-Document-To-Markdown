@@ -49,6 +49,7 @@ _ENDLESS = re.compile(r"([^\s\u0e00-\u18ff\u2e80-\uffff]{500})([^\s\u0e00-\u18ff
 _UNSPACED = re.compile(r"([\u0e00-\u18ff]{3000})([\u0e00-\u18ff]{300,})")  # Thai and its neighbours: Qt looks for words in it
 _DEFINITION = re.compile(rf"^\[([^\]\n]+)\]:[ \t]*<?{_DATA}[A-Za-z0-9+/=]*>?[ \t]*\n?", re.M)
 _USE = re.compile(rf"\]\[([^\]\n]{{1,200}})\]|\]\(<?{_DATA}[A-Za-z0-9+/=]*>?[^)\n]{{0,2000}}\)")
+_SECTION = re.compile(r"\n---\n\n# Embedded document images\n+(?:<!-- Source media: [^\n]*-->\n+)*\Z")  # nothing left in it
 _TAG = re.compile(r"<img\b[^<>]*>", re.I)
 _ALT = re.compile(r'\balt="([^"]*)"', re.I)
 
@@ -64,7 +65,7 @@ def compact_embedded_media(markdown: str) -> tuple[str, int]:
 def without_pictures(markdown: str) -> str:
     """The text alone, for a chat or a note: every embedded picture becomes [Picture: its name]."""
     names = set(_DEFINITION.findall(markdown))
-    text = _DEFINITION.sub("", markdown).rstrip("\n") + "\n" if names else markdown
+    text = _SECTION.sub("", _DEFINITION.sub("", markdown).rstrip("\n") + "\n") if names else markdown
 
     def name(label: str, after: str) -> str:
         end = "\\]" if after in tuple("([:") else "]"  # else the text behind it would make a link of the name

@@ -175,6 +175,15 @@ def test_text_without_pictures_never_becomes_a_link():
     assert result.without_pictures(f'<img alt="x]{evil} [y" src="{PICTURE}">') == f"[Picture: x\\]{evil} \\[y]"
 
 
+def test_text_without_pictures_has_no_empty_section_of_pictures():
+    section = "\n---\n\n# Embedded document images\n\n"
+    source, data = "<!-- Source media: Embedded image: image1.png -->\n\n", f"[hybrid-media-1]: {PICTURE}\n"
+    assert result.without_pictures(f"Text\n\n![Logo][hybrid-media-1]\n{section}{source}{data}") == "Text\n\n[Picture: Logo]\n"
+    assert result.without_pictures(f"Text\n\n![Logo][hybrid-media-1]\n{section}{data}") == "Text\n\n[Picture: Logo]\n"
+    # A picture without a place in the text stands in that section and stays.
+    assert result.without_pictures(f"Text\n{section}{source}![Logo][hybrid-media-1]\n\n{data}") == f"Text\n{section}{source}[Picture: Logo]\n"
+
+
 def test_text_without_pictures_is_quick_on_hostile_text():
     hostile = "![" * 200_000 + "<img " * 100_000 + "][" * 100_000
     started = time.process_time()
