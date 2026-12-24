@@ -18,7 +18,7 @@ from ..core.models import UnsupportedSource
 from ..core.serialization import escape_inline
 from ..core.validator import SUPPORTED_FORMATS
 
-_FOREIGN_LINK = re.compile(r"(?:\](?=\()|^ {0,3}\[[^\]\n]+\](?=:)|(?=<[a-z][\w+.-]*:))(?!(?:\(|:|<)\s*<?(?:https?:|mailto:|#))", re.I | re.M)
+_FOREIGN_LINK = re.compile(r"(?:\](?=\()|^ {0,3}\[[^\]\n]+\](?=:))(?![(:]\s*<?(?:https?:|mailto:|#))", re.I | re.M)
 MAX_DEPTH = 3
 MAX_OBJECTS = 50
 NOT_CONVERTED = "Embedded objects such as Excel sheets were not converted."
@@ -64,7 +64,7 @@ def part_markdown(data: bytes, name: str, options) -> tuple[str, tuple[str, ...]
         _depth -= 1
     # The addresses of its pictures are not shown: inside another document they need no heading.
     markdown = result.markdown.replace("\n---\n\n# Embedded document images\n\n[hybrid-media-", "\n[hybrid-media-")
-    if suffix == ".txt":  # its text may be Markdown; inside another document only links to the web stay links
+    if suffix == ".txt":  # its text may be Markdown; inside another document only links to the web stay links ("<" is escaped)
         markdown = _FOREIGN_LINK.sub(r"\g<0>\\", markdown)
     return markdown.strip(), tuple(f"{name}: {warning}" for warning in result.warnings)
 

@@ -38,7 +38,7 @@ def as_png(data: bytes) -> bytes | None:
 
 
 def without_metadata(data: bytes) -> bytes:
-    """A JPEG or PNG without what nobody sees in it: place, camera, author, comments, a second picture behind the first.
+    """A picture without what nobody sees in it: place, camera, author, comments, scripts, a second picture behind the first.
 
     Pixels, colour profile and the way a photo is turned stay as they are. A damaged picture comes back unchanged.
     """
@@ -47,6 +47,10 @@ def without_metadata(data: bytes) -> bytes:
             return _plain_jpeg(data)
         if data[:8] == b"\x89PNG\r\n\x1a\n":
             return _plain_png(data)
+        if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            return _plain_webp(data)
+        if re.match(rb"(?:\xef\xbb\xbf)?\s*<|\xff\xfe|\xfe\xff", data):
+            return _plain_svg(data)
     except (struct.error, IndexError, AttributeError):
         pass
     return data
@@ -63,7 +67,7 @@ def _plain_jpeg(data):
         if marker == 0xE1 and segment[4:10] == b"Exif\0\0":
             turned = _orientation(segment[10:])
             if turned > 1:
-                kept.append(b"\xff\xe1\x00\x22Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01" + struct.pack(">HHI", turned, 0, 0))
+                kept.append(b"\xff\xe1\x00\x22Exif\0\0" + _only_turned(turned))
         elif marker not in {0xE1, 0xED, 0xFE} and segment[4:8] != b"MPF\0":
             kept.append(segment)
         if marker == 0xDA:  # the pixels go on to the next marker
@@ -71,6 +75,10 @@ def _plain_jpeg(data):
             kept.append(data[position:end])
         position = end
     return b"".join(kept) + b"\xff\xd9"
+
+
+def _only_turned(turned):
+    return b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01" + struct.pack(">HHI", turned, 0, 0)
 
 
 def _orientation(tiff):
@@ -93,6 +101,66 @@ def _plain_png(data):
             kept.append(data[position:end])
         position = end
     return b"".join(kept)
+
+
+def _plain_webp(data):
+    kept, position = [], 12
+    while position < len(data):
+        kind, length = struct.unpack_from("<4sI", data, position)
+        content, position = data[position + 8:position + 8 + length], position + 8 + length + length % 2
+        if len(content) < length:
+            return data
+        if kind == b"VP8X":
+            content = bytes([content[0] & ~0x0C]) + content[1:]  # says that a photo's data and its author's follow
+        elif kind == b"EXIF":
+            turned = _orientation(content.removeprefix(b"Exif\0\0"))
+            if turned < 2 or not kept or kept[0][:4] != b"VP8X":
+                continue
+            content, kept[0] = _only_turned(turned), kept[0][:8] + bytes([kept[0][8] | 0x08]) + kept[0][9:]
+        elif kind == b"XMP ":
+            continue
+        kept.append(struct.pack("<4sI", kind, len(content)) + content + b"\0" * (len(content) % 2))
+    body = b"WEBP" + b"".join(kept)
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+_LIVE_PARTS = {"script", "handler", "listener", "metadata", "namedview", "iframe", "object", "embed", "link", "meta", "base", "form"}
+_CSS_LOADS = re.compile(r"@import[^;]*;?|url\((?!\s*[\"']?(?:#|data:))[^)]*(?:\)|$)", re.I)
+
+
+def _plain_svg(data):
+    """A drawing that runs and loads nothing when a browser opens its file, without the paths Inkscape writes into it."""
+    from lxml import etree
+
+    how = {"resolve_entities": "internal", "no_network": True, "remove_comments": True, "remove_pis": True,
+           "huge_tree": b"<!ENTITY" not in data}  # large embedded pictures, but no text that grows without end
+    try:
+        root = etree.fromstring(data, etree.XMLParser(**how))
+    except etree.XMLSyntaxError:
+        root = etree.fromstring(data, etree.XMLParser(**how, recover=True))
+    if root is None:
+        return data
+    if etree.QName(root).localname != "svg":  # a page would run as one, whatever its file is called
+        return b'<svg xmlns="http://www.w3.org/2000/svg"/>'
+    for node in list(root.iter()):
+        if not isinstance(node.tag, str):  # an entity of another file
+            continue
+        moves = node.get("attributeName", "").lower()
+        if etree.QName(node).localname.lower() in _LIVE_PARTS or moves.startswith("on") or moves.endswith("href"):
+            node.clear(keep_tail=True)
+            node.tag = "g"  # an empty group; to take many out of one text is slow
+            continue
+        for name, value in node.items():
+            space, _, local = name.rpartition("}")
+            address = re.sub(r"[\0-\x20]", "", value).lower()
+            if (local.lower().startswith("on") or "inkscape" in space or "sodipodi" in space or local.lower() in {"href", "src", "srcset", "srcdoc"}
+                    and not re.match("#|data:image/(?:png|jpe?g|gif|webp|bmp)[;,]" + ("|https?:|mailto:" if etree.QName(node).localname == "a" else ""), address)):
+                del node.attrib[name]
+            elif "url(" in address:
+                node.set(name, _CSS_LOADS.sub("none", value))
+        if etree.QName(node).localname.lower() == "style" and node.text:
+            node.text = _CSS_LOADS.sub("", node.text)
+    return etree.tostring(root)
 
 
 def _with_frame(data):

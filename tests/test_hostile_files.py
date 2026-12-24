@@ -76,7 +76,7 @@ def active(markdown):
             for target in re.findall(r"(?:\]\(|^(?:[-*+] )?\[[^\]]*\]:)\s*<?([^\s>)]*)", text, re.M):
                 if unsafe(html.unescape(target)):
                     found.append(target)
-        found += re.findall(r"<(?:script|iframe|svg|javascript:)[^>]*>", text)
+        found += re.findall(r"<(?:script|iframe|svg|javascript:|file:)[^>]*>", text)
         for inside in re.findall(r"<[a-z]+\s((?:[^<>\"']|\"[^\"]*\"|'[^']*')*)>", text):
             for name, value in re.findall(r"([\w:-]+)=(\"[^\"]*\"|'[^']*'|[^\s>]+)", inside):
                 value = html.unescape(value.strip("\"'"))
@@ -391,6 +391,19 @@ def test_pdf_text(tmp_path, text):
     assert not active(convert(tmp_path / "a.pdf", pdf_mode="text").markdown)
 
 
+def test_files_attached_to_a_pdf_are_named(tmp_path):
+    import pypdfium2
+    make_pdf(tmp_path / "a.pdf", ["BT /F1 12 Tf 72 700 Td (Halo dunia) Tj ET"])
+    assert not [warning for warning in convert(tmp_path / "a.pdf").warnings if "attached" in warning]
+    document = pypdfium2.PdfDocument(tmp_path / "a.pdf")
+    for name in ("C:/Users/Rina/faktur.xml", *(f"z{number}.txt" for number in range(10))):
+        document.new_attachment(name).set_data(b"x")
+    document.save(str(tmp_path / "b.pdf"))
+    document.close()
+    note, = [warning for warning in convert(tmp_path / "b.pdf").warnings if "attached" in warning]
+    assert "faktur.xml" in note and "Rina" not in note and note.endswith(" and 1 more.")
+
+
 def test_private_marks_in_pdf_text_cannot_hide_a_tag():
     for text in ("<\ufdd2\ufdd1img src=x onerror=alert(1)>", "<\ufdd0img src=x onerror=alert(1)>", "[a]\ufdd4\ufdd3(javascript:alert(1))"):
         assert not active(_finish(_literal(text)))
@@ -454,6 +467,68 @@ def test_pictures_lose_place_and_author_but_not_their_turn(tmp_path):
     document.add_picture(photo)
     document.save(tmp_path / "a.docx")
     assert base64.b64encode(plain).decode() in convert(tmp_path / "a.docx").markdown
+
+
+def test_drawings_run_load_and_tell_nothing_when_their_file_is_opened():
+    drawn = without_metadata(b"""<?xml version="1.0"?><?xml-stylesheet href="https://t.example/a.css"?>
+<!DOCTYPE svg [<!ENTITY near "kept"><!ENTITY far SYSTEM "file:///C:/Windows/win.ini">]>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" onload="alert(1)"
+ xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd" sodipodi:docname="C:/Users/Rina/x.svg"><!-- Rina -->
+<script>alert(1)</script><metadata>Rina</metadata><style>@import "https://t.example/b.css"; .a{fill:url(https://t.example/c)} .b{fill:url(#ok)}</style>
+<image href="https://t.example/x.png"/><image xlink:href="data:image/png;base64,AAAA"/><use href="#ok" fill="url('#ok')"/>
+<a href="java&#10;script:alert(1)"><set attributeName="href" to="javascript:alert(1)"/><text>&near;&far;</text></a><a href="https://e.example"/></svg>""").decode()
+    assert not re.search("alert|t[.]example|Rina|win[.]ini|<!|fonts", drawn), drawn
+    for part in ("<text>kept", "url(#ok)", "url('#ok')", 'href="#ok"', "data:image/png;base64,AAAA", 'href="https://e.example"'):
+        assert part in drawn
+    assert b"alert" not in without_metadata('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><b></svg>'.encode("utf-16"))
+    page = b'<html xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script><svg xmlns="http://www.w3.org/2000/svg"/></html>'
+    assert b"alert" not in without_metadata(page) and without_metadata(b"\xff\xfe\0") == b"\xff\xfe\0"
+
+
+@pytest.mark.parametrize("inside", ["<!-- x -->t" * 50_000, "<script/>t" * 50_000, "<g style='" + "url(" * 100_000 + "'/>",
+                                    "<g style='url(" + " " * 100_000 + "x'/>", "<g>" * 50_000])
+def test_drawings_are_cleaned_in_linear_time(inside):
+    assert seconds(lambda: without_metadata(f'<svg xmlns="http://www.w3.org/2000/svg">{inside}</svg>'.encode())) < 3
+
+
+def test_webp_photos_lose_place_and_author(tmp_path):
+    from PIL import Image
+    exif, photo = Image.Exif(), io.BytesIO()
+    exif[0x0112], exif[0x010F] = 6, "Kamera Rina"
+    Image.effect_noise((40, 30), 60).convert("RGB").save(photo, "WEBP", exif=exif, xmp=b"<x>Rina</x>")
+    plain = without_metadata(photo.getvalue())
+    with Image.open(io.BytesIO(plain)) as kept, Image.open(photo) as original:
+        assert dict(kept.getexif()) == {0x0112: 6} and kept.tobytes() == original.tobytes()
+    assert b"Rina" in photo.getvalue() and b"Rina" not in plain
+    for cut in range(12, len(plain), 7):
+        without_metadata(plain[:cut])
+
+
+def test_text_behind_a_picture_that_is_missing_makes_no_link(tmp_path):
+    document = docx.Document()
+    paragraph = document.add_paragraph()
+    paragraph.add_run().add_picture(io.BytesIO(png()))
+    paragraph.add_run("(javascript:alert(1))")
+    document.save(tmp_path / "a.docx")
+    with zipfile.ZipFile(tmp_path / "a.docx") as archive:
+        parts = {name.replace(".png", ".pcx"): b"broken" if name.endswith(".png") else archive.read(name).replace(b".png", b".pcx").replace(
+            b'Extension="png" ContentType="image/png"', b'Extension="pcx" ContentType="image/x-pcx"') for name in archive.namelist()}
+    markdown = convert(package(tmp_path, "b.docx", parts)).markdown
+    assert "[Unsupported image" in markdown and active(markdown) == []
+
+
+def test_attached_text_is_not_escaped_twice(tmp_path):
+    mail = ('From: a@b.example\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="q"\r\n\r\n--q\r\nContent-Type: text/plain\r\n'
+            'Content-Disposition: attachment; filename="a.txt"\r\n\r\n<javascript:alert(1)> [a](file:///C:/x)\r\n--q--\r\n')
+    markdown = convert(write(tmp_path, "a.eml", mail)).markdown
+    assert r"\<javascript:" in markdown and active(markdown) == []
+
+
+@pytest.mark.parametrize("formula", ["$x ![a](https://t.example/p.png)$", "$x <javascript:alert(1)>$", "$$x <file:///C:/x>$$",
+                                     "`$![a](https://t.example/p.png)$`"])
+def test_formulas_of_a_notebook_hold_nothing_active(tmp_path, formula):
+    assert active(notebook(tmp_path, formula).replace("`", "")) == []
+    assert notebook(tmp_path, "`std::vector<std::string> | $x`") == "`std::vector<std::string> | $x`"
 
 
 def notebook(tmp_path, *cells):

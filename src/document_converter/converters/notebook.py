@@ -413,7 +413,10 @@ class _Cleaner:
         def replace(match):
             at = start + match.end(1)
             if match[2] == "]":
-                live = not _safe(_scheme(_address(text, at)))
+                scheme, opening = _scheme(_address(text, at)), text.rfind("![", start, at)
+                live = not _safe(scheme) or opening >= 0 and scheme in {"http", "https"} and "]" not in text[opening:at]
+            elif auto := _AUTOLINK.match(text, at):  # std::vector<std::string> is code
+                live = re.match("(?:java|vb)script$|data$|file$|ms-", auto[1] or "", re.I) is not None
             else:
                 tag = _FULL_TAG.match(text, at)
                 live = text[at + 1] in "!?" or tag is not None and (

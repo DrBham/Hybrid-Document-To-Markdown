@@ -221,7 +221,11 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
                     ))
                 written[slot.token] = "\n\n".join(rendered)
             if written:
-                markdown = re.sub("|".join(map(re.escape, written)), lambda token: written[token[0]], markdown)
+                def put(token):  # "(" behind "[Picture left out: x]" would make it a link
+                    text = written[token[0]]
+                    return text + "\\" if text[:1] == "[" and markdown[token.end():token.end() + 1] in {"(", ":"} else text
+
+                markdown = re.sub("|".join(map(re.escape, written)), put, markdown)
 
             remaining = [
                 render(data, mime, image.context)

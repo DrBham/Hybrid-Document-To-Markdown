@@ -1,3 +1,4 @@
+import re
 from dataclasses import replace
 from pathlib import Path
 from shutil import copyfile
@@ -46,7 +47,10 @@ def _reader(kind):
 
 
 def _check_pdf(source, options, password, folder):
-    """The PDF to parse: the file itself, or an unlocked copy in the private folder when the user gave the password."""
+    """The PDF to parse: the file itself, or an unlocked copy in the private folder when the user gave the password.
+
+    With a note that names the files attached to it.
+    """
     import pypdfium2
     try:
         document = pypdfium2.PdfDocument(str(source), password=password)
@@ -64,9 +68,21 @@ def _check_pdf(source, options, password, folder):
         if password:
             source = folder / "unlocked.pdf"
             document.save(str(source), flags=pypdfium2.raw.FPDF_REMOVE_SECURITY)
-        return source
+        return source, _attached(document)
     finally:
         document.close()
+
+
+def _attached(document):
+    """A note that names the files attached to a PDF, if there are any."""
+    names, count = [], document.count_attachments()
+    for index in range(min(count, 10)):
+        try:
+            names.append(re.split(r"[\\/]", document.get_attachment(index).get_name())[-1][:100] or "unnamed")
+        except RuntimeError:  # PDFium cannot read its entry
+            names.append("unnamed")
+    more = f" and {count - 10} more" if count > 10 else ""
+    return [f"Files attached to this PDF were not converted: {', '.join(names)}{more}."] if names else []
 
 
 def _parser(kind):
@@ -112,7 +128,8 @@ class _LazyConverter:
             if kind in ZIPPED:
                 check_archive(source, options)
             elif kind == ".pdf":
-                source = _check_pdf(source, options, self.password, Path(folder))
+                source, attached = _check_pdf(source, options, self.password, Path(folder))
+                notes += attached
             try:
                 result = self._read(kind, source, Path(folder), options)
             except Exception as exc:
