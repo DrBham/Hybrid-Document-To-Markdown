@@ -114,7 +114,7 @@ def test_default_router_embeds_real_docx_image_in_markdown(tmp_path):
     result = ConverterRouter().convert(document)
 
     assert "Network document" in result.markdown
-    assert "# Embedded document images" in result.markdown
+    assert "# Embedded document images" not in result.markdown  # the picture stands in the text: nothing would follow
     match = re.search(r"data:image/png;base64,([A-Za-z0-9+/=]+)", result.markdown)
     assert match is not None
     decoded = base64.b64decode(match.group(1))

@@ -238,8 +238,10 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
 
         if appendix or definitions:
             separator = "" if markdown.endswith("\n\n") else ("\n" if markdown.endswith("\n") else "\n\n")
-            markdown += separator + "---\n\n# Embedded document images\n\n"
-            if provenance:
+            markdown += separator
+            if appendix:  # the data of pictures that stand in the text shows nothing here and needs no title
+                markdown += "---\n\n# Embedded document images\n\n"
+            if provenance and self.options.metadata_mode == "embedded":
                 markdown += "\n".join(dict.fromkeys(provenance)) + "\n\n"
             if appendix:
                 markdown += "\n\n".join(appendix) + "\n\n"
