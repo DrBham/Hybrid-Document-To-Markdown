@@ -1,57 +1,90 @@
-"""Smoke-test a built release: start the GUI offscreen and convert one file per format.
+"""Smoke-test a built release: its window, and one file of every format in both ways the app converts.
 
-    python tools/smoke_release.py dist/HybridDocToMarkdown/HybridDocToMarkdown.exe [SAMPLE_DIR]
+    python tools/smoke_release.py release/HybridDocToMarkdown-0.1.0-windows-x64.zip
 
-Without SAMPLE_DIR it generates one fixture per format from tools/q5_corpus.py.
+It also takes the path of the built program. The program runs from a copy in a folder with a space and a letter outside ASCII, without the
+PATH and the Python of this computer. The samples come from tests/release_samples.py.
 """
 import json
+import os
+from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
-from pathlib import Path
 
-exe = Path(sys.argv[1]).resolve()
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
+import release_samples  # noqa: E402
+
 failures = 0
-if len(sys.argv) > 2:
-    samples = Path(sys.argv[2])
-else:
-    sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "src"), str(Path(__file__).resolve().parents[1])]
-    from tools.q5_corpus import FORMATS, build
 
-    samples = Path(tempfile.mkdtemp(prefix="hdm-smoke-"))
-    for case in FORMATS:
-        made = Path(tempfile.mkdtemp(prefix=case + "-"))
-        source = build(made, case)[0]
-        (samples / source.name.replace("fixture", case)).write_bytes(source.read_bytes())
-    from PIL import Image, ImageDraw, ImageFont
 
-    scan = Image.new("RGB", (900, 300), "white")
-    ImageDraw.Draw(scan).text((60, 100), "Undangan rapat anggota", fill="black", font=ImageFont.load_default(40))
-    scan.save(samples / "scan.png")
-    scan.save(samples / "scan.pdf", resolution=100)
+def report(ok, text):
+    global failures
+    failures += not ok
+    print(("ok    " if ok else "FAIL  ") + text, flush=True)
 
-try:
-    code = subprocess.run([str(exe), "--self-test"], timeout=60).returncode
-except subprocess.TimeoutExpired:  # an error dialog blocks the windowed bootloader
-    code = "timeout"
-print(f"{'ok' if code == 0 else 'FAIL'}  GUI window builds with its assets (exit {code})")
-failures += code != 0
 
-options = {"pdf_mode": "images", "metadata_mode": "omit", "encoding": "auto"}
-for source in sorted(samples.iterdir()):
-    with tempfile.TemporaryDirectory() as folder:
-        request = Path(folder) / "request.json"
-        request.write_text(json.dumps({"source": str(source.resolve()), "options": options}), encoding="utf-8")
-        started = time.perf_counter()
-        subprocess.run([str(exe), "--conversion-worker", str(request)], timeout=120)
-        response = json.loads((Path(folder) / "response.json").read_text(encoding="utf-8"))
-        markdown = Path(folder) / "document.md"
-        ok = "error" not in response and markdown.exists() and markdown.stat().st_size > 0
-        if ok and source.stem == "scan":
-            ok = "Undangan rapat anggota" in markdown.read_text(encoding="utf-8")
-        failures += not ok
-        detail = response.get("error", f"{markdown.stat().st_size if markdown.exists() else 0} bytes")
-        print(f"{'ok' if ok else 'FAIL'}  {time.perf_counter() - started:5.1f}s  {source.name}  {detail}")
+def start(*arguments, timeout):
+    """Run the program; its exit code, or "timeout": an error dialog blocks the windowed bootloader."""
+    try:
+        return subprocess.run([str(exe), *map(str, arguments)], timeout=timeout, env=environment, cwd=work).returncode
+    except subprocess.TimeoutExpired:
+        return "timeout"
 
+
+with tempfile.TemporaryDirectory(prefix="hdm-smoke-", ignore_cleanup_errors=True) as folder:
+    work = Path(folder) / "Uji é rilis"
+    source = Path(sys.argv[1]).resolve()
+    if source.suffix == ".zip":
+        shutil.unpack_archive(source, work)
+        exe = next(work.glob("*/*.exe"))
+    else:
+        shutil.copytree(source.parent, work / "app")
+        exe = work / "app" / source.name
+    windows = Path(os.environ["SYSTEMROOT"])
+    environment = {name: value for name, value in os.environ.items() if not name.upper().startswith(("PYTHON", "QT_", "VIRTUAL_ENV"))}
+    environment = {**{name: value for name, value in environment.items() if name.upper() != "PATH"}, "PATH": str(windows / "System32")}
+    (work / "in").mkdir()
+    samples = release_samples.build(work / "in")
+    passwords = {path: release_samples.PASSWORD if path.name == release_samples.LOCKED else None for path in samples}
+
+    began = time.perf_counter()
+    code = start("--self-test", timeout=90)
+    report(code == 0, f"{time.perf_counter() - began:5.1f}s  the window starts and ends (exit {code})")
+
+    # As in the window: worker processes that stay, a password, pictures saved in a folder.
+    job = work / "out" / "job.json"
+    job.parent.mkdir()
+    job.write_text(json.dumps({"files": {str(path): password for path, password in passwords.items()}}), encoding="utf-8")
+    began = time.perf_counter()
+    code = start("--self-test", job, timeout=600)
+    errors = job.with_name("errors.json")
+    errors = json.loads(errors.read_text(encoding="utf-8")) if errors.exists() else {}
+    report(code == 0, f"{time.perf_counter() - began:5.1f}s  {len(samples)} files in the workers of the window (exit {code})")
+    for path, words in samples.items():
+        saved = job.with_name(path.name + ".md")
+        if not saved.exists():
+            report(False, f"{path.name}  {errors.get(path.name, 'not saved')}")
+        elif words not in saved.read_text(encoding="utf-8"):
+            report(False, f"{path.name}  lacks its text")
+    pictures = job.with_name("a.docx_files")
+    report(pictures.is_dir() and any(pictures.iterdir()), "pictures of a.docx saved in a folder")
+
+    # One process for one file, as the program is asked by its request file.
+    options = {"pdf_mode": "images", "metadata_mode": "omit", "encoding": "auto"}
+    for path, words in samples.items():
+        request = work / path.name.replace(".", "-") / "request.json"
+        request.parent.mkdir()
+        request.write_text(json.dumps({"source": str(path), "options": options, "password": passwords[path]}), encoding="utf-8")
+        began = time.perf_counter()
+        code = start("--conversion-worker", request, timeout=120)
+        response, markdown = request.with_name("response.json"), request.with_name("document.md")
+        answer = json.loads(response.read_text(encoding="utf-8")) if response.exists() else {"error": f"no answer (exit {code})"}
+        ok = "error" not in answer and markdown.exists() and words in markdown.read_text(encoding="utf-8")
+        report(ok, f"{time.perf_counter() - began:5.1f}s  {path.name}  {answer.get('error', '')}")
+
+print(f"{failures} failures")
 sys.exit(1 if failures else 0)

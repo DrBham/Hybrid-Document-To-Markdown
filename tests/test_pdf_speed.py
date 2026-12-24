@@ -167,7 +167,7 @@ def test_encrypted_pdf_is_read_without_a_cipher_library(tmp_path):
             "assert not hasattr(sys.modules['cryptography'], '__file__')")
     done = subprocess.run([sys.executable, "-c", code, str(source)], capture_output=True, text=True, env={
         **os.environ, "PYTHONPATH": str(Path(__file__).parents[1] / "src")})
-    assert "Locked but readable" in done.stdout, done.stderr
+    assert done.returncode == 0 and "Locked but readable" in done.stdout, done.stderr
 
 
 def test_packed_character_maps_are_those_of_pdfminer(tmp_path, monkeypatch):

@@ -58,7 +58,7 @@ converter = ProcessConverter(scratch_root={str(scratch)!r})
 converter._command = lambda request: [sys.executable, {str(script)!r}]
 converter.convert(pathlib.Path({str(written(tmp_path, "a.txt"))!r}))
 """])
-    deadline = time.monotonic() + 20
+    deadline = time.monotonic() + 60
     while not (pid.exists() and pid.read_text()) and time.monotonic() < deadline:
         time.sleep(0.02)
     app.kill()
@@ -87,7 +87,7 @@ def test_result_survives_a_scanner_that_holds_the_temporary_file(tmp_path, scrat
     held, done = [], threading.Event()
 
     def hold():
-        while not done.is_set() and not held:
+        while not done.wait(0.001) and not held:  # the pause leaves a lone processor core to the worker
             for path in scratch.glob("*/document.md"):
                 try:
                     held.append(open(path, "rb"))

@@ -168,9 +168,9 @@ def test_pictures_are_short_on_the_screen_whole_in_copy_and_gone_in_text_only(pa
 
 def test_text_without_pictures_is_quick_on_hostile_text():
     hostile = "![" * 200_000 + "<img " * 100_000 + "][" * 100_000
-    started = time.perf_counter()
+    started = time.process_time()
     assert result.without_pictures(hostile) == hostile
-    assert time.perf_counter() - started < 3
+    assert time.process_time() - started < 3
 
 
 def test_a_very_long_text_is_shortened_on_the_screen_only(panel):

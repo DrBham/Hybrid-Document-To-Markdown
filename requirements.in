@@ -12,7 +12,6 @@ lxml
 
 # Office 97-2003 files and Outlook messages
 olefile
-xlrd
 
 # Text in scans and photos (OCR)
 onnxruntime

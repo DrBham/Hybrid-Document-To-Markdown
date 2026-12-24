@@ -7,6 +7,7 @@ from bisect import bisect_left, bisect_right
 from itertools import groupby
 from operator import itemgetter
 
+from . import pdf_speed  # noqa: F401 - first: the package has no cipher library, and pdfplumber needs its stand-in
 from pdfplumber import table as _table
 from pdfplumber.utils.text import LIGATURES, chars_to_textmap
 

@@ -7,8 +7,6 @@ from itertools import groupby
 
 from lxml import etree
 from mammoth.docx.dingbats import dingbats
-from pptx import Presentation
-from pptx.shapes.picture import Picture
 
 from ..core.serialization import escape_inline
 from .docx_structure import CODE_FONTS, V, _letters, _parse, _roman, chart_rows, diagram_items
@@ -34,6 +32,8 @@ def _on(value):
 
 def prepare_pptx(data: bytes, include_hidden: bool):
     """Unwrap compatibility copies and empty hidden slides (slide numbers stay)."""
+    from pptx import Presentation  # here: Word, OpenDocument and old PowerPoint files use this module without it
+
     deck = Presentation(BytesIO(data))
     hidden, hidden_shapes = [], False
     for number, slide in enumerate(deck.slides, 1):
@@ -310,6 +310,8 @@ class SlideWriter:
     @staticmethod
     def preview(node, shape, part):
         """(bytes, MIME type) of the picture that stands for an object; PowerPoint 2007 keeps it in a VML drawing."""
+        from pptx.shapes.picture import Picture
+
         for picture in shape._element.iter(P + "pic"):
             found = picture_data(Picture(picture, shape._parent))
             if found[0]:

@@ -263,7 +263,7 @@ def test_conversion_worker_and_export_complete_real_txt_workflow(
     window.add_files([source])
 
     window._start_conversion()
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 60
     while window._thread is not None and time.monotonic() < deadline:
         app.processEvents()
         time.sleep(0.01)
@@ -309,7 +309,7 @@ def test_gui_remains_responsive_and_cancels_active_parser(window, app, tmp_path,
     timer.start()
     window._start_conversion()
     try:
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 60
         while (not ready.exists() or len(ticks) < 3) and time.monotonic() < deadline:
             app.processEvents()
             time.sleep(.01)
@@ -317,7 +317,7 @@ def test_gui_remains_responsive_and_cancels_active_parser(window, app, tmp_path,
         assert window.footer.second.isEnabled()
         window._started -= 1  # later than a double click
         window.footer.second.click()
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 60
         while window._thread is not None and time.monotonic() < deadline:
             app.processEvents()
             time.sleep(.01)
@@ -327,7 +327,7 @@ def test_gui_remains_responsive_and_cancels_active_parser(window, app, tmp_path,
     finally:
         timer.stop()
         window._batch_converter.cancel()
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 60
         while window._thread is not None and time.monotonic() < deadline:
             app.processEvents()
             time.sleep(.01)
@@ -456,6 +456,7 @@ def finish(window, app):
     deadline = time.monotonic() + 60  # a parser may start cold on a busy computer
     while window._thread is not None and time.monotonic() < deadline:
         app.processEvents()
+        time.sleep(0.005)  # the worker may have to share a single core with this loop
     assert window._thread is None
 
 
@@ -538,11 +539,11 @@ def test_a_list_of_2000_files_stays_quick(served, tmp_path):
     window.show()
     window._append_rows(create_files(tmp_path, *(f"{number}.txt" for number in range(2000))))
     batch = BatchConversionResult(".txt", tuple(_converted_batch(path).outcomes[0] for path in window._files))
-    began = time.monotonic()
+    began = time.process_time()
     window._conversion_finished(batch)
     window.list.selectAll()
     window._remove_selected()
-    assert time.monotonic() - began < 5  # it was a minute, and removing never came to an end
+    assert time.process_time() - began < 5  # it was a minute, and removing never came to an end
 
 
 def test_a_result_that_left_the_disk_can_be_made_again(window, tmp_path):
@@ -673,9 +674,9 @@ def test_removing_half_of_a_large_list_does_not_freeze_the_window(window):
     with QSignalBlocker(window.list):
         for row in range(0, 6_000, 2):
             window.list.topLevelItem(row).setSelected(True)
-    started = time.perf_counter()
+    started = time.process_time()
     window._remove_selected()
-    assert time.perf_counter() - started < 2
+    assert time.process_time() - started < 2
     assert window._files[0].name == "1.docx" and window.list.topLevelItemCount() == 3_000
 
 

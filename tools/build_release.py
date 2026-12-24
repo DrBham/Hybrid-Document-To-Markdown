@@ -2,8 +2,10 @@
 
 Run from the repository root with the project virtual environment active:
 
-    python -m pip install pyinstaller
+    python -m pip install -r requirements-build.txt
     python tools/build_release.py
+
+"folder" or "zip" as an argument makes only that step, so that the program can be signed in between.
 """
 import gzip
 import hashlib
@@ -39,6 +41,12 @@ UNUSED_FILES = (
     "PySide6/Qt6Svg.dll", "PySide6/QtNetwork.pyd", "PySide6/QtSvg.pyd", "libcrypto-3.dll", "libcrypto-3-x64.dll",
     "libssl-3.dll", "libssl-3-x64.dll", "numpy.libs", "pdfminer/cmap",
 )
+
+# In requirements.txt for the tests, or for libraries that UNUSED_MODULES leaves out: nothing of them is shipped.
+NOT_SHIPPED = frozenset({
+    "cffi", "colorama", "cryptography", "flatbuffers", "iniconfig", "numpy", "onnxruntime", "packaging", "pluggy", "protobuf",
+    "pycparser", "pygments", "pytest", "python-docx",
+})
 
 
 def text_recognition() -> Path:
@@ -100,6 +108,28 @@ def version_file() -> Path:
     return target
 
 
+def licenses(folder: Path) -> None:
+    """The licence texts of everything in the package, one folder for each library."""
+    from importlib.metadata import distribution
+
+    shutil.copytree(ROOT / "packaging" / "licenses", folder)
+    for line in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines():
+        name = line.partition("==")[0]
+        if line.startswith("#") or not name or name.lower() in NOT_SHIPPED:
+            continue
+        for path in distribution(name).files or ():
+            if path.name == "LicenseRef-Qt-Commercial.txt":
+                continue  # this app uses Qt under the LGPL
+            if ".dist-info" in path.parts[0] and ("licenses" in path.parts or path.name.upper().startswith(("LICEN", "COPYING", "NOTICE"))):
+                (folder / name).mkdir(exist_ok=True)
+                shutil.copy2(path.locate(), folder / name / path.name)
+    text = Path(sys.base_prefix) / "LICENSE.txt"  # of Python; some installations lack it
+    if text.exists():
+        shutil.copy2(text, folder / "Python.txt")
+    shutil.copy2(text_recognition().parents[1] / "LICENSE", folder / "onnxruntime.txt")
+    shutil.copy2(text_recognition().parents[1] / "ThirdPartyNotices.txt", folder / "onnxruntime-third-party.txt")
+
+
 def build() -> Path:
     command = [
         sys.executable, "-m", "PyInstaller", str(ROOT / "packaging" / "launcher.py"),
@@ -128,7 +158,7 @@ def build() -> Path:
     with Image.open(logo) as picture:
         small = picture.resize((256, 256), Image.Resampling.LANCZOS)
     small.save(logo, optimize=True)
-    shutil.copy2(text_recognition().parents[1] / "ThirdPartyNotices.txt", folder / "ONNX_RUNTIME_NOTICES.txt")
+    licenses(folder / "licenses")
     for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(ROOT / name, folder / name)
     return folder
@@ -147,7 +177,10 @@ def package(folder: Path) -> tuple[Path, str]:
 
 
 if __name__ == "__main__":
-    archive, digest = package(build())
+    folder = DIST / NAME if sys.argv[1:] == ["zip"] else build()
+    if sys.argv[1:] == ["folder"]:
+        sys.exit()
+    archive, digest = package(folder)
     size = sum(p.stat().st_size for p in (DIST / NAME).rglob("*") if p.is_file())
     print(f"folder {size / 1e6:.0f} MB, zip {archive.stat().st_size / 1e6:.0f} MB")
     print(f"{digest}  {archive.name}")

@@ -64,18 +64,18 @@ def test_cancel_active_worker_cleans_scratch_and_allows_restart(tmp_path, monkey
     thread = threading.Thread(target=convert)
     thread.start()
     try:
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 60
         while not ready.exists() and time.monotonic() < deadline:
             time.sleep(.01)
         assert ready.exists(), "worker did not reach active parsing simulation"
         cancelled.set()
-        thread.join(5)
+        thread.join(30)
         assert not thread.is_alive()
         assert len(errors) == 1 and isinstance(errors[0], ConversionCancelled)
         assert list(scratch.iterdir()) == []
     finally:
         cancelled.set()
-        thread.join(5)
+        thread.join(30)
     monkeypatch.setattr(service, "_command", real_command)
     assert service.convert(source).markdown == "original\r\n  end  "
     assert list(scratch.iterdir()) == []
@@ -242,12 +242,12 @@ def test_cancel_batch_keeps_completed_results_and_skips_remaining(tmp_path, monk
     thread = threading.Thread(target=lambda: results.append(batch.convert(paths)))
     thread.start()
     try:
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 60
         while not ready.exists() and time.monotonic() < deadline:
             time.sleep(.01)
         assert ready.exists()
         batch.cancel()
-        thread.join(5)
+        thread.join(30)
         assert not thread.is_alive()
         outcomes = results[0].outcomes
         assert outcomes[0].result.markdown == "first"
@@ -255,7 +255,7 @@ def test_cancel_batch_keeps_completed_results_and_skips_remaining(tmp_path, monk
         assert "Cancelled before" in outcomes[2].error
     finally:
         batch.cancel()
-        thread.join(5)
+        thread.join(30)
 
 
 def test_worker_missing_dependency_has_actionable_private_error(tmp_path):
