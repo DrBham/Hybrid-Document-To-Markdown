@@ -15,7 +15,7 @@ _DEFINITION = re.compile(r"^\[(hybrid-media-[^\]\n]+)\]: (data:image/[^\n]+)\n?"
 
 def pictures_folder(output_path):
     """Where the pictures of report.md go: report_files."""
-    return output_path.with_name(output_path.stem + "_files")
+    return output_path.with_name(output_path.stem[:249] + "_files")  # Windows takes names of up to 255 characters
 
 
 def export_with_folder(markdown: str, output_path: Path, overwrite: bool = False) -> int:

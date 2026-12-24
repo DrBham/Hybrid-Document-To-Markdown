@@ -651,6 +651,12 @@ def test_a_long_picture_name_does_not_cost_the_document(tmp_path):
     assert "kept" in result and "data:image/png" in result
 
 
+def test_the_longest_file_name_has_a_folder_for_its_pictures(tmp_path):
+    output = tmp_path / ("x" * 251 + ".md")
+    assert export_with_folder("![a](data:image/png;base64," + base64.b64encode(png()).decode() + ")", output) == 1
+    assert Path("\\\\?\\" + str(output)).read_text() == "![a](" + "x" * 249 + "_files/image1.png)"
+
+
 @pytest.mark.parametrize("payload", ["A", "A=A=", "AAAAA", "AA="])
 def test_text_that_looks_like_a_picture_can_be_saved(tmp_path, payload):
     text = f"![x](data:image/png;base64,{payload})\n![y](data:image/png;base64,{base64.b64encode(png()).decode()})\n"
