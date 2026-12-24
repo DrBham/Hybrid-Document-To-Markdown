@@ -14,7 +14,8 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
 from document_converter.converters.office_package import DAMAGED, LOCKED
-from document_converter.core.models import ConversionResult, FileConversionOutcome
+from document_converter.converters.pictures import TOO_LARGE as LARGE_PICTURE
+from document_converter.core.models import TOO_LARGE, ConversionResult, FileConversionOutcome
 from document_converter.gui import questions, result, wording
 from document_converter.gui.parts import Key
 from document_converter.gui.theme import load_theme_fonts
@@ -100,6 +101,10 @@ def test_lines_of_the_strip_fit_and_keep_the_ending():
     ("This file needs more memory than the app may use on this computer. Split", "This file is too large", False),
     ("Stopped, because nothing of this file was finished for 120 seconds.", "The app stopped this file", False),
     ("This workbook has more than 1,000,000 cells. Split it", "This file is too large", False),
+    ("This workbook has too many cells. Split it, or delete unused rows and columns.", "This file is too large", False),
+    (TOO_LARGE, "This file is too large", False),
+    (LARGE_PICTURE, "This picture is too large", False),
+    ("This file holds no spreadsheet; give it the extension of its real type", "This file is not a spreadsheet", False),
     (LOCKED, "This file needs a password", True),
     (DAMAGED, "This file could not be read", False),
     (DISK_FULL, "The disk is full", False),

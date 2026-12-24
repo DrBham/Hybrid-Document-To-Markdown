@@ -214,6 +214,13 @@ _FAILURES: tuple[tuple[str, Failure], ...] = (  # a part of the error text, in l
     ("more text than the app allows", Failure("Holds more text than the app takes. Split it.", "This file is too large", _SMALLER)),
     ("answer of the converter was too large", Failure("Its Markdown is too large. Split the file.", "This file is too large", _SMALLER)),
     ("missing or too large", Failure("Its Markdown is too large. Split the file.", "This file is too large", _SMALLER)),
+    ("larger than the app allows", Failure("Holds more than the app takes. Split it.", "This file is too large", _SMALLER)),
+    ("too many cells", Failure("Has too many cells. Split it.", "This file is too large", (
+        "Split it, or delete the rows and columns that are not used.", "Add that copy."))),
+    ("picture is too large", Failure("This picture is too large.", "This picture is too large", (
+        "Save a smaller copy in a picture program.", "Add that copy."))),
+    ("holds no spreadsheet", Failure("Not a spreadsheet. Check what it is.", "This file is not a spreadsheet", (
+        "Open it in its own program and save a copy with the right type.", "Add that copy."))),
     ("powerpoint 4 or older", Failure("Saved by PowerPoint 4 or older.", "This presentation is too old", (
         "Open it in a newer PowerPoint and save it as .pptx.", "Add that copy."))),
     ("pre-release excel", Failure("Saved in an early test format of Excel.", "This workbook has an old format", (
