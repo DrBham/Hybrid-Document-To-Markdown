@@ -27,10 +27,10 @@ def report(ok, text):
     print(("ok    " if ok else "FAIL  ") + text, flush=True)
 
 
-def start(*arguments, timeout):
+def start(*arguments, timeout, message=None):
     """Run the program; its exit code, or "timeout": an error dialog blocks the windowed bootloader."""
     try:
-        return subprocess.run([str(exe), *map(str, arguments)], timeout=timeout, env=environment, cwd=work).returncode
+        return subprocess.run([str(exe), *map(str, arguments)], input=message, timeout=timeout, env=environment, cwd=work).returncode
     except subprocess.TimeoutExpired:
         return "timeout"
 
@@ -73,14 +73,15 @@ with tempfile.TemporaryDirectory(prefix="hdm-smoke-", ignore_cleanup_errors=True
     pictures = job.with_name("a.docx_files")
     report(pictures.is_dir() and any(pictures.iterdir()), "pictures of a.docx saved in a folder")
 
-    # One process for one file, as the program is asked by its request file.
+    # One process for one file, as the program is asked by its request file; a password comes only over the pipe.
     options = {"pdf_mode": "images", "metadata_mode": "omit", "encoding": "auto"}
     for path, words in samples.items():
         request = work / path.name.replace(".", "-") / "request.json"
         request.parent.mkdir()
-        request.write_text(json.dumps({"source": str(path), "options": options, "password": passwords[path]}), encoding="utf-8")
+        request.write_text(json.dumps({"source": str(path), "options": options}), encoding="utf-8")
+        ask = json.dumps({"request": str(request), "password": passwords[path]}).encode() + b"\n" if passwords[path] else None
         began = time.perf_counter()
-        code = start("--conversion-worker", request, timeout=120)
+        code = start("--conversion-worker", "-" if ask else request, timeout=120, message=ask)
         response, markdown = request.with_name("response.json"), request.with_name("document.md")
         answer = json.loads(response.read_text(encoding="utf-8")) if response.exists() else {"error": f"no answer (exit {code})"}
         ok = "error" not in answer and markdown.exists() and words in markdown.read_text(encoding="utf-8")
