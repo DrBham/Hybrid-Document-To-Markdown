@@ -119,6 +119,17 @@ def test_workbooks_keep_values_formulas_merges_charts_and_hidden_sheets(tmp_path
     assert "Secret" not in result.markdown and any("Hidden worksheet" in warning for warning in result.warnings)
 
 
+def test_a_negative_number_that_is_only_red_gets_its_minus(tmp_path):
+    digits = '<number:number number:decimal-places="2" number:min-integer-digits="1" number:grouping="true"/>'
+    look = f"""<number:number-style style:name="P">{digits}</number:number-style>
+<number:number-style style:name="N"><style:text-properties fo:color="#ff0000"/>{digits}
+<style:map style:condition="value()&gt;=0" style:apply-style-name="P"/></number:number-style>
+<style:style style:name="c" style:family="table-cell" style:data-style-name="N"/>"""
+    rows = [cell("Profit") + cell("Loss")] + [
+        "".join(cell("1,234.50", "float", office_value=value, table_style_name="c") for value in ("1234.5", "-1234.5"))]
+    assert "| 1,234.50 | -1,234.50 |" in convert(tmp_path / "x.ods", sheet(*rows), look).markdown
+
+
 def test_repeated_rows_and_cells_do_not_explode(tmp_path):
     empty = f'<table:table-cell table:number-columns-repeated="{HUGE}"/>'
     rows = f'<table:table-row table:number-rows-repeated="{HUGE}">{empty}</table:table-row>'

@@ -129,6 +129,9 @@ def number_format(node, styles, depth=0):
             output += "AM/PM"
         elif name in {"number:boolean", "number:era", "number:quarter", "number:week-of-year"}:
             return None
+    look = node.find(q("style:text-properties"))
+    if output and look is not None and re.fullmatch("#[0-9a-fA-F]{6}", look.get(q("fo:color"), "")):
+        output = f"[{look.get(q('fo:color'))}]{output}"  # it may be all that marks a negative number
     sections = {}
     for choice in node.iterchildren(q("style:map")) if depth == 0 else ():
         other = styles.get(choice.get(q("style:apply-style-name")))
