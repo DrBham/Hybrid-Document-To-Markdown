@@ -43,7 +43,7 @@ The app turns a document, such as a Word report or a scanned letter, into a Mark
 The app is a zip file that needs no installation and no Python. It runs on 64-bit Windows 10 (version 1809 or later) and Windows 11, on screens from 1024 x 600. Current version: **0.1.0-beta.8** (beta).
 
 1. Open [v0.1.0-beta.8](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases/tag/v0.1.0-beta.8), or the [list of all releases](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases), and download `HybridDocToMarkdown-0.1.0-beta.8-windows-x64.zip` (about 47 MB).
-2. Extract the zip to any folder (about 101 MB).
+2. Extract the zip to any folder (about 101 MB). Keep DLL files from other places out of the extracted `HybridDocToMarkdown` folder: Windows would load them into the app.
 3. Run `HybridDocToMarkdown.exe` inside the extracted `HybridDocToMarkdown` folder.
 
 > [!IMPORTANT]
@@ -248,7 +248,7 @@ Developers need Windows 10 or 11, Python 3.13, and Git.
 
 5. Drop a document onto the window, click **Convert 1 file**, and then **Save 1 file**.
 
-`requirements.txt` pins the tested versions. `requirements.in` lists the direct dependencies.
+`requirements.txt` pins the tested versions and the hashes of their files, so pip refuses a package that was changed. After an update of a version, `python tools/pin_hashes.py` writes the new hashes. `requirements.in` lists the direct dependencies.
 
 <details>
 <summary>Use the converter from Python</summary>
@@ -303,7 +303,7 @@ src/document_converter/
 └── gui/             The PySide6 window: strip, list, result pane, bottom row
 assets/              Logo, pixel fonts (SIL OFL), window pictures, text recognition models
 tests/               Unit, integration, window, and hostile-file tests
-tools/               Release build, smoke test, benchmark, model builder
+tools/               Release build, smoke test, benchmark, model builder, package hashes
 packaging/           Start file of the packaged app, extra license texts
 docs/                Acceptance reports, benchmark results, screenshots
 ```

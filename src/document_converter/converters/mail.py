@@ -210,13 +210,20 @@ def read_mime(message, depth=0):
     mail = _Mail()
     charset = next((part.get_param("charset") for part in message.walk() if part.get_param("charset")), "")
     mail.subject = decode_header(next(iter(raw_headers(message, "Subject")), ""), charset)
-    for label in ("From", "To", "Cc", "Bcc", "Date"):
+    for label in ("From", "Reply-To", "To", "Cc", "Bcc", "Date"):
+        if label == "Reply-To" and ((reply := header(message, label)) in {"", header(message, "From")}
+                                    or (people := _addresses(reply)) and people <= _addresses(header(message, "From"))):
+            continue
         values = [decode_header(value, charset) for value in raw_headers(message, label)]
         mail.add_field(label, tidy_people(", ".join(filter(None, values))) if label != "Date" else values[0] if values else "")
     _walk(message, mail, depth)
     if any(type(defect).__name__ == "CloseBoundaryNotFoundDefect" for defect in message.defects):
         mail.notes.append("This message breaks off before its end; its last part may be incomplete.")
     return mail
+
+
+def _addresses(value):
+    return {word.strip('<>,;"').lower() for word in value.split() if "@" in word}
 
 
 def tidy_people(value):
@@ -475,7 +482,10 @@ def _calendar(text):
             event = None
         elif not skip and value and len(event.setdefault(name, [])) < MAX_LISTED:
             common = re.search(r';CN="?([^";:]*)', match[2], re.I)
-            if name.startswith("DT") or name == "DUE":
+            if name == "EXDATE":
+                zone = re.search(r';TZID="?([^";:]*)', match[2], re.I)
+                value = ", ".join(_calendar_time(day, zone) for day in value.split(",")[:MAX_LISTED])
+            elif name.startswith("DT") or name == "DUE":
                 value = _calendar_time(value, re.search(r';TZID="?([^";:]*)', match[2], re.I))
             elif name in {"ORGANIZER", "ATTENDEE"}:
                 address = re.sub("(?i)^mailto:", "", value)
@@ -486,7 +496,7 @@ def _calendar(text):
     blocks = []
     for event in output[:MAX_LISTED]:
         fields = [(label, ", ".join(event[name])) for label, name in (
-            ("Event", "SUMMARY"), ("Start", "DTSTART"), ("End", "DTEND"), ("Due", "DUE"), ("Repeats", "RRULE"), ("Place", "LOCATION"),
+            ("Event", "SUMMARY"), ("Start", "DTSTART"), ("End", "DTEND"), ("Duration", "DURATION"), ("Due", "DUE"), ("Repeats", "RRULE"), ("Except", "EXDATE"), ("Link", "URL"), ("Place", "LOCATION"),
             ("Organizer", "ORGANIZER"), ("Attendees", "ATTENDEE"), ("Status", "STATUS")) if name in event]
         blocks.append(fields_html(fields) + "".join(map(text_html, event.get("DESCRIPTION", []))))
     if len(output) > MAX_LISTED:

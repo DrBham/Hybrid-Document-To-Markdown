@@ -116,7 +116,7 @@ def licenses(folder: Path) -> None:
     pins = (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
     for line in [*pins, "pyinstaller"]:  # its start program and hooks are in the .exe
         name = line.partition("==")[0]
-        if line.startswith("#") or not name or name.lower() in NOT_SHIPPED:
+        if line.startswith(("#", " ")) or not name or name.lower() in NOT_SHIPPED:
             continue
         for path in distribution(name).files or ():
             if path.name == "LicenseRef-Qt-Commercial.txt":

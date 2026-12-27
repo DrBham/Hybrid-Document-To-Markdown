@@ -19,7 +19,7 @@ import olefile
 from ..core import progress
 from ..core.models import UnsupportedSource
 from ..embedded_media.pictures import as_png
-from .docx_structure import CODE_FONTS, _letters, _roman
+from .docx_structure import CODE_FONTS, _format, _letters, _roman
 from .embedded import part_markdown, part_token
 from .office_package import DAMAGED, LOCKED
 from .cell_format import BUILTIN, number_text
@@ -62,7 +62,8 @@ TITLES_95, NOTES_BODY_95, GROUPS_95 = {12, 15}, 14, {0xBC0, 0xBB8, 0xBC2, TEXT_S
 WARNING_95 = "This file was saved by PowerPoint 95. Its text was read; pictures, tables and formatting were left out."
 NUMBER_TYPES = ("alphaLcPeriod", "alphaUcPeriod", "arabicParenR", "arabicPeriod", "romanLcParenBoth", "romanLcParenR",
                 "romanLcPeriod", "romanUcPeriod", "alphaLcParenBoth", "alphaLcParenR", "alphaUcParenBoth", "alphaUcParenR",
-                "arabicParenBoth", "arabicPlain", "romanUcParenBoth", "romanUcParenR")
+                "arabicParenBoth", "arabicPlain", "romanUcParenBoth", "romanUcParenR", "arabicPeriod", "arabicPeriod",
+                "circleNumDbPlain", "circleNumWdWhitePlain", "circleNumWdBlackPlain")
 # Control characters go; 0x80 to 0x9F are cp1252 letters that some programs stored without converting them.
 CLEAN = {code: None for code in (*range(9), 12, 14, 15, *range(16, 32), 127, *range(0xF000, 0xF020))}
 CLEAN.update({code: bytes([code]).decode("cp1252", "ignore") for code in range(0x80, 0xA0)})
@@ -558,7 +559,7 @@ class _Deck:
 
     def body(self, text):
         """Paragraphs, nested lists and code of one text body, as SlideWriter.text writes them."""
-        output, stack, counters = [], [], {}  # stack: (level, list tag)
+        output, stack, counters, kinds = [], [], {}, {}  # stack: (level, list tag)
 
         def close(level=-1):
             while stack and stack[-1][0] > level:
@@ -586,16 +587,21 @@ class _Deck:
             close(level)
             if stack and stack[-1][0] == level:
                 output.append("</li>")
-                if stack[-1][1] != kind:
+                if kinds[level] != bullet:  # another kind of number, or another start
                     output.append(f"</{stack.pop()[1]}>")
             if not stack or stack[-1][0] < level:
                 output.append(f'<ol start="{bullet[1]}">' if kind == "ol" else "<ul>")
                 stack.append((level, kind))
                 counters[level] = 0
+            kinds[level] = bullet
             if kind == "ul" and name:
-                label = (_roman if name.startswith("roman") else _letters)(counters[level] + bullet[1])
+                value = counters[level] + bullet[1]
                 counters[level] += 1
-                label = (label.upper() if "Uc" in name else label) + (". " if "Period" in name else ") ")
+                if name.startswith("circle"):
+                    label = _format(value, "decimalEnclosedCircle") + " "
+                else:
+                    label = (_roman if name.startswith("roman") else _letters)(value)
+                    label = (label.upper() if "Uc" in name else label) + (". " if "Period" in name else ") ")
             output.append(f"<li>{label}{content}")
         close()
         return "".join(output)

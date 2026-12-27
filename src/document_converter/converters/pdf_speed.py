@@ -5,6 +5,7 @@ character attribute by attribute. Here one regular expression reads the stream a
 character becomes its pdfplumber dictionary directly. The results are the same; see
 tests/test_pdf_speed.py.
 """
+from contextlib import suppress
 from io import BytesIO
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import sys
 import tarfile
 import tempfile
 from types import ModuleType
+import zlib
 
 # pdfminer imports a large cipher library for encrypted files. PDFium decrypts those here,
 # see unlocked(), so an empty stand-in saves memory, start-up time and 5 MB of download.
@@ -21,6 +23,7 @@ for _name in ("cryptography", "cryptography.hazmat", "cryptography.hazmat.backen
     sys.modules.setdefault(_name, ModuleType(_name)).__dict__.setdefault("default_backend", None)
 sys.modules[_name].__dict__.update({key: sys.modules[_name].__dict__.get(key) for key in ("Cipher", "algorithms", "modes")})
 
+from pdfminer import pdftypes
 from pdfminer.cmapdb import CMapDB
 from pdfminer.layout import LTContainer
 from pdfminer.pdffont import PDFUnicodeNotDefined
@@ -32,6 +35,8 @@ from pdfplumber.page import PDFPageAggregatorWithMarkedContent, fix_fontname_byt
 from pdfplumber.utils import resolve_and_decode
 from pdfplumber.utils.exceptions import PdfminerException
 from pypdfium2 import raw as pdfium
+
+from ..embedded_media.pictures import MAX_UNZIPPED_BYTES
 
 # The release packs pdfminer's character maps into one file a tenth of their size.
 CMAPS = Path(getattr(sys, "_MEIPASS", "")) / "assets" / "cmaps.tar.xz"
@@ -347,9 +352,92 @@ class _Interpreter(PDFPageInterpreter):
             else:
                 call()
 
+    def do_BDC(self, tag, props):
+        self.device.resources = self.resources
+        super().do_BDC(tag, props)
+
+    def do_Do(self, xobjid):
+        entries = getattr(resolve1(self.xobjmap.get(getattr(xobjid, "name", None))), "attrs", {})
+        layers = self.device.layers
+        marks = layers[:]
+        layers.append(_is_hidden(self.device.page.pdf.doc, entries.get("OC")))
+        super().do_Do(xobjid)
+        layers[:] = marks  # the drawing may leave marks open, or close one too many
+
     def do_TJ(self, seq):
         if self.textstate.font is not None:  # the device reads the colors at once: no copy of the state
             self.device.render_string(self.textstate, seq, self.graphicstate.ncs, self.graphicstate)
+
+
+def _hidden_layers(document):
+    """The object numbers of the layers that are off when the PDF opens."""
+    if not hasattr(document, "hidden_layers"):
+        document.hidden_layers = set()
+        with suppress(AttributeError, KeyError, TypeError):
+            settings = resolve1(resolve1(document.catalog["OCProperties"])["D"])
+            document.hidden_layers = {layer.objid for layer in resolve1(settings.get("OFF")) or ()}
+            if getattr(resolve1(settings.get("BaseState")), "name", "") == "OFF":
+                layers = resolve1(resolve1(document.catalog["OCProperties"])["OCGs"])
+                document.hidden_layers |= {layer.objid for layer in layers} - {layer.objid for layer in resolve1(settings.get("ON")) or ()}
+    return document.hidden_layers
+
+
+def _is_hidden(document, layer):
+    """True for a layer that is off, or a membership (OCMD) of nothing but such layers."""
+    off = _hidden_layers(document)
+    with suppress(AttributeError, KeyError, TypeError):
+        if getattr(layer, "objid", None) in off:
+            return True
+        membership = resolve1(layer)
+        members = membership.get("OCGs")
+        members = resolve1(members) if isinstance(resolve1(members), list) else [members]
+        states = [member.objid in off for member in members]
+        policy = getattr(resolve1(membership.get("P")), "name", "")
+        return bool(states) and {"AllOn": any(states), "AnyOff": not any(states), "AllOff": not all(states)}.get(policy, all(states))
+    return False
+
+
+LOST = [0]  # compressed streams of which the end could not be read, since the program started
+
+
+def _count_lost(data):
+    """pdfminer's function, which says nothing about the loss and takes hours for a few megabytes."""
+    if not data.strip():
+        return b""  # a page without content
+    reader, text, place = zlib.decompressobj(), bytearray(), 0
+    try:
+        for place in range(len(data)):
+            text += reader.decompress(data[place:place + 1])
+            if len(text) > MAX_UNZIPPED_BYTES:
+                break
+        bare = zlib.decompressobj(-15)
+        bare.decompress(data[2:], MAX_UNZIPPED_BYTES)
+        # Cut off; nothing is lost when only the checksum is missing, or the end mark after a flush.
+        LOST[0] += not (bare.eof or data.rstrip(b"\r\n").endswith(b"\0\0\xff\xff"))
+    except zlib.error:
+        LOST[0] += 1
+        if place < len(data) - 3:
+            raise
+    return bytes(text)
+
+
+class _Zlib:
+    """What pdfminer calls zlib: a page of 1 MB can unpack to 1 GB, more than the computer has."""
+    error = zlib.error
+
+    @staticmethod
+    def decompress(data):
+        reader = zlib.decompressobj()
+        text = reader.decompress(data, MAX_UNZIPPED_BYTES)
+        if not reader.eof:
+            raise zlib.error("cut off, or too large")
+        return text
+
+
+pdftypes.zlib = _Zlib
+
+
+pdftypes.decompress_corrupted = _count_lost
 
 
 class _Device(PDFPageAggregatorWithMarkedContent):
@@ -357,6 +445,30 @@ class _Device(PDFPageAggregatorWithMarkedContent):
         super().__init__(page.pdf.rsrcmgr, pageno=page.page_number, laparams=page.pdf.laparams)
         self.page, self.fonts, self.spaces = page, {}, {}
         self.paths = 0
+        self.layers, page.unseen = [], []  # open marks of layers, True for one that is off; letters nobody sees
+        self.resources = None  # of the page, or of the form that is drawn
+
+    def begin_tag(self, tag, props=None):
+        name = getattr(props, "name", None)
+        off = False
+        if name is not None and getattr(tag, "name", "") == "OC":
+            with suppress(AttributeError, KeyError, TypeError):
+                off = _is_hidden(self.page.pdf.doc, resolve1(resolve1(self.resources)["Properties"])[name])
+        self.layers.append(off)
+        super().begin_tag(tag, props)
+
+    def end_tag(self):
+        if self.layers:
+            self.layers.pop()
+        super().end_tag()
+
+    def render_string(self, textstate, seq, ncs, graphicstate):
+        placed = self.cur_item._objs
+        before = len(placed)
+        super().render_string(textstate, seq, ncs, graphicstate)
+        if textstate.render == 3 or True in self.layers:
+            new = (c if c.__class__ is dict else self.page.process_object(c) for c in placed[before:])  # LTChar: vertical writing
+            self.page.unseen += ((c, True in self.layers) for c in new if c["text"].isalnum())
 
     def paint_path(self, gstate, stroke, fill, evenodd, path):
         self.paths += 1

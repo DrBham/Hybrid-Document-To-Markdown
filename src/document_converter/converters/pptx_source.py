@@ -1,15 +1,15 @@
 """Read a presentation as semantic HTML: headings, nested lists, tables, charts and diagrams."""
 import html
 import re
+from contextlib import suppress
 from functools import lru_cache, partial
 from io import BytesIO
 from itertools import groupby
 
 from lxml import etree
-from mammoth.docx.dingbats import dingbats
 
 from ..core.serialization import escape_inline
-from .docx_structure import CODE_FONTS, V, _letters, _parse, _roman, chart_rows, diagram_items
+from .docx_structure import CODE_FONTS, V, _format, _letters, _parse, _roman, chart_rows, diagram_items, symbol_text
 from .embedded import linked_name
 
 HIDDEN_WARNING = "Hidden slides were skipped: {}"
@@ -110,16 +110,6 @@ def _bullet(paragraph, inherited):
     return level, None
 
 
-def symbol_text(text, *fonts):
-    """Unicode for the characters a symbol font keeps in the private area; "Symbol" where the run names no such font."""
-    def known(match):
-        code = ord(match[0])
-        found = next(filter(None, (dingbats.get((font.title(), code & 0xFF)) for font in (*fonts, "Symbol"))), code)
-        return chr(found)
-
-    return re.sub("[\uf020-\uf0ff]", known, text)
-
-
 def inline_html(pieces):
     """Join (tags, address, HTML) pieces; neighbours share a tag, so a raised or italic letter stays inside its bold phrase."""
     def nested(pieces, order):
@@ -145,7 +135,7 @@ class SlideWriter:
 
     def __init__(self, deck, picture, latex, objects):
         self.deck, self.picture, self.latex, self.objects = deck, picture, latex, objects
-        self.edges, self.comments, self.warnings, self.drawn = [], [], [], set()
+        self.edges, self.comments, self.warnings, self.drawn, self.backdrops, self.clicked = [], [], [], set(), set(), None
 
     def warn(self, message):
         if message not in self.warnings:
@@ -178,14 +168,17 @@ class SlideWriter:
                 relation = None if link is None else part.rels.get(link.get(R + "id") or "")
                 if relation is not None and relation.is_external:
                     url = relation.target_ref
+            url = url or self.clicked
             pieces.append((tuple(tags), url, html.escape(text, quote=False).replace("\v", "<br>")))
         return inline_html(pieces)
 
     def text(self, body, shape, part):
         """Paragraphs and nested lists of one text body."""
-        master = getattr(getattr(part, "slide_layout", None), "slide_master", None)
+        master = None
+        with suppress(KeyError):
+            master = getattr(getattr(part, "slide_layout", None), "slide_master", None)
         inherited = lru_cache(None)(partial(_level_styles, shape, None if master is None else master._element))
-        output, stack, counters = [], [], {}  # stack: (level, list tag)
+        output, stack, counters, kinds = [], [], {}, {}  # stack: (level, list tag)
 
         def close(level=-1):
             while stack and stack[-1][0] > level:
@@ -216,16 +209,21 @@ class SlideWriter:
             close(level)
             if stack and stack[-1][0] == level:
                 output.append("</li>")
-                if stack[-1][1] != kind:
+                if kinds[level] != bullet:  # another kind of number, or another start
                     output.append(f"</{stack.pop()[1]}>")
             if not stack or stack[-1][0] < level:
                 output.append(f'<ol start="{bullet[2]}">' if kind == "ol" else "<ul>")
                 stack.append((level, kind))
                 counters[level] = 0
+            kinds[level] = bullet
             if kind == "ul" and bullet != "bullet":
-                number = (_roman if bullet[1].startswith("roman") else _letters)(counters[level] + bullet[2])
+                value = counters[level] + bullet[2]
                 counters[level] += 1
-                number = (number.upper() if "Uc" in bullet[1] else number) + (". " if "Period" in bullet[1] else ") ")
+                if bullet[1].startswith("circle"):
+                    number = _format(value, "decimalEnclosedCircle") + " "
+                else:
+                    number = (_roman if bullet[1].startswith("roman") else _letters)(value)
+                    number = (number.upper() if "Uc" in bullet[1] else number) + (". " if "Period" in bullet[1] else ") ")
             output.append(f"<li>{number}{content}")
         close()
         return "".join(output)
@@ -336,10 +334,14 @@ class SlideWriter:
         if tag == P + "pic":
             if shape._element.find(f".//{P}nvPr/{A}videoFile") is not None or shape._element.find(f".//{P}nvPr/{A}audioFile") is not None:
                 self.warn("Embedded audio and video were left out.")
-            return f"<p>{self.picture(shape)}</p>"
+            url = self.click(shape, part)
+            shown = self.picture(shape)
+            return f'<p><a href="{html.escape(url)}">{shown}</a></p>' if url else f"<p>{shown}</p>"
         if tag == P + "graphicFrame":
             return self.graphic(shape, part)
-        body = shape._element.find(P + "txBody")
+        body, url = shape._element.find(P + "txBody"), self.click(shape, part)
+        if url and not "".join(() if body is None else (t.text or "" for t in body.iter(A + "t", M + "t"))).strip():  # a button without text
+            return f'<p><a href="{html.escape(url)}">{html.escape(url, quote=False)}</a></p>'
         if body is None:
             return ""
         kind = shape._element.ph.get("type") if getattr(shape, "is_placeholder", False) else None
@@ -349,21 +351,81 @@ class SlideWriter:
             text = " ".join(t.text or "" for t in body.iter(A + "t")).strip()
             self.edges += [text] if text else []
             return ""
-        return self.text(body, shape, part)
+        self.clicked = url
+        try:
+            return self.text(body, shape, part)
+        finally:
+            self.clicked = None
+
+    @staticmethod
+    def click(shape, part):
+        """The address that a click on the whole shape opens."""
+        link = shape._element.find(f".//{P}cNvPr/{A}hlinkClick")
+        relation = None if link is None else part.rels.get(link.get(R + "id") or "")
+        return relation.target_ref if relation is not None and relation.is_external else None
+
+    @staticmethod
+    def layout(slide):
+        try:
+            return slide.slide_layout
+        except KeyError:  # a damaged file lost the link to it
+            return None
+
+    def backdrop(self, slide):
+        """Text that the layout and the master put on every slide, such as "Confidential"."""
+        layout = self.layout(slide)
+        if layout is None:
+            return
+        parts = [layout] if _on(slide._element.get("showMasterSp", "1")) else []
+        if parts and _on(layout._element.get("showMasterSp", "1")):
+            with suppress(KeyError):
+                parts.append(layout.slide_master)
+        for part in parts:
+            if part.part.partname in self.backdrops:
+                continue
+            self.backdrops.add(part.part.partname)
+            for shape in part._element.iter(P + "sp"):
+                named = [node.find(f"*/{P}cNvPr") for node in (shape, *shape.iterancestors(P + "grpSp"))]
+                if shape.find(f".//{P}nvPr/{P}ph") is None and not any(node is not None and _on(node.get("hidden")) for node in named):
+                    text = " ".join(filter(None, ("".join(t.text or "" for t in line.iter(A + "t") if t.getparent().get("type") != "slidenum").strip()
+                                                  for line in shape.iter(A + "p"))))
+                    self.edges += [text] if text else []
 
     def slide(self, slide):
+        """The HTML of a slide; its bare text when a damaged file lost what python-pptx needs to place the shapes."""
+        from pptx.exc import InvalidXmlError
+        try:
+            return self.whole_slide(slide)
+        except (KeyError, InvalidXmlError):
+            self.warn("Parts of this presentation are damaged; the text of some slides stands without its layout.")
+
+            def bare(root):
+                lines = ("".join(node.text or "" for node in line.iter(A + "t")).strip() for line in root.iter(A + "p"))
+                return "".join(f"<p>{html.escape(line, quote=False)}</p>" for line in lines if line)
+
+            notes = ""
+            with suppress(KeyError, InvalidXmlError):
+                if slide.has_notes_slide and slide.notes_slide.notes_text_frame is not None:
+                    notes = bare(slide.notes_slide.notes_text_frame._txBody)
+            return bare(slide._element) + ("<h3>Notes:</h3>" + notes if notes else "")
+
+    def whole_slide(self, slide):
+        self.backdrop(slide)
         shapes = in_reading_order(slide.shapes)
         titles = [shape for shape in shapes if getattr(shape, "is_placeholder", False)
                   and shape._element.ph.get("type") in {"title", "ctrTitle"} and shape.has_text_frame]
-        if slide.slide_layout._element.get("type") == "twoTxTwoObj":
+        layout = self.layout(slide)
+        if layout is not None and layout._element.get("type") == "twoTxTwoObj":
             # Comparison: read each column's heading with its content, not both headings first.
             boxes = iter(slide.placeholders)
             shapes = [next(boxes) if getattr(shape, "is_placeholder", False) else shape for shape in shapes]
         output = ""
         for title in titles:
+            self.clicked = self.click(title, slide.part)
             heading = " ".join(self.runs(paragraph, slide.part, plain=True).replace("<br>", " ")
                                for paragraph in title._element.iter(A + "p")).strip()
             output += f"<h1>{heading}</h1>" if heading else ""
+        self.clicked = None
         output += "".join(self.shape(shape, slide.part) for shape in shapes if shape not in titles)
         if not slide.has_notes_slide:
             return output

@@ -7,9 +7,7 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write      # create the draft release
-  id-token: write      # sign the build provenance
-  attestations: write  # publish the build provenance
+  contents: read  # the packages that run in the build get no more than this
 
 jobs:
   build:
@@ -34,7 +32,7 @@ jobs:
           if (-not (Select-String -Quiet -SimpleMatch "/$env:TAG/" .github/release-notes.md)) { throw ".github/release-notes.md is not about $env:TAG" }
 
       - name: Install pinned dependencies
-        run: python -m pip install --disable-pip-version-check -r requirements.txt -r requirements-build.txt
+        run: python -m pip install --disable-pip-version-check --require-hashes --only-binary :all: -r requirements.txt -r requirements-build.txt
 
       - name: Test
         run: python -m pytest -q -p no:cacheprovider
@@ -50,6 +48,34 @@ jobs:
       - name: Smoke-test the zip that is released
         shell: pwsh
         run: python tools/smoke_release.py (Get-Item release/*.zip).FullName
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+          compression-level: 0  # it is a zip already
+          retention-days: 7
+
+  # Signs and publishes what the build made. None of the packages of the app run here.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write      # create the draft release
+      id-token: write      # sign the build provenance
+      attestations: write  # publish the build provenance
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: release
+          path: release
 
       - name: Record build provenance
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be  # v2.4.0

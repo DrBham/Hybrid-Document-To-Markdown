@@ -205,7 +205,8 @@ def test_a_picture_repeated_without_end_stops_at_a_limit(tmp_path):
     data = struct.pack("<IHH60x", 68 + len(blip), 68, 0x64) + blip
     result = convert(tmp_path, word([("\1" * 100, SPECIAL + location(0)), " Text\r"], data=data),
                      max_output_bytes=20 * len(png.getvalue()))
-    assert result.markdown.count("data:image/png") == 10 and result.markdown.endswith("[Picture not included] Text")
+    assert result.markdown.count("![Word document image]") == 10 and "[Picture not included] Text" in result.markdown
+    assert result.markdown.count("data:image/png") == 1
     assert "Pictures were left out where the Markdown would have become too large." in result.warnings
 
 

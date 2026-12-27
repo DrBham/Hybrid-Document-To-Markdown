@@ -337,6 +337,8 @@ def number_text(raw, number_format, typed=True, date1904=False):
             return raw
     except ValueError:
         return raw
+    if len(raw) > 40:  # nobody typed it, and the patterns below take ever longer
+        raw = format(value, ".15G")
     # Excel keeps 15 significant digits. Digits 16 and 17 of a fraction are binary noise such as
     # 0.23019999999999999; any other length was written on purpose and stays as it is.
     fraction = re.fullmatch(r"-?0*\.?0*(\d+\.?\d*)", raw)

@@ -19,6 +19,7 @@ from .open_text import _short, Package, Styles, kind, mended, parse, q, whole, w
 MAX_NESTING = 200  # elements inside each other in a cell
 MAX_HIDDEN_ROWS = 10_000  # empty ones after the data say no more than one of them
 _STYLES = {"office:font-face-decls", "office:styles", "office:automatic-styles"}
+_PAGE_FIELDS = ("text:sheet-name", "text:page-number", "text:page-count", "text:date", "text:time", "text:file-name")
 _TOKEN = re.compile(r'"(?:[^"]|"")*"|(?P<sheet>\$?(?:\'(?:[^\']|\'\')*\'|\w+)\.)?\$\$(?P<named>[\w.]+)|\[((?:\'(?:[^\']|\'\')*\'|[^\]\'])*)\]|(\{)|(\})|([A-Za-z_][\w.]*)(?=\s*\()|([;~!|])|[^"\'$\[{};~!|A-Za-z_]+|[\w.]+|.', re.S)
 _CELL = re.compile(r"(?:(\$?'(?:[^']|'')*'|\$?[^.'\[\]]+)?\.)(\$?[A-Z]{1,3}\$?\d{1,7}|\$?[A-Z]{1,3}|\$?\d{1,7}|#REF!)", re.I)
 _BOOK = re.compile(r"'((?:[^']|'')*)'#")
@@ -129,6 +130,8 @@ def number_format(node, styles, depth=0):
             output += "AM/PM"
         elif name in {"number:boolean", "number:era", "number:quarter", "number:week-of-year"}:
             return None
+    if node.get(q("number:language")) == "id" and re.search("mmm|ddd", output):
+        output = "[$-421]" + output  # the names of months and days in Indonesian
     look = node.find(q("style:text-properties"))
     if output and look is not None and re.fullmatch("#[0-9a-fA-F]{6}", look.get(q("fo:color"), "")):
         output = f"[{look.get(q('fo:color'))}]{output}"  # it may be all that marks a negative number
@@ -180,6 +183,8 @@ class _OpenBook(Book):
         self.common = [style for part in (() if page is None else page) if kind(part) in {"office:font-face-decls", "office:styles"}
                        for style in part]
         self.own, self.styles, self.formats, self.data_styles, self.saved = [], None, {}, {}, {}
+        masters = None if page is None else page.find(q("office:master-styles"))
+        self.pages = {node.get(q("style:name")): node for node in (() if masters is None else masters.iterchildren(q("style:master-page")))}
         self.sheet, self.nested, self.merged, self.found, self.charts = None, 0, 0, False, []
         if broken:
             self.events(BytesIO(mended(package.read("content.xml") or b"")), recover=True)
@@ -244,12 +249,28 @@ class _OpenBook(Book):
         self.sheet = Sheet(name)
         if self.styles.value("table", node.get(q("table:style-name")), "table:display") == "false":
             self.sheet.state = HIDDEN
+        style = next((style for style in self.own if style.get(q("style:name")) == node.get(q("table:style-name"))
+                      and style.get(q("style:family")) == "table"), None)
+        master = self.pages.get("Default" if style is None else style.get(q("style:master-page-name"), "Default"))
+        if master is not None:
+            self.sheet.header, self.sheet.footer = (self.page_text(master, part) for part in ("style:header", "style:footer"))
         self.linked = name.startswith("'file:")  # the copy of a sheet in another file, which the app never shows
         if not self.linked:
             self.sheets.append(self.sheet)
         self.reading = not self.linked and self.wanted(self.sheet)
         self.row = self.column = 0
         self.columns = []  # (first, last, default style)
+
+    def page_text(self, master, part):
+        """The header or footer of a page without the fields that differ from page to page."""
+        lines = []
+        for area in master:
+            if kind(area) in {part, part + "-first", part + "-left"} and area.get(q("style:display")) != "false":
+                for field in area.iter(*map(q, _PAGE_FIELDS)):
+                    field.text = " "
+                lines += (" ".join(self.text(line).split()) for line in area.iter(q("text:p")))
+        text = "\n".join(dict.fromkeys(filter(None, lines)))
+        return (text[:2000] + " […]" * (len(text) > 2000)).replace("&", "&&")  # every sheet repeats it
 
     def add_column(self, node):
         repeat = max(1, whole(node, "table:number-columns-repeated"))
@@ -280,6 +301,12 @@ class _OpenBook(Book):
             self.add_cell(cell, first, repeat, column, count, node.get(q("table:default-cell-style-name")))
 
     def add_cell(self, cell, first, repeat, column, count, row_style):
+        links = [node for node in cell.iter(q("text:a")) if node.get(q("xlink:href"))] if any(len(part) for part in cell) else []
+        if len({node.get(q("xlink:href")) for node in links}) > 1:  # Excel has one link in a cell: these stand in the text
+            for node in links:
+                if (address := node.get(q("xlink:href")).strip()) not in "".join(node.itertext()):
+                    node.tail = f" ({address.removeprefix('../')}){node.tail or ''}"
+            links = []
         value, own_format = self.value(cell)
         style = cell.get(q("table:style-name")) or row_style or next(
             (style for start, last, style in self.columns if start <= column <= last), None)
@@ -310,7 +337,7 @@ class _OpenBook(Book):
             if self.merged <= self.options.max_cells:  # a reader of the workbook visits every cell of a merged range
                 self.sheet.merged.append((first, column, first + down - 1, column + across - 1))
         if len(cell) and first < MAX_ROWS and column < MAX_COLUMNS:
-            self.extras(cell, first, column)
+            self.extras(cell, first, column, links)
 
     def format(self, name):
         if name not in self.formats:
@@ -364,13 +391,11 @@ class _OpenBook(Book):
             output += re.sub("[ \t\r\n]+", " ", child.tail or "")
         return output
 
-    def extras(self, cell, row, column):
+    def extras(self, cell, row, column, links):
         """Links, comments, and what is anchored at the cell."""
-        for node in cell.iter(q("text:a")):
-            address = node.get(q("xlink:href"), "").strip()
-            target, _, place = address.partition("#")
+        for node in links[:1]:
+            target, _, place = node.get(q("xlink:href")).strip().partition("#")
             self.sheet.links.append((row, row, column, column, target.removeprefix("../"), place))
-            break  # Excel has one link in a cell; the others are named by their text
         for node in cell:
             name = kind(node)
             if name == "office:annotation":

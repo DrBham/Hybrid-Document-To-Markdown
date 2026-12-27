@@ -16,7 +16,7 @@ from ..core.models import ConversionResult, UnsupportedSource
 from ..core.serialization import cell_text, escape_line_start, fenced, inline_text, link_target, metadata_section, note_lists, table, without_path
 from .cell_format import BUILTIN, number_text, text_in_format
 from .office_package import DAMAGED
-from .office_structure import drawing_objects, parse_xml
+from .office_structure import drawing_objects, parse_xml, part_targets
 
 MAX_ROWS, MAX_COLUMNS = 1048576, 16384
 MAX_CELL_TAGS = 5_000_000  # with the empty ones, which only cost time
@@ -33,10 +33,17 @@ _NEW_FUNCTION = re.compile(r"\b_xl(?:fn|ws|udf|pm)\.")  # marks functions newer 
 _ESCAPED = re.compile(r"_x([0-9A-Fa-f]{4})_")
 _CONTROL = re.compile(r"[\0-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 _RAISED = {"superscript": ("\1", "\2"), "subscript": ("\3", "\4")}  # control characters cannot come from a file
-_RAISED_TAGS = {"\1": "<sup>", "\2": "</sup>", "\3": "<sub>", "\4": "</sub>"}
+_RAISED_TAGS = {"\1": "<sup>", "\2": "</sup>", "\3": "<sub>", "\4": "</sub>", "\5": "<s>", "\6": "</s>"}
+
+
+def _struck(font):
+    mark = None if font is None else font.find(_MAIN + "strike")
+    return mark is not None and mark.get("val") not in {"0", "false"}
+
+
 _DEFAULT_NAME = re.compile(r"(?:Sheet|Lembar|Tabelle|Feuil|Hoja|Planilha|Foglio|Blad|Ark|Arkusz|Лист) ?\d*")
-_PAGE_FIELD = re.compile(r"&(?:[LCRBIUESXYGPNDTFAZ]|\"[^\"]*\"|K[0-9A-Fa-f]{2}(?:[0-9A-Fa-f]{4}|[+-]\d{3})|\d{1,3})")
-_PAGE_WORDS = re.compile(r"(?:page|halaman|hal|of|dari|seite|von|sheet|\W|\d)*", re.I)
+_PAGE_FIELD = re.compile(r"&(?:[&LCRBIUESXYGPNDTFAZ]|\"[^\"]*\"|K[0-9A-Fa-f]{2}(?:[0-9A-Fa-f]{4}|[+-]\d{3})|\d{1,3})")
+_PAGE_WORDS = re.compile(r"(?:(?i:page|halaman|hal|of|dari|seite|von|sheet|página|pagina|strona|strana|stránka|стр|страница|sivu|sida|side|sayfa|oldal|trang|из|第|页面?|頁|ページ|共|페이지)|de|di|av|af|\W|\d)*")
 _CHECKED = {"Checked": "☑ ", "Mixed": "☒ "}
 
 Cell = namedtuple("Cell", "text numeric marked")  # marked: bold or filled, as header cells are
@@ -122,6 +129,20 @@ def _formula_at(key, row, column):
     return _RELATIVE_PARTS.sub(lambda match: _absolute(match, row, column), key)
 
 
+def _marked(text, before="\5", after="\6"):
+    """Marks around every line: the lines of a cell may become paragraphs."""
+    return "\n".join(before + line + after if line.strip() else line for line in text.split("\n"))
+
+
+def _opening(node):
+    """The length of the beginning of a text that has the font of the cell; None when all of it has."""
+    if not len(node) or node[0].tag != _MAIN + "r":
+        return None
+    if node[0].find(_MAIN + "rPr") is not None:
+        return 0
+    return len(_clean(node[0].findtext(_MAIN + "t") or "")) if len(node) > 1 else None
+
+
 def _rich(node):
     """The text of a string with its raised and lowered parts; phonetic guides are left out."""
     output = []
@@ -132,7 +153,9 @@ def _rich(node):
             text = _clean(child.findtext(_MAIN + "t") or "")
             place = child.find(f"{_MAIN}rPr/{_MAIN}vertAlign")
             before, after = _RAISED.get(place.get("val"), ("", "")) if place is not None and text.strip() else ("", "")
-            output.append(before + text + after)
+            if _struck(child.find(_MAIN + "rPr")):
+                before, after = "\5" + before, after + "\6"
+            output.append(_marked(text, before, after))
     return "".join(output)
 
 
@@ -152,6 +175,7 @@ class Sheet:
         self.filtered = self.damaged = False
         self.masked = self.uncached = 0
         self.links, self.merged, self.choices, self.sparklines, self.controls = [], [], [], [], {}
+        self.pictures = []  # (part, cell) of pictures inside cells
         self.page_texts, self.drawings, self.records = [], [], []
         self.embedded = {}  # shape: (program, shown as an icon, file, address of a linked file, preview, its cell)
 
@@ -183,7 +207,8 @@ class Workbook:
                         *targets.get(sheet.get(_REL_ID), ("", "" if related else f"xl/worksheets/sheet{number}.xml")))
                        for number, sheet in enumerate(root.findall(f"{_MAIN}sheets/{_MAIN}sheet"), 1)]
         self.defined = {name.get("name", ""): (name.text or "").strip() for name in root.findall(f"{_MAIN}definedNames/{_MAIN}definedName")
-                        if name.get("hidden") not in {"1", "true"}}
+                        if name.get("hidden") not in {"1", "true"} or name.get("name", "").startswith("_xlchart.")}
+        self.struck, self.placed = set(), None
         self.raised = {}  # index of a cell style whose font is raised or lowered: its marks
         self.formats = {}  # index in the file: (format code, looks like a header)
         self._styles(next((target for kind, _, target, _ in related if kind == "styles"), "xl/styles.xml"))
@@ -251,21 +276,56 @@ class Workbook:
                   for fill in root.findall(f"{_MAIN}fills/{_MAIN}fill")]
         raised = [_RAISED.get(place.get("val")) if (place := font.find(_MAIN + "vertAlign")) is not None else None
                   for font in root.findall(f"{_MAIN}fonts/{_MAIN}font")]
+        struck = [_struck(font) for font in root.findall(f"{_MAIN}fonts/{_MAIN}font")]
         for index, entry in enumerate(root.findall(f"{_MAIN}cellXfs/{_MAIN}xf")):
             font, fill = _number(entry.get("fontId")), _number(entry.get("fillId"))
             if font < len(raised) and raised[font]:
                 self.raised[str(index)] = raised[font]
+            if font < len(struck) and struck[font]:
+                self.struck.add(str(index))
             code = codes.get(_number(entry.get("numFmtId")), "General")
             self.formats[str(index)] = ("General" if code.lower() == "general" else code,
                                         font < len(bold) and bold[font] or fill < len(filled) and filled[fill])
+
+    def _placed(self, kind, value, formula, raw):
+        """The part of a picture that stands in the cell itself (Excel 365, WPS), or None."""
+        named = re.search(r'DISPIMG\("([^"]+)"', (formula.text or "") + raw) if formula is not None else None
+        if named is None and (kind != "e" or value is None):
+            return None
+        if self.placed is None:
+            self.placed = {}
+            values, rich = self.part("xl/metadata.xml"), self.part("xl/richData/rdrichvalue.xml")
+            pictures, shown = self.part("xl/richData/richValueRel.xml"), self.part("xl/cellimages.xml")
+            if None not in (values, rich, pictures):
+                targets = part_targets(self.archive, self.names["xl/richdata/richvaluerel.xml"])
+                files = [targets.get(node.get(_REL_ID)) for node in pictures]
+                shapes = self.part("xl/richData/rdrichvaluestructure.xml")  # errors and pictures of the web have other numbers there
+                keys = {str(number): [key.get("n") for key in shape] for number, shape in enumerate(() if shapes is None else shapes)}
+                entries = [dict(zip(keys.get(node.get("s", "0"), ()), (value.text or "" for value in node.iterfind("{*}v"))))
+                           for node in rich.iterfind(".//{*}rv")]
+                blocks = [_number(node.get("i"), -1) for node in values.iterfind(f"{_MAIN}futureMetadata[@name='XLRICHVALUE']//{{*}}rvb")]
+                for number, node in enumerate(values.iterfind(f"{_MAIN}valueMetadata/{_MAIN}bk/{_MAIN}rc"), 1):
+                    place = _number(node.get("v"), -1)
+                    entry = blocks[place] if 0 <= place < len(blocks) else -1
+                    found = entries[entry] if 0 <= entry < len(entries) else {}
+                    index = _number(found.get("_rvRel:LocalImageIdentifier"), -1)
+                    if 0 <= index < len(files) and files[index]:
+                        self.placed[str(number)] = files[index], found.get("Text", "")
+            if shown is not None:
+                targets = part_targets(self.archive, self.names["xl/cellimages.xml"])
+                for picture in shown.iterfind(".//{*}pic"):
+                    label, blip = picture.find(".//{*}cNvPr"), picture.find(".//{*}blip")
+                    if label is not None and blip is not None and (part := targets.get(blip.get(_REL_ID.replace("}id", "}embed")))):
+                        self.placed["ID " + label.get("name", "")] = part, label.get("descr") or ""
+        return self.placed.get(f"ID {named[1]}" if named else value)
 
     def _strings(self, name):
         if name.lower() not in self.names:
             return
         try:
             for node in self.elements(name, (_MAIN + "si",)):
-                if len(node) > 1 and node[0].tag == _MAIN + "r" and node[0].find(_MAIN + "rPr") is None:
-                    self.openings[len(self.strings)] = len(_clean(node[0].findtext(_MAIN + "t") or ""))
+                if (size := _opening(node)) is not None:
+                    self.openings[len(self.strings)] = size
                 self.strings.append(_rich(node))
                 node.clear()
                 while node.getprevious() is not None:
@@ -326,14 +386,14 @@ class Workbook:
     def _cell(self, sheet, node, row, column, shared):
         kind = node.get("t") or "n"
         number_format, marked = self.formats.get(node.get("s", "0")) or self.formats.get("0") or ("General", False)
-        raw = formula = None
+        raw = formula = opening = None
         for child in node:
             if child.tag == _V:
                 raw = child.text or "" if kind == "str" else (child.text or "").strip()
             elif child.tag == _F:
                 formula = child
             elif child.tag == _IS:
-                raw, kind = _rich(child), "inlineStr"
+                raw, kind, opening = _rich(child), "inlineStr", _opening(child)
         if formula is None and not raw:
             return
         self.count += 1
@@ -352,9 +412,7 @@ class Workbook:
         elif kind == "s":
             index = _number(raw, -1)
             shown = self.strings[index] if 0 <= index < len(self.strings) else ""
-            if index in self.openings and node.get("s") in self.raised:  # a footnote: only its number has the font of the cell
-                (before, after), size = self.raised[node.get("s")], self.openings[index]
-                shown = before + shown[:size] + after + shown[size:]
+            opening = self.openings.get(index)
             if not shown and index not in range(len(self.strings)):
                 sheet.damaged = True
         elif kind == "b":
@@ -363,17 +421,30 @@ class Workbook:
             shown, numeric = raw.removesuffix("T00:00:00").replace("T", " "), True
         else:
             shown = raw if kind == "inlineStr" else _clean(raw)
+        style = node.get("s")
+        if opening:  # only the beginning has the font of the cell, such as the number of a footnote
+            before, after = self.raised.get(style, ("", ""))
+            if style in self.struck:
+                before, after = "\5" + before, after + "\6"
+            shown = _marked(shown[:opening], before, after) + shown[opening:]
         stored = shown
+        try:
+            picture = self._placed(kind, node.get("vm"), formula, raw or "")
+        except Exception:  # a broken list of pictures costs the pictures only
+            picture, sheet.damaged = None, True
+        if picture and not hidden:
+            shown = "[Picture]"
+            sheet.pictures.append((*picture, _name((row, column))))
         if kind in {"s", "str", "inlineStr"}:
             shown = text_in_format(shown, number_format)
-        if formula is not None and not raw and kind != "str":  # programs that never calculate leave the result out
+        if formula is not None and not raw and kind != "str" and not picture:  # programs that never calculate leave the result out
             if not hidden:
                 sheet.uncached += 1
             shown = "[cache unavailable]" if self.options.spreadsheet_view == "cached" else _formula_at(key, row, column)
         if formula is not None and (raw or kind == "str" or self.options.spreadsheet_view == "cached"):
             group[3] = group[2]
         if self.options.metadata_mode == "embedded":
-            value = _formula_at(key, row, column) if formula is not None else stored
+            value = _formula_at(key, row, column) if formula is not None else re.sub("[\1-\6]", "", stored)
             if kind == "n" and formula is None:
                 value = float(raw) if re.search("[.eE]", raw) else _number(raw, raw)
             record = {"cell": _name((row, column)), "type": "f" if formula is not None else kind, "value": value,
@@ -382,6 +453,8 @@ class Workbook:
             if formula is not None:
                 record["cached_value"] = raw or None
             sheet.records.append(record)
+        if style in self.struck and opening is None:
+            shown = _marked(shown)
         if hidden:
             if shown.strip():
                 sheet.skipped_rows += row in sheet.hidden_rows and row not in sheet.cells
@@ -435,7 +508,7 @@ class Workbook:
             sheet.filtered = True
         elif name == "headerFooter":
             for child in node:
-                text = _PAGE_FIELD.sub(lambda match: " " if match[0][1] in "LCRPNDTFAZ" else "", child.text or "").replace("&&", "&")
+                text = _PAGE_FIELD.sub(lambda match: "&" if match[0] == "&&" else " " if match[0][1] in "LCRPNDTFAZ" else "", child.text or "")
                 if not _PAGE_WORDS.fullmatch(text):
                     label = "Header" if child.tag.endswith("Header") else "Footer"
                     sheet.page_texts.append(f"{label}: {_inline(text)}")
@@ -496,12 +569,12 @@ def _ranges(cells):
 
 def _ready(text, link=None):
     """The Markdown of a cell; its link goes around the whole text."""
-    text = _raised(cell_text(text))
+    text = _raised(re.sub("\\\\(?=[\1-\6])", r"\\\\", cell_text(text)))  # the tag must not stand behind a single backslash
     return _link(text, link) if link else text
 
 
 def _raised(text):
-    return re.sub("[\1-\4]", lambda match: _RAISED_TAGS[match[0]], text) if "\2" in text or "\4" in text else text
+    return re.sub("[\1-\6]", lambda match: _RAISED_TAGS[match[0]], text) if re.search("[\2\4\6]", text) else text
 
 
 def _link(text, address):
@@ -838,16 +911,17 @@ def _comments(book, related, sheet):
 def _chart(book, part, location, names, visible):
     """The line that names a chart, and its numbers when no visible sheet shows them."""
     from .docx_structure import chart_rows
+    from .office_structure import newer_chart_rows
     ranges, rows = [], []
     try:
         root = etree.fromstring(book.archive.read(book.names[part.lower()]), etree.XMLParser(resolve_entities=False, no_network=True))
-        ranges = list(dict.fromkeys(_clean(node.text or "") for node in root.iter("{*}f")
-                                    if node.getparent().getparent().tag.rsplit("}", 1)[-1] in {"val", "yVal", "cat", "xVal", "bubbleSize"}))
+        ranges = list(dict.fromkeys(_clean((book.defined.get(node.text) if (node.text or "").startswith("_xlchart.") else node.text) or "") for node in root.iter("{*}f")
+                                    if node.getparent().getparent().tag.rsplit("}", 1)[-1] in {"val", "yVal", "cat", "xVal", "bubbleSize", "data"}))
         if NO_RANGE in ranges:
             return _chart_line(location, names, [cells for cells in ranges if cells != NO_RANGE])
         shown = all(reference.rpartition("!")[0].strip("'").replace("''", "'") in visible for reference in ranges)
         if not ranges or not shown:
-            rows = [row[:100] for row in chart_rows(root)[1][:1000]]
+            rows = [row[:100] for row in (chart_rows(root)[1] or newer_chart_rows(root))[:1000]]
     except Exception:  # a broken chart costs its numbers only
         pass
     return _chart_line(location, names, ranges) + ("\n" + table([[str(value) for value in row] for row in rows]) if rows else "")
@@ -892,8 +966,19 @@ def _objects(book, sheet, related, images, visible):
                                 + (shown or _inline(f"[Picture not included: {name or 'no description'}]")) + "\n")
             else:
                 mime = MIME_TYPES.get(Path(part).suffix.lower(), "application/octet-stream")
-                label = " — ".join(filter(None, (sheet.title, location))) + (f": {text}" if text else "")
+                label = " — ".join(filter(None, (sheet.title, location))) + (f": {without_path(text)}" if text else "")
                 sections.append(f"Image{' anchored at ' + location if location else ''}:\n\n" + images.add(data, mime, label) + "\n")
+    media = {}
+    for part, text, location in sheet.pictures:
+        try:
+            if part not in media:  # one picture may stand in thousands of cells
+                media[part] = book.archive.read(book.names[part.lower()])
+            data = media[part]
+        except Exception:
+            sheet.damaged = True
+            continue
+        mime = MIME_TYPES.get(Path(part).suffix.lower(), "application/octet-stream")
+        sections.append(f"Image in {location}:\n\n" + images.add(data, mime, f"{sheet.title} — {location}" + (f": {without_path(text)}" if text else "")) + "\n")
     return boxes, sections
 
 

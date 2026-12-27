@@ -93,7 +93,7 @@ def test_notices_name_every_library_of_the_package(monkeypatch):
     lines = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8").lower().splitlines()
     called = {"beautifulsoup4": "beautiful soup", "pyside6_essentials": "pyside6", "shiboken6": "shiboken 6", "onnxruntime": "onnx runtime"}
     for pin in (ROOT / "requirements.txt").read_text(encoding="utf-8").lower().splitlines():
-        name, _, version = pin.partition("==")
+        name, _, version = pin.rstrip(" \\").partition("==")
         if version and name not in NOT_SHIPPED - {"onnxruntime"}:
             assert any(called.get(name, name) in line and version in line for line in lines), pin
 

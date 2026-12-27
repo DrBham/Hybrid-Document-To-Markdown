@@ -14,7 +14,8 @@ from ..core.serialization import fenced, table
 _FENCE = re.compile(r"^ {0,3}(?:```|~~~)", re.M)
 _MARKDOWN = re.compile(r"^#{1,6} .*\n(?:.*\n)*?#{1,6} |\]\([^\s()]+\)|^\|?(?: *:?-{3,}:? *\|)+", re.M)
 _CODE_LINE = re.compile(r"[;{}]\s*$|^\s*(?://|/\*|\*/|#include|#define|import \w|from \w+ import|def \w+\(|return\b|end\s*$)|\w\(.*\)\s*[:{]\s*$")
-_RULE = re.compile(r"^[\s\-=_*+|.~]*[-=_*+~]{3}[\s\-=_*+|.~]*$")
+_RULE = re.compile(r"^(?=.*[-=_*+~]{3})[\s\-=_*+|.~]*$")
+_SETTING = re.compile(r"^\s*[\w.\[\]-]{1,60}\s*[<>~!]?=")
 _ART = re.compile("[\u2500-\u259f]|^\\s*[+|].*[+|]\\s*$")
 _ITEM = re.compile(r"^(?:[\u2022\u00b7\u25aa\u25e6\u2023]\s*|(?:[-*+]|\(?(?:\d{1,3}|[A-Za-z]|[ivxIVX]{1,5})[.)])\s+)(?=\S)")
 _LEADER = re.compile(r"(?<!\.)(?<!\. )(?:\. ?){4,}+\s*\w+$")
@@ -30,8 +31,11 @@ def readable(text: str) -> str:
         return text
     lines = [line.rstrip() for line in text.split("\n")]
     filled = [line for line in lines if line]
-    if len(filled) >= 5 and sum(bool(_CODE_LINE.search(line)) for line in filled) > len(filled) * 0.3:
+    if len(filled) >= 5 and sum(bool(_CODE_LINE.search(_ends(line))) for line in filled) > len(filled) * 0.3:
         return fenced(text.strip("\n"))
+    settings = sum(bool(_SETTING.match(line)) for line in filled)
+    if settings > 1 and all(_SETTING.match(line) or line.lstrip()[:1] in "#;[" for line in filled):
+        return fenced(text.strip("\n"))  # a file of settings: "#" starts a comment there
     if _MARKDOWN.search(text):
         return text
     width = _wrap_width(filled)
@@ -44,6 +48,11 @@ def readable(text: str) -> str:
             output.append(fenced("\n".join(lines[first:last])).rstrip("\n"))
         start = last
     return "\n\n".join(output) + "\n" if output else ""
+
+
+def _ends(line):
+    """The two ends of a very long line; the patterns for code only look there."""
+    return line if len(line) < 1000 else line[:500] + line[-500:]
 
 
 def _unquoted(cell):
@@ -177,7 +186,7 @@ def _paragraphs(lines, width):
 def _is_code(block):
     text = "\n".join(block)
     words = sum(char.isalpha() or char in " \n,.'\"-" for char in text)
-    return words < len(text) * 0.75 and any(_CODE_LINE.search(line) or re.search(r"[=<>{}\\]|::|->", line) for line in block)
+    return words < len(text) * 0.75 and any(_CODE_LINE.search(_ends(line)) or re.search(r"[=<>{}\\]|::|->", line) for line in block)
 
 
 def _join(block, width):

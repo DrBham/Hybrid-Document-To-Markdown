@@ -110,10 +110,12 @@ class FaithfulConverter:
         mark = re.escape(delimiter)
         spaced = re.search(rf'{mark} +"(?!")[^"\r\n]*"(?:{mark}|\r|\n|$)', body) is not None
         misplaced = False
-        for strict in (True, False):
+        # Some exports write a quote inside a cell as \" and not as "".
+        doubled = re.sub(r'\\(["\\])', lambda match: '""' if match[1] == '"' else match[0], body)
+        for strict, content in ((True, body), (True, doubled), (False, body)) if doubled != body else ((True, body), (False, body)):
             rows, count, widest = [], 0, 0
             try:
-                for row in csv.reader(io.StringIO(body, newline=""), delimiter=delimiter, strict=strict, skipinitialspace=spaced):
+                for row in csv.reader(io.StringIO(content, newline=""), delimiter=delimiter, strict=strict, skipinitialspace=spaced):
                     count += max(1, len(row))
                     if count > self.options.max_sheet_cells:
                         return fenced(text, "csv"), warnings + (
@@ -126,7 +128,7 @@ class FaithfulConverter:
                         progress.alive()
             except csv.Error as exc:
                 # Text after a closing quote is harmless; an unclosed quote swallows the lines below it.
-                misplaced = "end of data" not in str(exc)
+                misplaced = misplaced or "end of data" not in str(exc)
                 continue
             if strict:
                 break

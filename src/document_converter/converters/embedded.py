@@ -38,6 +38,17 @@ def part_token():
     return "EMBEDDEDPART" + uuid4().hex.upper()
 
 
+def _closed(markdown):
+    """The text with an end for its last fence: an open one would swallow what follows, the pictures of the document too."""
+    fence = inside = ""
+    for before, mark, rest in re.findall(r"^([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(`{3,}(?=[^`\n]*$)|~{3,})(.*)$", markdown, re.M):
+        if not fence:
+            fence, inside = mark, before
+        elif mark[0] == fence[0] and len(mark) >= len(fence) and not rest.strip(" \t\r"):
+            fence = ""
+    return f"{markdown.rstrip()}\n{fence}" if fence and not inside else markdown  # one in a list ends with its item
+
+
 def part_markdown(data: bytes, name: str, options) -> tuple[str, tuple[str, ...]]:
     """The Markdown and warnings of one embedded file. No Markdown means it was not converted; the warning says why."""
     global _depth
@@ -65,7 +76,7 @@ def part_markdown(data: bytes, name: str, options) -> tuple[str, tuple[str, ...]
     # The addresses of its pictures are not shown: inside another document they need no heading.
     markdown = result.markdown.replace("\n---\n\n# Embedded document images\n\n[hybrid-media-", "\n[hybrid-media-")
     if suffix == ".txt":  # its text may be Markdown; inside another document only links to the web stay links ("<" is escaped)
-        markdown = _FOREIGN_LINK.sub(r"\g<0>\\", markdown)
+        markdown = _closed(_FOREIGN_LINK.sub(r"\g<0>\\", markdown))
     return markdown.strip(), tuple(f"{name}: {warning}" for warning in result.warnings)
 
 

@@ -657,6 +657,8 @@ class BiffBook(Book):
                     by_end[len(drawing)] = objects[-1]
                     if version == 8:
                         drawing += b"".join(more)  # Excel puts the rest of a long drawing behind the object
+                elif kind in {0x14, 0x15} and any(body[:2]):  # some programs write an empty one without its flags
+                    setattr(sheet, "header" if kind == 0x14 else "footer", self.text(body, 0, 2 if self.version >= 8 else 1)[0])
                 elif kind == 0x1B6:
                     count, rest = unpack_from("<H", body, 10)[0], more
                     if count:

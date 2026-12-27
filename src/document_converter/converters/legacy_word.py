@@ -21,7 +21,7 @@ from ..core.models import UnsupportedSource
 from ..embedded_media.converter import encode_image_data_uri
 from ..embedded_media.pictures import MAX_UNZIPPED_BYTES, as_png
 from . import embedded
-from .docx_structure import (CAPTION, CODE_FONTS, CODE_LINE, CODE_STYLE, COURIER, FIELD_ARGUMENT, LINK_FIELD, NATIVE_ORDERED,
+from .docx_structure import (CAPTION, CODE_FONTS, CODE_LINE, CODE_STYLE, COURIER, DRAWN_FIELDS, FIELD_ARGUMENT, LINK_FIELD, NATIVE_ORDERED,
                              NUMERIC_LABEL, PAGE_NUMBER, SECTION_NAME, SECTION_TITLE, _format, _Level, _meaningful_alt, _Numbering)
 from .embedded import part_markdown, part_token
 from .local_html_converter import url_scheme
@@ -945,6 +945,9 @@ class _Document:
                 if len(words) > 1 and words[1].isdigit() and int(words[1]) < 0x10000:
                     self.put(paragraph, look, _symbol(font, int(words[1])), plain=True)
 
+            elif name in DRAWN_FIELDS and not separated:
+                self.put(paragraph, look, f"[Field: {' '.join(entry.code.split())}]", plain=True)
+
     def link(self, code):
         """The target of a HYPERLINK field, unless a click on it would run something."""
         target = _link_target(code)
@@ -1266,7 +1269,10 @@ class _Document:
                 found[-1] = found[-1][0] + cell, found[-1][1], edges[index + 1], found[-1][3]
             else:
                 found.append((cell, edges[index], edges[index + 1], flags >> 5 & 3))
-        return found
+        more = [cell for cell in blocks[count:] if cell]  # the row holds more cells than it declares
+        if more:
+            self.warnings.append("Parts of this document are damaged; compare its tables with the original.")
+        return found + [(cell, edges[-1] + 1000 * index, edges[-1] + 1000 * (index + 1), 0) for index, cell in enumerate(more)]
 
     def convert(self):
         self.floating = self.optional(lambda: self.floats("shapes", "boxes"), ({}, {}))

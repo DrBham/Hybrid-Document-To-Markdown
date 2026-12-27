@@ -241,6 +241,17 @@ def _cut(picture, box):
     ), Image.Resampling.BILINEAR, fillcolor=fill if part.mode == "L" else (fill,) * 3)
 
 
+# Look-alikes of fonts without serifs: "JI." is the street "Jl.", "lbu" is "Ibu", "MiIik" is "Milik".
+_STREET = re.compile(r"\bJI(?=\.)")
+_FIRST = re.compile(r"\bl(?!hes?\b|ze|j[eu])(?=[bcdfghjkmnpqrstvwxz][a-z]*[aeiou])")  # not "lbs", "lfd."; "lhe", "lze", "ljudi" are words
+_INSIDE = re.compile(r"(?<=[aeiou])I(?=[aeiou])")  # not "LinkedIn", "McIlroy", "userId", or "by Ibn" without its space
+
+
+def _look_alikes(text):
+    text = _STREET.sub("Jl", text)
+    return _INSIDE.sub("l", _FIRST.sub("I", text))
+
+
 def _recognize(line):
     """([(character, x)], confidence) of a cut line."""
     (best, steps), (chances, _steps) = _run(_reader(), line)
@@ -257,6 +268,7 @@ def _recognize(line):
         return [], 0.0
     if not _CJK.search("".join(text)):
         text = [character.translate(_WIDE) for character in text]
+        text = _look_alikes("".join(text)) if all(len(character) == 1 for character in text) else text
     return list(zip(text, centres)), statistics.fmean(sure)
 
 
@@ -402,8 +414,8 @@ def read(picture) -> Reading:
     tall = sum(box.height for box in boxes if box.height > 1.5 * box.width)
     if tall > 2 * sum(box.width for box in boxes if box.width > 1.5 * box.height):
         # Most lines run up or down the page: lay it on its side.
-        width, picture, turned = picture.width, picture.transpose(Image.Transpose.ROTATE_90), 90
-        boxes = [_Box(box.y, width - box.x, box.height, box.width, box.angle) for box in boxes]
+        picture, turned = picture.transpose(Image.Transpose.ROTATE_90), 90
+        boxes, skew = _detect(picture)  # again: in lines that run up or down it misses single digits
     boxes.sort(key=lambda box: -box.width)
     sample, known = [box for box in boxes if box.width > 2 * box.height][:6], {}
     if sample:
@@ -416,11 +428,27 @@ def read(picture) -> Reading:
                 width, height, turned = *picture.size, turned + 180
                 picture, known = picture.transpose(Image.Transpose.ROTATE_180), {}
                 boxes = [_Box(width - box.x, height - box.y, box.width, box.height, box.angle) for box in boxes]
-    lines = _lines(picture, boxes, skew, known)
+    lines = _without_stray_signs(_lines(picture, boxes, skew, known))
     _settle(lines)
     _mark_bold(lines)
     rules = [rule for rule in _rules(picture, skew) if not _is_stroke(rule, lines)]
     return Reading(lines, rules, *picture.size, turned, _is_unread(boxes, lines))
+
+
+def _without_stray_signs(lines):
+    """Dashes, dirt and plot marks of a Latin page read as a few Chinese signs."""
+    signs = sum(bool(_CJK.match(glyph[0])) for line in lines for glyph in line.glyphs)
+    if not signs or signs > 0.05 * sum(glyph[0].isalnum() for line in lines for glyph in line.glyphs):
+        return lines
+    kept = []
+    for line in lines:
+        signs = {glyph[0] for glyph in line.glyphs if _CJK.match(glyph[0])}
+        if len(signs - {"\u4e00"}) > 2:  # a Chinese name: dirt gives one or two signs
+            kept.append(line)
+        elif not signs or any(glyph[0].isalnum() and not _CJK.match(glyph[0]) for glyph in line.glyphs):
+            line.glyphs[:] = [("-" if character == "\u4e00" else character, *place) for character, *place in line.glyphs]
+            kept.append(line)
+    return kept
 
 
 def _is_unread(boxes, lines):

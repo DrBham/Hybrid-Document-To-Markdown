@@ -16,6 +16,7 @@ from .pdf_regions import (
     _column_boxes, _crosses_columns, _is_text_columns, _line_numbers, _page_turn, _sideways_lines, _slanted, _turned_back,
 )
 from .pdf_scans import fills_page, is_scan, read_scan
+from . import pdf_speed
 from .pdf_speed import pdfplumber, read_objects, unlocked
 from .pdf_tables import _aligned_tables, _paired_lines, _pairs, _render_table, _stitch_continued_tables, _table_blocks, _TableBlock
 from .pdf_text import (
@@ -372,7 +373,7 @@ def _drop_running_lines(pages):
             continue  # never empty a page
         for entry, group, keys in lines:
             text = entry[2]["text"]
-            number = _PAGE_NUMBER.match(text) and (keys[0][0] == "bottom" or seen[keys[-1]] >= 3 or _DASHED_NUMBER.match(text))
+            number = _PAGE_NUMBER.match(text) and not (re.fullmatch(r"\d{4,}", text) and seen[keys[-1]] < 2) and (keys[0][0] == "bottom" or seen[keys[-1]] >= 3 or _DASHED_NUMBER.match(text))
             catchword = keys[0][0] == "bottom" and _CATCHWORD.match(text)
             if number or (catchword and any(line.startswith(catchword[1]) for line in first.get(page.number, ()))) or (seen[keys[0]] >= 3 and keys[0] in kept) or (len(keys) > 1 and seen[keys[1]] >= 3):
                 group.remove(entry)
@@ -493,6 +494,15 @@ class LayoutPdfConverter:
             media_slots[slots:] = [replace(slot, bbox=_turned_back(slot.bbox, turn, page.width, page.height))
                                    if slot.bbox else slot for slot in media_slots[slots:]]
             return result
+        unseen = False
+        if not scan and not fills_page(page):
+            left, top, right, bottom = page.cropbox
+            outside = sum(not (left <= (c["x0"] + c["x1"]) / 2 <= right and top <= (c["top"] + c["bottom"]) / 2 <= bottom)
+                          for c in chars if c["text"].isalnum()) if right > left and bottom > top else 0
+            # Invisible letters on a picture are the text layer of what it shows.
+            hidden = sum(off or not any(i["x0"] <= (c["x0"] + c["x1"]) / 2 <= i["x1"] and i["top"] <= (c["top"] + c["bottom"]) / 2 <= i["bottom"]
+                                 for i in page.images[:300]) for c, off in page.unseen[:5000])
+            unseen = hidden + outside >= 5
         chars = _drawn_once(chars)
         for c in chars:
             if c["text"] == "\xad":  # a drawn hyphen; some fonts map it to the invisible one
@@ -653,6 +663,7 @@ class LayoutPdfConverter:
         except (KeyError, TypeError, ValueError):  # an annotation without /Rect
             annots = []
             counts["bad_annotations"] += 1
+        counts["unseen_pages"] += unseen or getattr(page, "hidden_comment", False)
         extras = _annotation_markdown(annots, page) if annots else ""
         fallback = None if scan else self._pdfium_text(pdfium_document, number - 1, groups)
         if fallback is not None:
@@ -679,6 +690,7 @@ class LayoutPdfConverter:
         from pdfplumber.utils.exceptions import MalformedPDFException, PdfminerException
         warnings: list[str] = []
         media_slots: list[PageMediaSlot] = []
+        damaged: list[int] = []
         pages: list[_PageRecord] = []
         counts: Counter = Counter()
         sizes: Counter = Counter()
@@ -691,10 +703,12 @@ class LayoutPdfConverter:
             for number, page in enumerate(document.pages, 1):
                 if number > self.options.max_pdf_pages:
                     raise ValueError("PDF exceeds max_pdf_pages")
-                slots = len(media_slots)
+                slots, lost = len(media_slots), pdf_speed.LOST[0]
                 try:
                     record, page_sizes = self._read_page(page, number, pdfium_document, counts, media_slots)
                     sizes.update(page_sizes)
+                    if pdf_speed.LOST[0] > lost:
+                        damaged.append(number)
                 except (PdfminerException, MalformedPDFException, PSException, TypeError):
                     text = _pdfium_page_text(pdfium_document, number - 1) if pdfium_document is not None else None
                     if text is None or len(document.pages) == 1:
@@ -789,6 +803,12 @@ class LayoutPdfConverter:
                 f"Left out {running} page number(s) and repeated header/footer line(s); "
                 "a repeated line is kept where it first appears."
             )
+        if damaged:
+            warnings.append(f"PDF page(s) {', '.join(map(str, damaged[:20]))} are damaged: part of their text may be missing. "
+                            "Compare them with the original.")
+        if counts["unseen_pages"]:
+            warnings.append(f"{counts['unseen_pages']} page(s) hold text that is not visible in the PDF (hidden, or outside the page). "
+                            "It is in the result too.")
         if counts["ocr_pages"]:
             warnings.append(
                 f"{counts['ocr_pages']} page(s) are pictures of text and were read by text recognition (OCR). "

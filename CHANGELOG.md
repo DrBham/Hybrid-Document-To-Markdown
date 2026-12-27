@@ -9,6 +9,12 @@ Security:
 - Pictures that a web page or notebook holds as data, style sheets that hide an address, and Mermaid drawings can no
   longer load something from the web when the Markdown is opened.
 - The button that opens the output folder could start a program with the same name beside that folder.
+- PDF text that a reader does not see (invisible, on a layer that is off, or outside the page) is still in the result, and
+  a note now says so.
+- A small damaged PDF could keep the app busy for hours, and a small page could unpack to more than the memory of the
+  computer. Both now stop at a limit.
+- The release build installs only packages whose content matches the recorded hashes, and the job that signs the download
+  no longer runs any of them.
 
 Fixed, update and window:
 
@@ -22,12 +28,28 @@ Fixed, conversion:
 
 - Word, RTF: a table row that starts in a later column keeps its place. Raised, lowered and struck text also counts when
   a character style makes it.
+- Word: older WordArt, symbols of the fonts Symbol and Wingdings, fields that Word draws without a stored result,
+  pictures in footnotes, and table cells that old files hold beyond the declared number are no longer missing.
+- PowerPoint: links on pictures and buttons and the text of the slide background are kept, and numbering starts again
+  where the slide does.
+- PowerPoint, Word: one damaged slide, layout or list of links costs only itself. Before, the whole file was refused.
+- Excel: pictures inside cells and the chart types of Excel 2016 are read, and struck text is struck.
+- OpenDocument sheets and `.xls`: the header and footer of the page are named. In `.ods`, a cell with several links keeps
+  all addresses, and Indonesian dates keep their month names.
+- CSV files with backslash escapes keep their columns.
 - PDF: pictures look as on the page (no negatives, no black boxes, not upside down). Text of stamps, signatures and form
   fields is read, vertical headings in tables read forwards, attached files are named, and invoice numbers or years that
-  follow the page count are no longer taken for page numbers.
-- Scans: a value in larger print stays beside its label, and the prices of a receipt stay beside the goods.
+  follow the page count are no longer taken for page numbers. A note names pages whose text is damaged.
+- Scans: a value in larger print stays beside its label, the prices of a receipt stay beside the goods, pages that lie on
+  their side keep single digits and marks, "Jl." is no longer read as "JI.", and dirt no longer becomes Chinese signs.
 - Web pages, mail: mail links and phone numbers stay, blocks such as header, nav and details no longer run together,
   frames and drawings are named in a note, and one unreadable byte no longer changes the character set of the whole text.
+- Web pages: numbered lists keep their start, order and letters, list boxes show the chosen entry, links follow the base
+  address of the page, and neighbouring bold parts no longer show asterisks.
+- Mail: invitations keep their duration, exceptions and link, and the reply address is named.
+- Text files of settings (`key=value`) keep their lines and comments. Very long lines and numbers with hundreds of zeros
+  no longer stop a conversion.
+- A picture that a page, book or notebook shows many times is written once, so the result stays small.
 - E-books: a note mark is no longer glued to the number before it.
 - Saving a text with thousands of "![" took minutes and is now immediate.
 

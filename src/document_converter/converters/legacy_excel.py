@@ -40,6 +40,7 @@ class Sheet:
         self.links = []  # (first row, last row, first column, last column, target, place in the target)
         self.comments = {}  # (row, column): (author, text)
         self.objects = []  # (row, column, "picture", bytes or None, description), (.., "chart", names, its ranges), (.., "text", text)
+        self.header = self.footer = ""  # of the printed page, in the codes of Excel
         self.damaged = False
 
 
@@ -208,6 +209,10 @@ def _write_sheet(page, sheet, style, chart, book):
             page.write_string(row, column, sheet.rich.get((row, column), value), look)
         elif value is not None:
             page.write_number(row, column, value, look)
+
+    # shortcut: private; set_header() leaves out what is longer than 255 characters.
+    page.header, page.footer = _CONTROL.sub("", sheet.header), _CONTROL.sub("", sheet.footer)
+    page.header_footer_changed = bool(page.header or page.footer)
 
     filled = {row for row, _ in sheet.cells}
     last = max(filled, default=0)

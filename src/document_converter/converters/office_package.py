@@ -143,6 +143,27 @@ def _salvaged(archive, entry):
     return bytes(data)
 
 
+_SHAPES = ('<p:%s xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+           'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/>'
+           '<p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld></p:%s>')
+# What stands for a part of a presentation of which nothing can be read.
+_EMPTY_PARTS = ((r"^ppt/.*\.rels$", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>'),
+                *((rf"^ppt/{folder}/[^/]+\.xml$", _SHAPES % (tag, tag)) for folder, tag in (
+                    ("slides", "sld"), ("slideLayouts", "sldLayout"), ("slideMasters", "sldMaster"))))
+
+
+_RELATION = {"Id", "Type", "Target"}  # what every relation has
+
+
+def _is_sound(data):
+    from lxml import etree
+    try:
+        etree.fromstring(data, etree.XMLParser(resolve_entities=False))
+    except etree.XMLSyntaxError:
+        return False
+    return True
+
+
 def repaired_package(source: Path, folder: Path) -> Path | None:
     """A copy without the damage that stops the parsers, or None when the package itself is sound."""
     from lxml import etree
@@ -154,19 +175,42 @@ def repaired_package(source: Path, folder: Path) -> Path | None:
             except (BadZipFile, NotImplementedError, OSError, EOFError, zlib.error):
                 data, damaged = _salvaged(archive, entry), True
             if entry.filename.endswith((".xml", ".rels", ".opf")):
+                data = _STRICT.sub(rb"http://schemas.openxmlformats.org/\1/2006/", data)
+                empty = next((text for pattern, text in _EMPTY_PARTS if re.search(pattern, entry.filename)), None)
                 try:
-                    etree.fromstring(data, etree.XMLParser(resolve_entities=False))
+                    root = etree.fromstring(data, etree.XMLParser(resolve_entities=False))
+                    broken = (empty and root.tag != etree.fromstring(empty).tag
+                              or entry.filename.endswith(".rels") and any(not _RELATION <= {*node.attrib} for node in root.iterchildren(etree.Element)))
                 except etree.XMLSyntaxError:
+                    broken = True
+                if broken:
                     if len(data) > MAX_REPAIRED_XML:
                         raise UnsupportedSource(DAMAGED) from None
                     damaged = True
                     try:
                         root = etree.fromstring(data, etree.XMLParser(resolve_entities=False, recover=True))
                     except etree.XMLSyntaxError:  # nothing of it is left
+                        root = None
+                    if root is not None:
+                        odd = "//*" if entry.filename.endswith(".rels") else "//*[contains(local-name(), ':') or @*[contains(local-name(), ':')]]"
+                        for node in root.xpath(odd):
+                            for name in [name for name in node.attrib if ":" in name.rpartition("}")[2]]:
+                                del node.attrib[name]
+                            lost = entry.filename.endswith(".rels") and not _RELATION <= {*node.attrib}
+                            # A name such as "a:b:c" and a relation without its target stop the next parser.
+                            if node.getparent() is not None and (lost or ":" in node.tag.rpartition("}")[2]):
+                                node.getparent().remove(node)
+                    if empty and (root is None or root.tag != etree.fromstring(empty).tag):
+                        data = empty.encode()  # one slide is lost, not the deck
+                    elif root is None:
                         continue
-                    if root is None:
-                        continue
-                    data = etree.tostring(root, xml_declaration=True, encoding="UTF-8")
+                    else:
+                        data = etree.tostring(root, xml_declaration=True, encoding="UTF-8")
+                        root = node = None  # not two trees of a large part at a time
+                        if not _is_sound(data):  # the parser repairs less than it reads
+                            if not empty:
+                                continue
+                            data = empty.encode()
             output.writestr(entry.filename, data)
     return copy if damaged else None
 

@@ -198,6 +198,11 @@ def _light_annotations(page):
         annot = resolve1(annot)
         if not isinstance(annot, dict):
             continue
+        flags, kind = resolve1(annot.get("F")), getattr(resolve1(annot.get("Subtype")), "name", "")
+        content = resolve1(annot.get("V" if kind == "Widget" else "Contents"))
+        if isinstance(flags, int) and flags & 2 and kind not in ("Popup", "Link") and "IRT" not in annot \
+                and getattr(content, "name", content) not in (None, b"", "Off"):
+            page.hidden_comment = True  # no reader shows it; an answer to a comment has the flag too, but stands in the list
         kept = {key: annot[key] for key in ("Rect", "Subtype", "T", "TU", "V", "Contents", "Parent") if key in annot}
         action = resolve1(annot.get("A"))
         if isinstance(action, dict) and "URI" in action:

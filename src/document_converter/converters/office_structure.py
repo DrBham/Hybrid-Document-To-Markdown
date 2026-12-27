@@ -10,6 +10,8 @@ from ..core.serialization import escape_inline, fenced
 _REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 _DRAWING = "{http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing}"
 _ART = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+_COMPATIBILITY = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
+_CHART_EX = "{http://schemas.microsoft.com/office/drawing/2014/chartex}"
 _CHART = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
 _DIAGRAM = "{http://schemas.openxmlformats.org/drawingml/2006/diagram}"
 
@@ -43,6 +45,10 @@ def drawing_objects(archive, drawing_part, states=None):
         return [int(anchor.findtext(f"{_DRAWING}from/{_DRAWING}{part}", "0")) for part in ("row", "col")]
 
     for anchor in sorted(parse_xml(archive.read(drawing_part)), key=place):  # the file has them in the order they overlap
+        for parent in [node for node in anchor.iter() if any(child.tag == _COMPATIBILITY + "Fallback" for child in node)]:
+            if next(parent.iter(_DRAWING + "graphicFrame"), None) is not None:  # a newer chart or a slicer; the fallback only says that it is one
+                for child in [child for child in parent if child.tag == _COMPATIBILITY + "Fallback" and next(child.iter(_ART + "blip"), None) is None]:
+                    parent.remove(child)
         start = anchor.find(_DRAWING + "from")
         location = "absolute drawing anchor"
         if start is not None:
@@ -84,7 +90,22 @@ def drawing_objects(archive, drawing_part, states=None):
             names = [label.findtext(f".//{_CHART}v") or "".join(t.text or "" for t in label.iter(_ART + "t"))
                      for label in chart_xml.iter(_CHART + "tx")]
             entries.append((chart_part, location, "; ".join(dict.fromkeys(n for n in names if n)), None))
+        for reference in anchor.iter(_CHART_EX + "chart"):
+            chart_part = image_targets.get(reference.get(_REL + "id"))
+            if chart_part in archive.namelist():
+                names = [label.findtext(f".//{_CHART_EX}v") or "".join(t.text or "" for t in label.iter(_ART + "t"))
+                         for label in parse_xml(archive.read(chart_part)).iter(_CHART_EX + "tx")]
+                entries.append((chart_part, location, "; ".join(dict.fromkeys(n for n in names if n)), None))
     return entries
+
+
+def newer_chart_rows(root):
+    """The stored points of a waterfall, treemap, funnel or other chart of Excel 2016."""
+    rows = []
+    for data in root.iter("{*}data"):
+        levels = [{int(point.get("idx")): point.text or "" for point in level.iter("{*}pt")} for level in data.iter("{*}lvl")]
+        rows += [[level.get(index, "") for level in levels] for index in sorted(set().union(*levels))]
+    return rows
 
 
 def parse_xml(data):

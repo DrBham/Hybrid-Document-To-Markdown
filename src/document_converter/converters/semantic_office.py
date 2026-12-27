@@ -440,7 +440,8 @@ class SemanticOfficeConverter:
         for index, item in enumerate(images.images):
             node = shown.get(item.token)
             if node is not None:
-                images.images[index] = replace(item, html=node.find_parent("table") is not None)
+                images.images[index] = replace(item, html=node.find_parent("table") is not None
+                                               or node.find_parent("li", id=re.compile("^(foot|end)note-")) is not None)
                 node.replace_with(item.token)
         references, held = {}, {}
         for node in soup.find_all(id=lambda value: value and value.startswith(("footnote-ref-", "endnote-ref-"))):

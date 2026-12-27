@@ -19,6 +19,7 @@ from xml.etree import ElementTree as ET
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
 
 from lxml import etree
+from mammoth.docx.dingbats import dingbats
 
 from ..core.models import UnsupportedSource
 from ..core.serialization import escape_inline, escape_text, without_path
@@ -936,6 +937,23 @@ def _without_page_number(text):
     return text if re.search(r"\w", text) else ""
 
 
+SYMBOL_FONTS = {font for font, _ in dingbats}
+
+
+def symbol_text(text, *fonts):
+    """Unicode for the characters a symbol font keeps in the private area; "Symbol" where the run names no font."""
+    names = [re.sub("(?:mt|-Regular)$", "", font.title()) for font in fonts if font and not font.startswith("+")]
+    fonts = [name for name in names if name in SYMBOL_FONTS]
+
+    def known(match):
+        code = ord(match[0])
+        if names and not fonts:  # an icon font keeps its own signs there; the round bullet is the same in all others
+            return "\u2022" if code == 0xF0B7 else match[0]
+        return chr(next(filter(None, (dingbats.get((font, code & 0xFF)) for font in (*fonts, "Symbol"))), code))
+
+    return re.sub("[\uf020-\uf0ff]", known, text)
+
+
 def _splice(node, replacements):
     """Put replacements where node was."""
     parent = node.getparent()
@@ -960,6 +978,10 @@ def _resolve_alternates(root):
                      if part is not None and len(part)), None)
         if node.getparent() is not None:
             _splice(node, [] if kept is None else list(kept))
+    for path in list(root.iter(V + "textpath")):  # WordArt of older files
+        run = next((parent for parent in path.iterancestors() if parent.tag == w("r")), None)
+        if run is not None and (path.get("string") or "").strip():
+            run.extend(_run(f" {' '.join(path.get('string').split())} "))  # in the run: hidden with it, and apart from its neighbours
     for box in list(root.iter(w("txbxContent"))):
         drawing = next((parent for parent in box.iterancestors() if parent.tag == w("drawing")), None)
         if drawing is not None:
@@ -1004,6 +1026,43 @@ def _simplify_link_fields(root):
                 codes[0].text = f" HYPERLINK {target} "
 
 
+# Fields that Word draws by itself; the file holds no text for them.
+DRAWN_FIELDS = {"EQ", "LISTNUM", "AUTONUM", "AUTONUMLGL", "AUTONUMOUT"}
+
+
+def _show_drawn_fields(root, include_hidden):
+    """Text for fields without a stored result: mammoth and the file have none."""
+    stack = []
+    for node in list(root.iter(w("fldChar"), w("instrText"))):
+        kind = node.get(w("fldCharType"))
+        if node.tag == w("instrText"):
+            if stack:
+                stack[-1][0] += node.text or ""
+        elif kind == "begin":
+            stack.append(["", False])
+        elif stack and kind == "separate":
+            stack[-1][1] = True
+        elif stack and kind == "end":
+            code, stored = stack.pop()
+            words = [quoted or word for quoted, word in FIELD_ARGUMENT.findall(code)]
+            name, text = words[0].upper() if words else "", ""
+            if stored or not name:
+                continue
+            if name in DRAWN_FIELDS:
+                text = f"[Field: {' '.join(code.split())}]"
+            elif name in {"MACROBUTTON", "GOTOBUTTON"}:
+                text = (code.split(None, 2) + ["", ""])[2].strip()
+            elif name == "SYMBOL" and len(words) > 1 and re.fullmatch("[0-9]{1,5}", words[1]):
+                font = words[words.index("\\f") + 1] if "\\f" in words[:-1] else ""
+                number = int(words[1])
+                known = dingbats.get((font.title(), number & 0xFF)) if number < 256 or 0xF000 <= number < 0xF100 else None
+                if known or 32 <= number < 0xD800 or 0xF900 <= number < 0xFFFE:
+                    text = chr(known or number) if known or not 127 < number < 160 else bytes([number]).decode("cp1252", "ignore")
+            hidden = node.getparent().tag == w("r") and _hidden(node.getparent().find(w("rPr")))
+            if text and node.getparent().tag == w("r") and (include_hidden or not hidden):
+                node.getparent().addnext(_run(f"[Hidden: {text}]" if hidden else text))
+
+
 def _flatten_deep_tables(root):
     """Keep the text of tables more than ten levels deep; mammoth would run out of stack."""
     depths = {}
@@ -1014,10 +1073,19 @@ def _flatten_deep_tables(root):
                         if next(parent for parent in node.iterancestors() if parent.tag in {w("p"), w("tbl")}).tag == w("tbl")])
 
 
-def _unwrap_mammoth_gaps(root):
+def _unwrap_mammoth_gaps(root, styles, include_hidden):
     """Expose text that mammoth would drop: field results, dropdown choices, ruby, bidi wrappers."""
     for node in list(root.iter(w("fldSimple"), w("bdo"), w("dir"))):
         _splice(node, [child for child in node if child.tag != w("fldData")])
+    _show_drawn_fields(root, include_hidden)
+    for node in root.iter(w("t")):
+        if node.text and re.search("[\uf020-\uf0ff]", node.text):
+            properties = node.getparent().find(w("rPr"))
+            fonts = None if properties is None else properties.find(w("rFonts"))
+            style = None if properties is None else _val(properties.find(w("rStyle")))
+            names = [] if fonts is None else list(filter(None, map(fonts.get, (w("ascii"), w("hAnsi")))))
+            names = names or [name for name in (styles.font("character", style),) if name]
+            node.text = symbol_text(node.text, *names)
     for table in root.iter(w("tbl")):
         skipped = [(row, _int(_val(row.find(f"{w('trPr')}/{w('gridBefore')}"))) or 0) for row in table.findall(w("tr"))]
         least = min((number for _, number in skipped), default=0)
@@ -1503,7 +1571,7 @@ def _side_parts(archive, names, root, styles, include_hidden, damaged):
         _resolve_alternates(part)
         _remove_hidden_text(part, styles, include_hidden)
         _mark_page_numbers(part)
-        _unwrap_mammoth_gaps(part)
+        _unwrap_mammoth_gaps(part, styles, include_hidden)
         edges += [text for text in (_without_page_number(_own_text(paragraph)) for paragraph in part.iter(w("p"))) if text.strip()]
     if edges:
         sections.append("## Headers and footers\n\n" + "\n".join("- " + escape_inline(t) for t in dict.fromkeys(edges)))
@@ -1589,7 +1657,7 @@ def analyze_docx(data, include_hidden=False, objects=None):
             _place_objects({name: part for name, part in parts.items() if name != "word/styles.xml"}, items, archive, names, objects)
         for name, part in parts.items():
             _flatten_deep_tables(part)
-            _unwrap_mammoth_gaps(part)  # after caption detection, which reads SEQ field instructions
+            _unwrap_mammoth_gaps(part, styles, include_hidden)  # after caption detection, which reads SEQ field instructions
             if name != "word/styles.xml":
                 _place_tabs(part, items, styles)
 
