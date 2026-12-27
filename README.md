@@ -6,7 +6,7 @@
 
 A Windows desktop app that turns Word, PDF, Excel, PowerPoint, mail, scans, and other files into Markdown text, on your own computer.
 
-[![Tests](https://img.shields.io/badge/tests-1300%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
+[![Tests](https://img.shields.io/badge/tests-1561%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
 [![Python](https://img.shields.io/badge/python-3.13-3776AB?style=flat-square&logo=python&logoColor=white)](#-run-from-source)
 [![PySide6](https://img.shields.io/badge/PySide6-6.12-41CD52?style=flat-square&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Release](https://img.shields.io/github/v/release/DrBham/Hybrid-Document-To-Markdown?include_prereleases&style=flat-square&color=B59A68)](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases)
@@ -40,21 +40,21 @@ The app turns a document, such as a Word report or a scanned letter, into a Mark
 
 ## ⬇️ Download
 
-The app is a zip file that needs no installation and no Python. It runs on 64-bit Windows 10 (version 1809 or later) and Windows 11, on screens from 1024 x 600. Current version: **0.1.0-beta.8** (beta).
+The app is a zip file that needs no installation and no Python. It runs on 64-bit Windows 10 (version 1809 or later) and Windows 11, on screens from 1024 x 600. Current version: **0.1.0-beta.9** (beta).
 
-1. Open [v0.1.0-beta.8](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases/tag/v0.1.0-beta.8), or the [list of all releases](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases), and download `HybridDocToMarkdown-0.1.0-beta.8-windows-x64.zip` (about 47 MB).
-2. Extract the zip to any folder (about 101 MB). Keep DLL files from other places out of the extracted `HybridDocToMarkdown` folder: Windows would load them into the app.
+1. Open [v0.1.0-beta.9](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases/tag/v0.1.0-beta.9), or the [list of all releases](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases), and download `HybridDocToMarkdown-0.1.0-beta.9-windows-x64.zip` (about 47 MB).
+2. Extract the zip to any folder (about 101 MB).
 3. Run `HybridDocToMarkdown.exe` inside the extracted `HybridDocToMarkdown` folder.
 
 > [!IMPORTANT]
 > The app is not code-signed yet, so Windows SmartScreen may say it "protected your PC". Choose **More info**, then **Run anyway**.
 
-If you use an older version, please replace it. In v0.1.0-beta.6, a prepared PDF could make Windows sign in to a stranger's server with your account, and the versions before it use the same PDF library. The [changelog](CHANGELOG.md) has the details.
+If you have v0.1.0-beta.8, press **Update** in the app instead. Please replace every older version by hand. In v0.1.0-beta.6, a prepared PDF could make Windows sign in to a stranger's server with your account, and the versions before it use the same PDF library. The [changelog](CHANGELOG.md) has the details.
 
 To check that the download is intact, also download the `.sha256` file from the release page. In File Explorer, hold **Shift**, right-click an empty spot in the download folder, choose **Open in Terminal** or **Open PowerShell window here**, and run:
 
 ```powershell
-$zip = "HybridDocToMarkdown-0.1.0-beta.8-windows-x64.zip"; (Get-FileHash $zip).Hash -eq (Get-Content "$zip.sha256").Split()[0]
+$zip = "HybridDocToMarkdown-0.1.0-beta.9-windows-x64.zip"; (Get-FileHash $zip).Hash -eq (Get-Content "$zip.sha256").Split()[0]
 ```
 
 `True` means that the file is complete and unchanged. After `False`, delete it and download it again.
@@ -172,7 +172,7 @@ The gold key at the bottom right does the next step: convert, save, or open the 
 | **Delete** | Remove the selected files from the list; the documents stay where they are |
 
 - **Cancel** stops the work. Files that are done stay done, and the others wait for the next **Convert**.
-- **Update** at the bottom left asks GitHub for a newer version. If there is one, the app shows what is new and how large the download is, and nothing is downloaded until you agree. Then the app checks the SHA-256 checksum of the zip, closes, replaces its own files, and opens again. If the replacement fails, the old version is put back. Versions before v0.1.0-beta.8 do not have this button: download the new version by hand once.
+- **Update** at the bottom left asks GitHub for a newer version. If there is one, the app shows what is new and how large the download is, and nothing is downloaded until you agree. Then the app checks the SHA-256 checksum of the zip, closes, replaces its own files, and opens again. An update that breaks off leaves an app that still starts, the old version or the new one. Versions before v0.1.0-beta.8 do not have this button: download the new version by hand once.
 - The effects are off when Windows has its animations off.
 - The app asks before it replaces a file, and before it closes or clears results that are not saved.
 
@@ -187,7 +187,7 @@ The gold key at the bottom right does the next step: convert, save, or open the 
 To confirm that a download came from that workflow, use the [GitHub CLI](https://cli.github.com/):
 
 ```powershell
-gh attestation verify .\HybridDocToMarkdown-0.1.0-beta.8-windows-x64.zip --repo DrBham/Hybrid-Document-To-Markdown
+gh attestation verify .\HybridDocToMarkdown-0.1.0-beta.9-windows-x64.zip --repo DrBham/Hybrid-Document-To-Markdown
 ```
 
 ## ⚠️ Limitations
@@ -196,7 +196,7 @@ gh attestation verify .\HybridDocToMarkdown-0.1.0-beta.8-windows-x64.zip --repo 
 > Text recognition makes mistakes. On 40 scanned test pages it found 93.7 % of the words, on forms 81 %. Handwriting and poor photos are worse. Always compare names and amounts with the picture.
 
 - Text recognition knows Latin and Greek letters, Chinese, and Japanese. Other scripts, such as Arabic and Cyrillic, are not read. It needs a processor with SSE4.1; without it, scans keep their picture and get a note.
-- Compare the tables of a PDF with the original. On 188 benchmark pages, 634 of 1,020 table checks passed.
+- Compare the tables of a PDF with the original. On 188 benchmark pages, 697 of 1,020 table checks passed.
 - Locked Word, Excel, PowerPoint, and OpenDocument files, and e-books with copy protection (DRM), cannot be opened.
 - Files attached to a PDF are named in the result, not converted.
 - A file that makes no progress for 120 seconds is stopped; a slow computer gets more time.
@@ -321,7 +321,7 @@ python -m pytest -q
 Expected last line, with the time your computer needs:
 
 ```text
-1300 passed
+1561 passed
 ```
 
 The benchmark converts a generated set of files in fresh processes and exits with an error if any check fails:
@@ -374,6 +374,7 @@ git push origin v<version>
 | Nothing silently dropped | 2,231 public files checked word by word (v0.1.0-beta.6) | ✅ Done |
 | Old formats, scans, new window | 50 file extensions, text recognition, files inside files, the window with four steps (v0.1.0-beta.7) | ✅ Done |
 | Update button | The app finds, checks, and installs its next version after you agree (v0.1.0-beta.8) | ✅ Done |
+| Bug hunt | 87 problems found in security, updates, and conversion, and fixed (v0.1.0-beta.9) | ✅ Done |
 | Code signing | A signed program, so that SmartScreen warns less | 🔜 Next |
 
 See [CHANGELOG.md](CHANGELOG.md) for the full history.

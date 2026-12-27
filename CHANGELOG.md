@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased — Bug hunt after beta.8
+## 0.1.0-beta.9 — Bug hunt
+
+A bug hunt and penetration test after beta.8 found 87 problems. This version fixes them. In beta.8, press **Update** to get it.
 
 Security:
 
@@ -44,7 +46,8 @@ Fixed, conversion:
 - CSV files with backslash escapes keep their columns.
 - PDF: pictures look as on the page (no negatives, no black boxes, not upside down). Text of stamps, signatures and form
   fields is read, vertical headings in tables read forwards, attached files are named, and an amount, year or invoice
-  number at the foot of a page is no longer taken for a page number. A note names pages whose text is damaged.
+  number at the foot of a page is no longer taken for a page number. A note names pages whose text is damaged. On 188
+  benchmark pages, 697 of 1,020 table checks pass; in beta.7 it was 634.
 - Scans: a value in larger print stays beside its label, the prices of a receipt stay beside the goods, pages that lie on
   their side keep single digits and marks, "Jl." is no longer read as "JI.", and dirt no longer becomes Chinese signs.
 - Web pages, mail: mail links and phone numbers stay, blocks such as header, nav and details no longer run together,
