@@ -97,7 +97,7 @@ Source: [Microsoft MarkItDown LICENSE](https://github.com/microsoft/markitdown/b
 The release uses the community packages of Qt for Python, PySide6 and Shiboken 6.12.0, unchanged, under the GNU Lesser General Public License, version 3. The texts of the LGPL and of the GPL it refers to are `licenses/LGPL-3.0.txt` and `licenses/GPL-3.0.txt`.
 
 - **What is included:** Qt Core, Qt Gui and Qt Widgets, the Windows and offscreen platform plugins, the Windows style, and their Python bindings. Qt WebEngine and Chromium are not.
-- **Replacing them:** Qt, PySide6 and Shiboken are separate files in the folders `PySide6` and `shiboken6` inside the folder whose name starts with `_internal`. You may replace them with your own build of a compatible version, and may debug such changes; nothing in this app or its license forbids it.
+- **Replacing them:** Qt, PySide6 and Shiboken are separate files in the folders `PySide6` and `shiboken6` inside the folder that is named after the version, such as `_0.1.0b9`. You may replace them with your own build of a compatible version, and may debug such changes; nothing in this app or its license forbids it.
 - **Source code:** Qt is at <https://download.qt.io/official_releases/qt/6.12/6.12.0/> and PySide6 with Shiboken at <https://download.qt.io/official_releases/QtForPython/pyside6/>.
 - **Software inside Qt:** Qt contains third-party code such as FreeType, HarfBuzz, PCRE2, libpng and zlib. Its notices are listed at <https://doc.qt.io/qt-6/licenses-used-in-qt.html>.
 

@@ -65,7 +65,7 @@ def read(path):
 
 def app(path, version):
     """A folder with the program and the parts of a version, and the list of its files."""
-    parts = f"_internal-{version}"
+    parts = update.parts_name(f"0.1.0-beta.{version}")
     folder(path, HybridDocToMarkdown_exe=version, LICENSE=f"DrBham {version}")
     for name in ("lib", "sub/both", f"only{version}"):
         folder(path / parts / Path(name).parent, **{Path(name).name: version})
@@ -77,18 +77,23 @@ def app(path, version):
 def test_new_app_takes_the_place_and_files_of_the_user_stay(tmp_path):
     old, new = app(tmp_path / "old é", "1"), app(tmp_path / "new", "2")
     folder(old, notes="mine", licenses__mine="mine")
-    (old / "_internal-1/sub/mine").write_text("mine")
+    (old / "_0.1.0b1/sub/mine").write_text("mine")
     assert update.replace(new, old)
     assert {name: text for name, text in read(old).items() if text != "mine"} == read(new)
-    assert (old / "_internal-1/sub/mine").exists() and (old / "licenses/mine").exists() and (old / "notes").exists()
-    assert not (old / "_internal-1/lib").exists() and not (old / "licenses/L1").exists()
+    assert (old / "_0.1.0b1/sub/mine").exists() and (old / "licenses/mine").exists() and (old / "notes").exists()
+    assert not (old / "_0.1.0b1/lib").exists() and not (old / "licenses/L1").exists()
 
 
 def test_the_first_version_without_a_list_leaves_only_files_of_the_user(tmp_path):
     old, new = app(tmp_path / "old", "2"), app(tmp_path / "new", "2")
-    (old / "_internal-2").rename(old / "_internal")
+    (old / "_0.1.0b2").rename(old / "_internal")
     (old / "_internal" / update.FILES).unlink()
-    folder(old / "_internal", ucrtbase="1")
+    folder(old / "_internal", ucrtbase="1", assets__branding__logo="1")
+    (old / "_internal/assets/branding/logo").rename(old / "_internal" / update.LOGO)
+    folder(new / "_0.1.0b2", assets__branding__logo="1")
+    (new / "_0.1.0b2/assets/branding/logo").rename(new / "_0.1.0b2" / update.LOGO)
+    with (new / "_0.1.0b2" / update.FILES).open("a") as names:
+        names.write(f"\n_0.1.0b2/{update.LOGO}")
     (old / "_internal/ucrtbase").rename(old / "_internal/ucrtbase.dll")
     (old / "LICENSE").write_text("licence of a project of the user")
     (old / "_internal/mine").write_text("mine")
@@ -96,12 +101,58 @@ def test_the_first_version_without_a_list_leaves_only_files_of_the_user(tmp_path
     assert read(old) == read(new) | {"LICENSE": "licence of a project of the user", "_internal/mine": "mine"}
 
 
-def test_a_list_cannot_reach_files_outside_the_app(tmp_path):
+@pytest.mark.parametrize("names", ["../letter", "_0.1.0b1/../../letter", "{tmp}/letter", "", "letters", "letters/mine", "notes", "_0.1.0b1/sub"])
+def test_a_list_removes_only_single_files_of_the_app(tmp_path, names):
     old, new = app(tmp_path / "old", "1"), app(tmp_path / "new", "2")
-    (tmp_path / "letter").write_text("mine")
-    (old / "_internal-1" / update.FILES).write_text(f"../letter\n_internal-1/../../letter\n{tmp_path / 'letter'}")
+    folder(tmp_path, letter="mine")
+    folder(old, letters__mine="mine", notes="mine")
+    (old / "_0.1.0b1" / update.FILES).write_text(f"\n{names.format(tmp=tmp_path)}\n\n")
     assert update.replace(new, old)
-    assert (tmp_path / "letter").read_text() == "mine"
+    kept = read(tmp_path)
+    assert kept["letter"] == kept["old/letters/mine"] == kept["old/notes"] == "mine" and kept["old/_0.1.0b1/sub/both"] == "1"
+
+
+@pytest.mark.parametrize("name", ["_internal", "_internal docs", "_internal-1", "_old", "_0.1.0 copy"])
+def test_folders_of_others_with_such_a_name_stay(tmp_path, name):
+    old, new = app(tmp_path / "old", "1"), app(tmp_path / "new", "2")
+    folder(old / name, lib="other", **{"files.txt" if name != "_internal" else "python": f"{name}/lib"})
+    (old / name / "empty").mkdir()
+    before = read(old / name)
+    assert update.replace(new, old)
+    assert read(old / name) == before and (old / name / "empty").is_dir()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="junctions of Windows")
+def test_a_linked_folder_is_not_followed(tmp_path):
+    old, new = app(tmp_path / "old", "1"), app(tmp_path / "new", "2")
+    data = app(tmp_path / "data", "3") / "_0.1.0b3"
+    (data / "empty").mkdir()
+    import _winapi
+
+    _winapi.CreateJunction(str(data), str(old / "_0.1.0b3"))
+    _winapi.CreateJunction(str(data), str(old / "_0.1.0b1/link"))
+    before = read(data)
+    assert update.replace(new, old)
+    assert read(data) == before and (data / "empty").is_dir() and (old / "_0.1.0b3").is_junction()
+
+
+def test_a_damaged_list_does_not_stop_the_app_from_opening(tmp_path, monkeypatch):
+    old, new = app(tmp_path / "old", "1"), app(tmp_path / "new", "2")
+    (old / "_0.1.0b1" / update.FILES).write_bytes(b"\xff\xfe\x00")
+    started = []
+    monkeypatch.setattr(update, "start", lambda *arguments: started.append(arguments[1]))
+    monkeypatch.setattr(sys, "executable", str(new / update.EXE))
+    assert update.finish(str(old), "0") == 0 and started == ["--updated"]
+    monkeypatch.setattr(update.machine, "only_one", lambda _name: True)
+    monkeypatch.setattr(update, "replace", lambda *_a, **_k: 1 / 0)
+    assert update.finish(str(old), "0") == 0 and started[1:] == ["--update-failed"]
+
+
+@pytest.mark.parametrize("version", ["0.1.0-beta.9", "0.1.0-beta.10", "0.1.0-alpha.1", "1.0.0-rc.1", "1.0.0", "0.10.12"])
+def test_the_folder_of_the_parts_makes_no_path_longer(version):
+    name = update.parts_name(version)
+    assert len(name) <= len("_internal") and update.PARTS.fullmatch(name)
+    assert len({update.parts_name(other) for other in VERSIONS}) == len(VERSIONS)
 
 
 def test_a_second_update_to_the_same_version_leaves_the_running_app_alone(tmp_path, monkeypatch):
@@ -138,7 +189,7 @@ def test_wherever_an_update_breaks_off_a_whole_app_is_there_and_the_next_one_wor
             except Broken:
                 done = False
         version = (old / update.EXE).read_text()
-        whole = {name: text for name, text in read(app(tmp_path / str(stop) / "whole", version)).items() if name.startswith("_internal")}
+        whole = {name: text for name, text in read(app(tmp_path / str(stop) / "whole", version)).items() if name.startswith("_")}
         assert whole.items() <= read(old).items()
         seen.add(version)
         assert update.replace(new, old) and read(old) == read(new)
@@ -177,12 +228,15 @@ def test_read_only_files_do_not_stop_an_update(tmp_path):
 @pytest.mark.parametrize("told", [True, False], ids=["told", "of beta.8, which did not tell"])
 def test_a_renamed_program_keeps_its_name(tmp_path, monkeypatch, told):
     old, new = app(tmp_path / "old", "1"), app(tmp_path / "new", "2")
-    (old / update.EXE).rename(old / "Converter.exe")
+    (old / update.EXE).unlink()
+    (old / "Converter.exe").write_bytes("InternalName HybridDocToMarkdown".encode("utf-16-le"))
+    folder(old, Another_exe="mine", Zip_exe="mine")
     started = []
     monkeypatch.setattr(update, "start", lambda *arguments: started.append(arguments[0].name))
     monkeypatch.setattr(sys, "executable", str(new / update.EXE))
     assert update.finish(str(old), "0", *["Converter.exe"] * told) == 0
     assert started == ["Converter.exe"] and (old / "Converter.exe").read_text() == "2" and not (old / update.EXE).exists()
+    assert (old / "Another.exe").read_text() == (old / "Zip.exe").read_text() == "mine"
 
 
 @pytest.mark.skipif(os.name != "nt", reason="a mutex of Windows")

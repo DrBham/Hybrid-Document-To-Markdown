@@ -43,7 +43,7 @@ def main() -> int:
     if "--updated" in sys.argv:
         window._say(("Updated", f"This is version {__version__} now."))
     elif "--update-failed" in sys.argv:
-        window._say(("Update failed", "Another window of the app may be open. Close it and try again. The app is unchanged."), bad=True)
+        window._say(("Update failed", "The app is unchanged. Close its other windows, make sure that the disk has space, and try again."), bad=True)
     return app.exec()
 
 

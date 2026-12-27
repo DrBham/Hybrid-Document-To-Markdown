@@ -22,8 +22,9 @@ REPOSITORY = "DrBham/Hybrid-Document-To-Markdown"
 RELEASES = f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=20"
 EXE = "HybridDocToMarkdown.exe"
 PREFIX = "hybrid-update-"
-PARTS = "_internal"  # and the version: the folder that the program takes its parts from
+PARTS = re.compile(r"_internal|_\d+\.\d+\.\d+(?:(?:a|b|rc)\d*)?")  # the folder that the program takes its parts from
 FILES = "files.txt"  # there: the names of all files of the package
+LOGO = "assets/branding/app-logo.png"  # there, too: tells an _internal of this app from that of another one
 
 
 @dataclass(frozen=True)
@@ -125,19 +126,24 @@ def _copy(source: str, target: str) -> None:
         os.fsync(file.fileno())
 
 
+def parts_name(version: str) -> str:
+    """A name of its own for each version, _0.1.0b9, and no longer than _internal before it: Windows limits the length of paths."""
+    return "_" + re.sub(r"-(a|b|rc)[a-z]*\.?", r"\1", version)
+
+
 def _names(parts: Path) -> set[str]:
     """The files that came with an app, by the list among its parts."""
     try:
         return set((parts / FILES).read_text(encoding="utf-8").splitlines())
-    except OSError:
+    except (OSError, ValueError):
         return set()
 
 
-def _put_beside(new: Path, old: Path) -> None:
-    """The licences and other texts; a file LICENSE of a project of the user stays."""
+def _put_beside(new: Path, old: Path, source: Path) -> None:
+    """The licences and other texts, all but ``source``; a file LICENSE of a project of the user stays."""
     for file in [file for file in new.rglob("*") if file.is_file()]:
         place = old / file.relative_to(new)
-        if file.name == EXE or file.relative_to(new).parts[0].startswith(PARTS):
+        if file.name == EXE or file.relative_to(new).parts[0] == source.name:
             continue
         if place.exists():
             if place.name == "LICENSE" and place.parent == old and b"DrBham" not in place.read_bytes():
@@ -147,23 +153,34 @@ def _put_beside(new: Path, old: Path) -> None:
         shutil.copyfile(file, place)
 
 
+def _remove_empty(folder: Path) -> None:
+    """Folders without a file, but nothing behind a link: os.walk would enter a junction."""
+    for inner in list(folder.iterdir()):
+        if inner.is_dir() and not inner.is_symlink() and not inner.is_junction():
+            _remove_empty(inner)
+    with suppress(OSError):
+        folder.rmdir()
+
+
 def _remove_old_parts(folder: Path, parts: Path) -> None:
     """Remove the parts of older versions. What somebody else put among them stays."""
     here = _names(parts)
-    for other in folder.glob(PARTS + "*"):
-        if other == parts or not other.is_dir():
+    for other in list(folder.iterdir()):
+        if other == parts or not PARTS.fullmatch(other.name) or other.is_symlink() or other.is_junction() or not other.is_dir():
             continue
-        # Version 0.1.0-beta.8 had no list; its parts have the names of the new ones, and it brought DLLs of Windows.
-        ours = _names(other) or {name.replace(parts.name, other.name, 1) for name in here} | {
-            f"{other.name}/{file.name}" for file in other.glob("*.dll") if file.name.startswith(("api-ms-win-", "ucrtbase"))}
-        # The list goes last: if this breaks off, the next update knows what is left.
-        for file in [folder / name for name in sorted(ours - here, key=lambda name: name.endswith(FILES))]:
-            if ".." not in file.parts and file.is_relative_to(folder):
+        ours = _names(other)
+        if not ours and (other / LOGO).exists():
+            # Version 0.1.0-beta.8 had no list; its parts have the names of the new ones, and it brought DLLs of Windows.
+            ours = {name.replace(parts.name, other.name, 1) for name in here} | {
+                f"{other.name}/{file.name}" for file in other.glob("*.dll") if file.name.startswith(("api-ms-win-", "ucrtbase"))}
+        # What tells that the folder is ours goes last: if this breaks off, the next update goes on.
+        for name in sorted(ours - here, key=lambda name: name.endswith((FILES, LOGO))):
+            file = folder / name
+            if name.startswith((other.name + "/", "licenses/")) and ".." not in file.parts and file.is_file():
                 with suppress(OSError):  # something reads the file: the next update removes it
                     _remove(file)
-        for empty in sorted((path for path in (other, *other.rglob("*")) if path.is_dir()), reverse=True):
-            with suppress(OSError):
-                empty.rmdir()
+        if ours or not any(other.iterdir()):
+            _remove_empty(other)
 
 
 def replace(new: Path, old: Path, patience: float = 30.0, exe: str = EXE) -> bool:
@@ -173,7 +190,7 @@ def replace(new: Path, old: Path, patience: float = 30.0, exe: str = EXE) -> boo
     makes the old app the new one: whatever breaks off before or after it, even the power, leaves an app that starts.
     ``exe`` is the name that the user gave the program.
     """
-    source = next(new.glob(PARTS + "*"))
+    source = next(path for path in new.iterdir() if PARTS.fullmatch(path.name))
     parts, target = old / source.name, old / (exe if (old / exe).exists() else EXE)
     coming, deadline = target.with_name(target.name + ".update"), time.monotonic() + patience
     try:
@@ -198,8 +215,8 @@ def replace(new: Path, old: Path, patience: float = 30.0, exe: str = EXE) -> boo
             with suppress(OSError):
                 _remove(path)
         return False
-    for tidy in (lambda: _put_beside(new, old), lambda: _remove_old_parts(old, parts)):
-        with suppress(OSError):  # the new app is complete without this
+    for tidy in (lambda: _put_beside(new, old, source), lambda: _remove_old_parts(old, parts)):
+        with suppress(Exception):  # the new app is complete without this
             tidy()
     return True
 
@@ -212,11 +229,12 @@ def finish(old: str, pid: str, exe: str = EXE) -> int:
     while machine.is_running(int(pid)) and time.monotonic() < deadline:
         time.sleep(0.1)
     new = Path(sys.executable).parent
-    if not (folder / exe).exists() and len(programs := list(folder.glob("*.exe"))) == 1:
-        exe = programs[0].name  # version 0.1.0-beta.8 did not tell that the user had renamed it
     try:
+        if not (folder / exe).exists():  # version 0.1.0-beta.8 did not tell that the user had renamed it
+            mark = Path(EXE).stem.encode("utf-16-le")  # among its properties
+            exe = next((file.name for file in folder.glob("*.exe") if file.stat().st_size < 50_000_000 and mark in file.read_bytes()), exe)
         done = replace(new, folder, exe=exe)
-    except OSError:
+    except Exception:  # the window is closed: whatever happened, the app must open again
         done = False
     start(folder / (exe if (folder / exe).exists() else EXE), "--updated" if done else "--update-failed", str(new.parent))
     return 0

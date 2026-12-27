@@ -20,9 +20,10 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from document_converter import __version__  # noqa: E402
+from document_converter.services.update import FILES, LOGO, parts_name  # noqa: E402
 
 NAME = "HybridDocToMarkdown"
-PARTS = f"_internal-{__version__}"  # a name of its own for each version: see services/update.py
+PARTS = parts_name(__version__)
 BUILD, DIST, RELEASE = ROOT / "build", ROOT / "dist", ROOT / "release"
 
 # Libraries import these for work this app never asks them for. Without them the download
@@ -157,7 +158,7 @@ def build() -> Path:
     # The logo is only a window icon there; decoded at full size it would take 5 MB of memory.
     from PIL import Image
 
-    logo = folder / PARTS / "assets" / "branding" / "app-logo.png"
+    logo = folder / PARTS / LOGO
     with Image.open(logo) as picture:
         small = picture.resize((256, 256), Image.Resampling.LANCZOS)
     small.save(logo, optimize=True)
@@ -165,7 +166,7 @@ def build() -> Path:
     for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(ROOT / name, folder / name)
     names = sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file())
-    (folder / PARTS / "files.txt").write_text("\n".join([*names, f"{PARTS}/files.txt"]), encoding="utf-8")  # an update keeps all other files
+    (folder / PARTS / FILES).write_text("\n".join([*names, f"{PARTS}/{FILES}"]), encoding="utf-8")  # an update keeps all other files
     return folder
 
 
