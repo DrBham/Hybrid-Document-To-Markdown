@@ -12,12 +12,13 @@ from lxml import etree
 from ..core import progress
 from ..core.models import UnsupportedSource
 from .excel_formulas import Unreadable, sheet_prefix
-from .legacy_excel import _CONTROL, HIDDEN, MAX_COLUMNS, MAX_ROWS, Book, Sheet, _write
+from .legacy_excel import _CONTROL, HIDDEN, LOWERED, MAX_COLUMNS, MAX_ROWS, RAISED, STRUCK, Book, Sheet, _write, rich_text
 from .office_package import DAMAGED
 from .open_text import _short, Package, Styles, kind, mended, parse, q, whole, words
 
 MAX_NESTING = 200  # elements inside each other in a cell
 MAX_HIDDEN_ROWS = 10_000  # empty ones after the data say no more than one of them
+_LOOK = re.compile("([\x10-\x1b])")
 _STYLES = {"office:font-face-decls", "office:styles", "office:automatic-styles"}
 _PAGE_FIELDS = ("text:sheet-name", "text:page-number", "text:page-count", "text:date", "text:time", "text:file-name")
 _TOKEN = re.compile(r'"(?:[^"]|"")*"|(?P<sheet>\$?(?:\'(?:[^\']|\'\')*\'|\w+)\.)?\$\$(?P<named>[\w.]+)|\[((?:\'(?:[^\']|\'\')*\'|[^\]\'])*)\]|(\{)|(\})|([A-Za-z_][\w.]*)(?=\s*\()|([;~!|])|[^"\'$\[{};~!|A-Za-z_]+|[\w.]+|.', re.S)
@@ -182,7 +183,7 @@ class _OpenBook(Book):
         page = package.xml("styles.xml")
         self.common = [style for part in (() if page is None else page) if kind(part) in {"office:font-face-decls", "office:styles"}
                        for style in part]
-        self.own, self.styles, self.formats, self.data_styles, self.saved = [], None, {}, {}, {}
+        self.own, self.styles, self.formats, self.looks, self.data_styles, self.saved = [], None, {}, {}, {}, {}
         masters = None if page is None else page.find(q("office:master-styles"))
         self.pages = {node.get(q("style:name")): node for node in (() if masters is None else masters.iterchildren(q("style:master-page")))}
         self.sheet, self.nested, self.merged, self.found, self.charts = None, 0, 0, False, []
@@ -307,9 +308,13 @@ class _OpenBook(Book):
                 if (address := node.get(q("xlink:href")).strip()) not in "".join(node.itertext()):
                     node.tail = f" ({address.removeprefix('../')}){node.tail or ''}"
             links = []
-        value, own_format = self.value(cell)
         style = cell.get(q("table:style-name")) or row_style or next(
             (style for start, last, style in self.columns if start <= column <= last), None)
+        look, rich = self.look(style), None
+        value, own_format = self.value(cell, look)
+        if isinstance(value, str) and _LOOK.search(value):
+            pieces = _LOOK.split(value)
+            value, rich = "".join(pieces[::2]), rich_text(list(zip(pieces[::2], [look, *(ord(mark) - 16 for mark in pieces[1::2])])))
         text = self.format(style) or own_format
         if own_format != "General" and isinstance(value, float) and not re.search("[ymdhs]", re.sub(r'"[^"]*"|\\.', "", text)):
             text = own_format  # a date in a cell without a date format
@@ -326,7 +331,9 @@ class _OpenBook(Book):
                 repeat = max(1, min(repeat, self.options.max_sheet_cells // count + 1))  # add() refuses the workbook soon enough
             for row in range(first, first + repeat):
                 for place in range(column, column + count):
-                    self.add(self.sheet, row, place, value, text)
+                    self.add(self.sheet, row, place, value, text, look)
+                    if rich and row < MAX_ROWS and place < MAX_COLUMNS:
+                        self.sheet.rich[row, place] = rich
                     if formula and row < MAX_ROWS and place < MAX_COLUMNS:
                         self.sheet.formulas[row, place] = formula
                         if array:
@@ -347,12 +354,22 @@ class _OpenBook(Book):
             self.formats[name] = None if style is None else number_format(style, self.data_styles)
         return self.formats[name]
 
+    def look(self, name):
+        """What the font of a cell style does to its text."""
+        if name not in self.looks:
+            line, place = (self.styles.value("table-cell", name, f"style:text-{part}") for part in ("line-through-style", "position"))
+            height = (place or "").split() or [""]
+            self.looks[name] = (STRUCK if line not in {None, "none"} else 0) | (
+                RAISED if height[0] == "super" or re.fullmatch(r"\d*[1-9]\d*%", height[0]) else LOWERED if re.match("sub|-", height[0]) else 0)
+        return self.looks[name]
+
     # Cells -----------------------------------------------------------------------------------------------------------
 
-    def value(self, cell):
-        """(value, the number format it needs when its style has none)"""
+    def value(self, cell, look):
+        """(value, the number format it needs when its style has none); marks in a text say where its look changes."""
         sort = cell.get(q("office:value-type")) or ""
-        shown = "\n".join(self.text(part) for part in cell if kind(part) in {"text:p", "text:h"})
+        marked = "\n".join(self.text(part, look=look) for part in cell if kind(part) in {"text:p", "text:h"})
+        shown = _LOOK.sub("", marked)
         try:
             if sort in {"float", "percentage", "currency"}:
                 number = float(cell.get(q("office:value"), ""))
@@ -375,10 +392,10 @@ class _OpenBook(Book):
                 return cell.get(q("office:boolean-value")) == "true", "General"
         except (ValueError, TypeError, AttributeError, OverflowError):
             return shown, "General"
-        return shown or cell.get(q("office:string-value")) or "", "General"
+        return marked if shown else cell.get(q("office:string-value")) or "", "General"
 
-    def text(self, node, depth=0):
-        """The text of a paragraph, without the notes and pictures anchored in it."""
+    def text(self, node, depth=0, look=None):
+        """The text of a paragraph, without the notes and pictures anchored in it. With ``look``, marks say where that changes."""
         output = re.sub("[ \t\r\n]+", " ", node.text or "")
         for child in node:
             name = kind(child)
@@ -387,7 +404,13 @@ class _OpenBook(Book):
             elif name in {"text:line-break", "text:tab"}:
                 output += "\n" if name == "text:line-break" else "\t"
             elif name and not name.startswith(("office:", "draw:", "svg:")):
-                output += "".join(child.itertext()) if depth > MAX_NESTING else self.text(child, depth + 1)
+                own = look
+                if look is not None and name == "text:span":
+                    changes = self.styles.look("text", child.get(q("text:style-name")))
+                    own = (look & STRUCK if "strike" not in changes else STRUCK if changes["strike"] else 0) | (
+                        look & 3 if "script" not in changes else {"sup": RAISED, "sub": LOWERED}.get(changes["script"], 0))
+                inner = "".join(child.itertext()) if depth > MAX_NESTING else self.text(child, depth + 1, own)
+                output += inner if own == look else f"{chr(16 + own)}{inner}{chr(16 + look)}"  # XML cannot hold these characters
             output += re.sub("[ \t\r\n]+", " ", child.tail or "")
         return output
 

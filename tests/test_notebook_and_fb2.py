@@ -46,6 +46,13 @@ def test_html_in_a_cell_shows_its_attachment(tmp_path):
     assert notebook(tmp_path, cell).markdown.count("](data:image/png;base64,") == 2
 
 
+def test_an_attachment_shown_many_times_is_written_once(tmp_path):
+    cell = markdown_cell("\n\n".join(f"![P{number}](attachment:a.png)" for number in range(40)), attachments={"a.png": {"image/png": png()}})
+    markdown = notebook(tmp_path, cell).markdown
+    assert markdown.count(png()) == 1
+    assert all(f"![P{number}]" in markdown for number in range(40))
+
+
 def test_code_behind_a_removed_tag_does_not_join_the_list_before(tmp_path):
     result = notebook(tmp_path, markdown_cell("- satu"), markdown_cell("<!-- x -->\n    dua")).markdown
     assert result == "- satu\n\n```\ndua\n```"

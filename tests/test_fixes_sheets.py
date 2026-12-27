@@ -442,3 +442,103 @@ def test_a_page_header_with_a_country_code_is_no_page_number(tmp_path, header, s
         sheet.set_header(header)
 
     assert ("Header: " in convert(workbook(tmp_path / "a.xlsx", fill)).markdown) == shown
+
+
+# Struck, raised and lowered text in the older formats; "old 5" and "m2" have such a part, "gone" and 7 a struck cell.
+OLD_LOOKS = ["| <s>gone</s> | <s>old</s> 5 | m<sup>2</sup> | <s>7</s> |"]
+
+
+def record(kind, body=b""):
+    return pack("<HH", kind, len(body)) + body
+
+
+def long_record(kind, body=b""):
+    return bytes([kind & 0x7F | 0x80, kind >> 7, len(body) & 0x7F | 0x80, len(body) >> 7]) + body
+
+
+def wide(value):
+    return pack("<I", len(value)) + value.encode("utf-16-le")
+
+
+def test_struck_and_raised_text_of_an_xls(tmp_path):
+    def font(flags=0, script=0):
+        return record(0x31, pack("<HHHHH", 200, flags, 0, 400, script) + bytes(4) + b"\1\0A")
+
+    def runs(value, *starts):
+        return pack("<HBH", len(value), 8, len(starts)) + value.encode() + b"".join(pack("<HH", *start) for start in starts)
+
+    def start(kind):
+        return record(0x809, pack("<HHHHII", 0x600, kind, 0, 0, 0, 0))
+
+    texts = pack("<HB", 4, 0) + b"gone", runs("old 5", (0, 5), (3, 0)), runs("m2", (1, 6))
+    head = start(5) + font() * 4 + font(flags=8) + font(script=1)  # fonts 0 to 3, 5 and 6: there is no font 4
+    head += record(0xE0, bytes(20)) + record(0xE0, pack("<H", 5) + bytes(18))
+    tail = record(0xFC, pack("<II", 3, 3) + b"".join(texts)) + record(0x0A)
+    name = pack("<BB", 0, 0) + old_text("Data", 1, 8)
+    sheet = start(0x10) + b"".join(record(0xFD, pack("<HHHI", 0, column, column == 0, column)) for column in range(3))
+    sheet += record(0x203, pack("<HHHd", 0, 3, 1, 7)) + record(0x0A)
+    head += record(0x85, pack("<I", len(head) + len(name) + 8 + len(tail)) + name)
+    path = tmp_path / "a.xls"
+    path.write_bytes(compound_file({"Workbook": head + tail + sheet}))
+    assert [line for line in lines(convert(path)) if "gone" in line] == OLD_LOOKS
+
+
+def test_struck_text_and_page_headers_of_an_xlsb(tmp_path):
+    def font(flags=0, script=0):
+        return long_record(43, pack("<4H", 200, flags, 400, script) + bytes(12) + wide("A"))
+
+    def texts(*entries):
+        return b"".join(long_record(19, bytes([bool(runs)]) + wide(value) + (pack("<I", len(runs)) if runs else b"")
+                                    + b"".join(pack("<HH", *run) for run in runs)) for value, runs in entries)
+
+    sheet = long_record(0, pack("<IIH", 0, 0, 0) + bytes(7)) + b"".join(
+        long_record(7, pack("<III", column, column == 0, column)) for column in range(3))
+    sheet += long_record(5, pack("<IId", 3, 1, 7))
+    nothing = pack("<I", 0xFFFFFFFF)
+    sheet += long_record(479, pack("<H", 2) + wide("&LSecret") + wide("&CPage &P") + wide("Even") + nothing + wide("First") + nothing)
+    parts = {"sheet1.bin": sheet, "sharedStrings.bin": texts(("gone", ()), ("old 5", ((0, 1), (3, 0))), ("m2", ((1, 2),))),
+             "styles.bin": font() + font(flags=8) + font(script=1) + long_record(617) + long_record(47, bytes(16))
+             + long_record(47, pack("<3H", 0, 0, 1) + bytes(10)) + long_record(618)}
+    path = tmp_path / "a.xlsb"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("xl/workbook.bin", long_record(156, pack("<II", 0, 1) + wide("rId0") + wide("Data")))
+        archive.writestr("xl/_rels/workbook.bin.rels", "<Relationships>" + "".join(
+            f'<Relationship Id="rId{index}" Type="{OFFICE}/x" Target="{part}"/>' for index, part in enumerate(parts)) + "</Relationships>")
+        for name, data in parts.items():
+            archive.writestr("xl/" + name, data)
+    result = convert(path)
+    assert [line for line in lines(result) if "gone" in line] == OLD_LOOKS
+    assert "- Header: Secret First" in result.markdown and "Even" not in result.markdown and "Footer" not in result.markdown
+
+
+def test_struck_text_and_page_headers_of_an_xml_spreadsheet(tmp_path):
+    path = tmp_path / "a.xml.xls"
+    path.write_text(
+        '<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet" '
+        'xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns:h="http://www.w3.org/TR/REC-html40"><Styles>'
+        '<Style ss:ID="s"><Font ss:StrikeThrough="1"/></Style><Style ss:ID="t" ss:Parent="s"/></Styles><Worksheet ss:Name="Data"><Table><Row>'
+        '<Cell ss:StyleID="t"><Data ss:Type="String">gone</Data></Cell>'
+        '<Cell ss:StyleID="s"><Data ss:Type="String"><h:B><h:S>old</h:S></h:B><h:Font> 5</h:Font></Data></Cell>'
+        '<Cell><Data ss:Type="String">m<h:Sup>2</h:Sup></Data></Cell><Cell ss:StyleID="s"><Data ss:Type="Number">7</Data></Cell>'
+        '</Row></Table><x:WorksheetOptions><x:PageSetup><x:Header x:Data="&amp;LSecret"/><x:Footer x:Data="Page &amp;P"/></x:PageSetup>'
+        "</x:WorksheetOptions></Worksheet></Workbook>", encoding="utf-8")
+    result = convert(path)
+    assert [line for line in lines(result) if "gone" in line] == OLD_LOOKS
+    assert "- Header: Secret" in result.markdown and "Footer" not in result.markdown
+
+
+def test_struck_and_raised_text_of_an_ods(tmp_path):
+    def style(name, family, properties):
+        return f'<style:style style:name="{name}" style:family="{family}"><style:text-properties {properties}/></style:style>'
+
+    line = 'style:text-line-through-style="{}"'
+    styles = (style("s", "table-cell", line.format("solid")) + style("S", "text", line.format("solid")) + style("N", "text", line.format("none"))
+              + style("U", "text", 'style:text-position="super 58%"'))
+    cells = ('<table:table-cell table:style-name="s" office:value-type="string"><text:p>gone</text:p></table:table-cell>'
+             '<table:table-cell table:style-name="s" office:value-type="string"><text:p>old<text:span text:style-name="N"> 5</text:span></text:p></table:table-cell>'
+             '<table:table-cell office:value-type="string"><text:p>m<text:span text:style-name="U">2</text:span></text:p></table:table-cell>'
+             '<table:table-cell table:style-name="s" office:value-type="float" office:value="7"><text:p>7</text:p></table:table-cell>')
+    shown = lines(convert(open_sheet(tmp_path / "a.ods", cells, styles)))
+    assert [line for line in shown if "gone" in line] == OLD_LOOKS
+    cells = '<table:table-cell office:value-type="string"><text:p>a <text:span text:style-name="S">one</text:span></text:p><text:p>two</text:p></table:table-cell>'
+    assert "a <s>one</s>" in convert(open_sheet(tmp_path / "b.ods", cells, styles)).markdown

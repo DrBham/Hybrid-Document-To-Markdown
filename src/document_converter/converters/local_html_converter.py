@@ -781,6 +781,31 @@ def tidy_table(soup, table):
             node.unwrap()
 
 
+def with_pictures(markdown, mark, addresses, most):
+    """Put the data of the pictures in: ``addresses`` has it by ``mark`` and digest. One that stands in several places is written once, at the end."""
+    first, *parts = markdown.split(mark)
+    output, size, names = [first], len(markdown), {}
+    uses = Counter(part[:64] for before, part in zip([first, *parts], parts) if before.endswith("](") and part[64:65] == ")")
+    taken = markdown.upper() if "HYBRID-MEDIA-" in markdown.upper() else ""  # by the text of the page; viewers ignore case and spaces
+    for part in parts:
+        digest, rest = part[:64], part[64:]
+        again = digest in names
+        if uses[digest] > 1 and output[-1].endswith("](") and rest[:1] == ")":
+            if not again:
+                names[digest] = "hybrid-media-" + digest
+                while names[digest].upper() in taken:
+                    names[digest] += "-image"
+            output[-1] = output[-1][:-1]
+            output += "[", names[digest], "]", rest[1:]
+        else:
+            again = False
+            output += addresses[mark + digest], rest
+        size += 0 if again else len(addresses[mark + digest])
+        if size > most:
+            raise UnsupportedSource(TOO_LARGE)
+    return "\n\n".join(["".join(output), *(f"[{name}]: {addresses[mark + digest]}" for digest, name in names.items())])
+
+
 class LocalHtmlConverter:
     def __init__(self, options):
         self.options = options
@@ -810,32 +835,8 @@ class LocalHtmlConverter:
                 progress.report(len(parts) + number + 1, 2 * len(parts))
         if title and (not heading or heading not in title):
             sections.insert(0, f"# {escape_inline(title)}")
-        return ConversionResult(source, source.suffix[1:], self._with_pictures("\n\n".join(sections)), tuple(dict.fromkeys(warnings)))
-
-    def _with_pictures(self, markdown):
-        """Put the data of the pictures in; one that stands in several places is written once, at the end."""
-        addresses = dict(self._pictures.values())
-        first, *parts = markdown.split(self._mark)
-        output, size, names = [first], len(markdown), {}
-        uses = Counter(part[:64] for before, part in zip([first, *parts], parts) if before.endswith("](") and part[64:65] == ")")
-        taken = markdown.upper() if "HYBRID-MEDIA-" in markdown.upper() else ""  # by the text of the page; viewers ignore case and spaces
-        for part in parts:
-            digest, rest = part[:64], part[64:]
-            again = digest in names
-            if uses[digest] > 1 and output[-1].endswith("](") and rest[:1] == ")":
-                if not again:
-                    names[digest] = "hybrid-media-" + digest
-                    while names[digest].upper() in taken:
-                        names[digest] += "-image"
-                output[-1] = output[-1][:-1]
-                output += "[", names[digest], "]", rest[1:]
-            else:
-                again = False
-                output += addresses[self._mark + digest], rest
-            size += 0 if again else len(addresses[self._mark + digest])
-            if size > self.options.max_output_bytes:
-                raise UnsupportedSource(TOO_LARGE)
-        return "\n\n".join(["".join(output), *(f"[{name}]: {addresses[self._mark + digest]}" for digest, name in names.items())])
+        markdown = with_pictures("\n\n".join(sections), self._mark, dict(self._pictures.values()), self.options.max_output_bytes)
+        return ConversionResult(source, source.suffix[1:], markdown, tuple(dict.fromkeys(warnings)))
 
     def _part(self, soup, source, warnings, office):
         """The Markdown of a page, or of one part of it, and its first <h1> (None without one)."""

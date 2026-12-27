@@ -1,7 +1,6 @@
 """Read .xls workbooks: a stream of BIFF records, version 2 to 8 (MS-XLS), with OfficeArt drawings (MS-ODRAW)."""
 from functools import lru_cache
 from hashlib import md5, sha1
-from html import escape
 import re
 from struct import error, iter_unpack, unpack_from
 import zlib
@@ -10,7 +9,7 @@ from ..core import progress
 from ..core.models import UnsupportedSource
 from ..embedded_media.pictures import MAX_UNZIPPED_BYTES, as_png
 from .excel_formulas import ERRORS, Unreadable, formula_text, plain_name, sheet_prefix
-from .legacy_excel import _CONTROL, BROKEN, FORMATS, VISIBLE, Book, Sheet
+from .legacy_excel import _CONTROL, BROKEN, FORMATS, VISIBLE, Book, Sheet, font_parts, rich_text
 from .office_package import DAMAGED, LOCKED
 from .xlsb_workbook import rk_number
 
@@ -327,8 +326,8 @@ class BiffBook(Book):
         self.version = {0x009: 2, 0x209: 3, 0x409: 4}.get(opcode) or (8 if version >= 0x600 else 5 if version >= 0x500 else 2)
         self.encoding, self.texts, self.styles, self.formats = "cp1252", [], [], dict(FORMATS) if self.version >= 5 else {}
         self.names, self.books, self.references, self.pictures = [], [], [], bytearray()
-        self.fonts, self.style_fonts = [], []  # whether a font is raised (1) or lowered (2); the font of each cell style
-        self.runs, self.raised = {}, {}  # number of a shared text: where another font begins; its .xlsx form by number and style
+        self.fonts, self.style_fonts = [], []  # the look of each font; the font of each cell style
+        self.runs, self.rich = {}, {}  # number of a shared text: where another font begins; its .xlsx form by number and look
         starts = self._globals(source.stem)
         self.formats = {number: self.formats.get(number) or "General" for number in {*self.formats, *self.styles}}
         self.pictures = _blips(bytes(self.pictures))
@@ -418,8 +417,10 @@ class BiffBook(Book):
                 elif kind == 0x8F:  # Excel 4 kept its sheets one after the other in the workbook
                     self.sheets.append(Sheet(body[5:5 + body[4]].decode(self.encoding, "replace")))
                     starts.append(after)
-                elif kind == 0x31 and self.version >= 5:
-                    self.fonts.append(unpack_from("<H", body, 8)[0])
+                elif kind in (0x31, 0x231):
+                    self.fonts.append(body[2] & 8 | (body[8] & 3 if self.version >= 5 else 0))
+                    if len(self.fonts) == 4:
+                        self.fonts.append(0)  # there is no font 4
                 elif kind == 0xFC:
                     self._shared_texts(body, more)
                 elif kind in (0x41E, 0x1E):
@@ -428,7 +429,7 @@ class BiffBook(Book):
                     else:
                         self.formats[len(self.formats)] = self.text(body, 2 if kind == 0x41E else 0, 1)[0]
                 elif kind in (0xE0, 0x43, 0x243, 0x443):
-                    self.style_fonts.append(unpack_from("<H", body)[0] if kind == 0xE0 else 0)
+                    self.style_fonts.append(unpack_from("<H", body)[0] if kind == 0xE0 else body[0])
                     self.styles.append(unpack_from("<H", body, 2)[0] if kind == 0xE0 else body[2] & 0x3F if kind == 0x43 else body[1])
                 elif kind in (0x18, 0x218):
                     self.names.append(self._name(body))
@@ -462,21 +463,6 @@ class BiffBook(Book):
                     self.runs[len(self.texts) - 1] = runs
         except IndexError:
             pass  # some writers count more texts than they store; a cell without its text shows the damage
-
-    def _raised(self, number, style):
-        """The .xlsx form of a text with raised or lowered characters, such as the numbers of footnotes; else None."""
-        text, runs, starts = self.texts[number], self.runs[number], []
-        for start, font in [(0, self.style_fonts[style] if style < len(self.style_fonts) else 0), *iter_unpack("<HH", runs)]:
-            font -= font > 4  # there is no font 4
-            starts.append((start, self.fonts[font] if font < len(self.fonts) else 0))
-        if not any(script for _, script in starts) or max(text) > "\uffff":  # positions count UTF-16 units
-            return None
-        output = []
-        for (start, script), (end, _) in zip(starts, [*starts[1:], (len(text), 0)]):
-            if start < end:
-                look = {1: '<rPr><vertAlign val="superscript"/></rPr>', 2: '<rPr><vertAlign val="subscript"/></rPr>'}.get(script, "")
-                output.append(f'<r>{look}<t xml:space="preserve">{escape(_CONTROL.sub("", text[start:end]), quote=False)}</t></r>')
-        return "".join(output)
 
     def _name(self, body):
         if self.version == 2:
@@ -552,8 +538,11 @@ class BiffBook(Book):
             return (sheet_prefix(self.sheets[first].name) if first >= 0 else "") + self.names[number - 1]
         return names[number - 1] if file is None else sheet_prefix(file) + names[number - 1]
 
-    def _format(self, style):
-        return self.formats.get(self.styles[style], "General") if style < len(self.styles) else "General"
+    def _style(self, style):
+        """(number format, look) of a cell style."""
+        font = self.style_fonts[style] if style < len(self.style_fonts) else 0
+        return (self.formats.get(self.styles[style], "General") if style < len(self.styles) else "General",
+                self.fonts[font] if font < len(self.fonts) else 0)
 
     def _sheet(self, sheet, start):
         depth, chart, version = 0, None, self.version
@@ -587,47 +576,49 @@ class BiffBook(Book):
                         self.add(sheet, row, column, "[damaged text]")
                         sheet.damaged = True
                     elif self.texts[number]:
-                        self.add(sheet, row, column, self.texts[number], self._format(style))
+                        number_format, look = self._style(style)
+                        self.add(sheet, row, column, self.texts[number], number_format, look)
                         if number in self.runs:
-                            if (number, style) not in self.raised:  # one long text may stand in thousands of cells
-                                self.raised[number, style] = self._raised(number, style)
-                            if self.raised[number, style]:
-                                sheet.rich[row, column] = self.raised[number, style]
+                            if (number, look) not in self.rich:  # one long text may stand in thousands of cells
+                                self.rich[number, look] = rich_text(font_parts(self.texts[number], iter_unpack("<HH", self.runs[number]), look, self.fonts))
+                            if self.rich[number, look]:
+                                sheet.rich[row, column] = self.rich[number, look]
                 elif kind == 0x27E:
                     row, column, style, raw = unpack_from("<HHHI", body)
-                    self.add(sheet, row, column, rk_number(raw), self._format(style))
+                    self.add(sheet, row, column, rk_number(raw), *self._style(style))
                 elif kind == 0xBD:
                     row, column = unpack_from("<HH", body)
                     for index in range((len(body) - 6) // 6):
                         style, raw = unpack_from("<HI", body, 4 + 6 * index)
-                        self.add(sheet, row, column + index, rk_number(raw), self._format(style))
+                        self.add(sheet, row, column + index, rk_number(raw), *self._style(style))
                 elif kind in (0x06, 0x206, 0x406, 0x203, 0x03, 0x02, 0x204, 0x04, 0xD6, 0x205, 0x05):
                     row, column, style = unpack_from("<HHH", body)
-                    look, start = self._format(style), 6
+                    look, start = self._style(style), 6
                     if version == 2:
-                        look, start = self.formats.get(body[5] & 0x3F, "General"), 7
+                        font = body[5] >> 6
+                        look, start = (self.formats.get(body[5] & 0x3F, "General"), self.fonts[font] if font < len(self.fonts) else 0), 7
                     cell = row, column
                     if kind in (0x06, 0x206, 0x406):
                         value, tokens = self._formula(body + b"".join(more))
                         waiting = look if value is None else None
-                        self.add(sheet, row, column, value, look)
+                        self.add(sheet, row, column, value, *look)
                         found[cell] = tokens
                     elif kind in (0x203, 0x03):
-                        self.add(sheet, row, column, unpack_from("<d", body, start)[0], look)
+                        self.add(sheet, row, column, unpack_from("<d", body, start)[0], *look)
                     elif kind == 0x02:
-                        self.add(sheet, row, column, unpack_from("<H", body, start)[0], look)
+                        self.add(sheet, row, column, unpack_from("<H", body, start)[0], *look)
                     elif kind in (0x205, 0x05):
                         value, is_error = body[start], body[start + 1]
-                        self.add(sheet, row, column, ERRORS.get(value, "#N/A") if is_error else value != 0, look)
+                        self.add(sheet, row, column, ERRORS.get(value, "#N/A") if is_error else value != 0, *look)
                     else:
                         value = self._long_text(body[start:], more)
                         if value:
-                            self.add(sheet, row, column, value, look)
+                            self.add(sheet, row, column, value, *look)
                 elif kind in (0x207, 0x07):
                     if waiting is not None:
                         look, waiting = waiting, None
                         self.count -= 1
-                        self.add(sheet, *cell, self._long_text(body, more), look)
+                        self.add(sheet, *cell, self._long_text(body, more), *look)
                 elif kind in (0x4BC, 0xBC):
                     top, _, left = unpack_from("<HHB", body)
                     size = unpack_from("<H", body, 8)[0]

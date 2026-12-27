@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from document_converter import __version__  # noqa: E402
 
 NAME = "HybridDocToMarkdown"
+PARTS = f"_internal-{__version__}"  # a name of its own for each version: see services/update.py
 BUILD, DIST, RELEASE = ROOT / "build", ROOT / "dist", ROOT / "release"
 
 # Libraries import these for work this app never asks them for. Without them the download
@@ -134,8 +135,9 @@ def licenses(folder: Path) -> None:
 def build() -> Path:
     command = [
         sys.executable, "-m", "PyInstaller", str(ROOT / "packaging" / "launcher.py"),
-        "--name", NAME, "--onedir", "--windowed", "--noconfirm", "--clean",
+        "--name", NAME, "--onedir", "--windowed", "--noconfirm", "--clean", "--contents-directory", PARTS,
         "--distpath", str(DIST), "--workpath", str(BUILD / "pyinstaller"), "--specpath", str(BUILD),
+        "--runtime-hook", str(ROOT / "packaging" / "find_dlls.py"),
         "--paths", str(ROOT / "src"), "--icon", str(icon()), "--version-file", str(version_file()),
         "--add-data", f"{ROOT / 'assets'};assets", "--add-data", f"{character_maps()};assets",
         "--add-binary", f"{text_recognition()};PySide6",  # the C++ library it needs is there; not every Windows has one
@@ -147,7 +149,7 @@ def build() -> Path:
     subprocess.run(command, check=True, cwd=ROOT)
     folder = DIST / NAME
     for relative in UNUSED_FILES:
-        target = folder / "_internal" / relative
+        target = folder / PARTS / relative
         if target.is_dir():
             shutil.rmtree(target)
         elif target.exists():
@@ -155,7 +157,7 @@ def build() -> Path:
     # The logo is only a window icon there; decoded at full size it would take 5 MB of memory.
     from PIL import Image
 
-    logo = folder / "_internal" / "assets" / "branding" / "app-logo.png"
+    logo = folder / PARTS / "assets" / "branding" / "app-logo.png"
     with Image.open(logo) as picture:
         small = picture.resize((256, 256), Image.Resampling.LANCZOS)
     small.save(logo, optimize=True)
@@ -163,7 +165,7 @@ def build() -> Path:
     for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(ROOT / name, folder / name)
     names = sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file())
-    (folder / "_internal" / "files.txt").write_text("\n".join([*names, "_internal/files.txt"]), encoding="utf-8")  # an update keeps all other files
+    (folder / PARTS / "files.txt").write_text("\n".join([*names, f"{PARTS}/files.txt"]), encoding="utf-8")  # an update keeps all other files
     return folder
 
 

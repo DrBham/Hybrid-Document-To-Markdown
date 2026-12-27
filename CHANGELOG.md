@@ -9,6 +9,7 @@ Security:
 - Pictures that a web page or notebook holds as data, style sheets that hide an address, and Mermaid drawings can no
   longer load something from the web when the Markdown is opened.
 - The button that opens the output folder could start a program with the same name beside that folder.
+- The app no longer loads DLL files that somebody put beside it in its folder.
 - PDF text that a reader does not see (invisible, on a layer that is off, or outside the page) is still in the result, and
   a note now says so.
 - A small damaged PDF could keep the app busy for hours, and a small page could unpack to more than the memory of the
@@ -18,8 +19,11 @@ Security:
 
 Fixed, update and window:
 
+- An update that breaks off at any moment leaves an app that starts, and the next update clears up. Each version now
+  keeps its parts in a folder with the version in its name, so that a single step changes the old app into the new one.
 - The update waits for a second running installer, keeps files that you put into the folder of the app, and works with
   read-only files and a renamed program.
+- The app starts from a folder with a semicolon in its name.
 - The window saves before it closes, keeps the earlier result when a second conversion fails, and asks before it removes
   several unsaved results.
 - Documents with very long paths open. A search for files does not run in circles through linked folders.
@@ -33,13 +37,14 @@ Fixed, conversion:
 - PowerPoint: links on pictures and buttons and the text of the slide background are kept, and numbering starts again
   where the slide does.
 - PowerPoint, Word: one damaged slide, layout or list of links costs only itself. Before, the whole file was refused.
-- Excel: pictures inside cells and the chart types of Excel 2016 are read, and struck text is struck.
-- OpenDocument sheets and `.xls`: the header and footer of the page are named. In `.ods`, a cell with several links keeps
-  all addresses, and Indonesian dates keep their month names.
+- Excel: pictures inside cells and the chart types of Excel 2016 are read.
+- All sheets (`.xlsx`, `.xls`, `.xlsb`, `.ods` and the XML format of Excel 2003): struck, raised and lowered text shows as
+  such, and the header and footer of the page are named.
+- OpenDocument sheets: a cell with several links keeps all addresses, and Indonesian dates keep their month names.
 - CSV files with backslash escapes keep their columns.
 - PDF: pictures look as on the page (no negatives, no black boxes, not upside down). Text of stamps, signatures and form
-  fields is read, vertical headings in tables read forwards, attached files are named, and invoice numbers or years that
-  follow the page count are no longer taken for page numbers. A note names pages whose text is damaged.
+  fields is read, vertical headings in tables read forwards, attached files are named, and an amount, year or invoice
+  number at the foot of a page is no longer taken for a page number. A note names pages whose text is damaged.
 - Scans: a value in larger print stays beside its label, the prices of a receipt stay beside the goods, pages that lie on
   their side keep single digits and marks, "Jl." is no longer read as "JI.", and dirt no longer becomes Chinese signs.
 - Web pages, mail: mail links and phone numbers stay, blocks such as header, nav and details no longer run together,

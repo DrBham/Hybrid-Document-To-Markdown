@@ -1,6 +1,6 @@
 """Read .xlsb: an .xlsx package whose workbook, sheets, styles and texts are binary records (MS-XLSB)."""
 import posixpath
-from struct import error, unpack_from
+from struct import error, iter_unpack, unpack_from
 from zipfile import ZipFile
 
 from openpyxl.utils.cell import coordinate_from_string, column_index_from_string
@@ -8,7 +8,7 @@ from openpyxl.utils.cell import coordinate_from_string, column_index_from_string
 from ..core import progress
 from ..core.models import UnsupportedSource
 from .excel_formulas import ERRORS, Unreadable, plain_name, sheet_prefix
-from .legacy_excel import BROKEN, FORMATS, Book, Sheet
+from .legacy_excel import BROKEN, FORMATS, Book, Sheet, font_parts, rich_text
 from .office_package import DAMAGED
 from .office_structure import drawing_objects, parse_xml, part_targets
 
@@ -50,7 +50,7 @@ class XlsbBook(Book):
 
     def __init__(self, source, options):
         super().__init__(options)
-        self.names, self.books, self.references = [], [], []
+        self.names, self.books, self.references, self.fonts = [], [], [], []
         with ZipFile(source) as self.archive:
             main = next((name for name in self.archive.namelist() if name.lower() == "xl/workbook.bin"), None)
             if main is None:
@@ -90,7 +90,17 @@ class XlsbBook(Book):
         return data[position + width:end].decode("utf-16-le", "replace"), end
 
     def _texts(self, part):
-        return [self._try(self.text, body, 1) for kind, body in _records(self._part(part)) if kind == 19]
+        return [self._runs(body, 0) for kind, body in _records(self._part(part)) if kind == 19]
+
+    def _runs(self, body, position):
+        """A text with its flags in front, and the (position, font) pairs behind it."""
+        try:
+            text, end = self.text(body, position + 1)
+        except BROKEN:
+            return "[damaged text]", ()
+        size = 4 * int.from_bytes(body[end:end + 4], "little") if body[position] & 1 else 0
+        runs = body[end + 4:end + 4 + size]
+        return text, tuple(iter_unpack("<HH", runs)) if len(runs) == size else ()
 
     @staticmethod
     def _try(read, body, position):
@@ -106,8 +116,11 @@ class XlsbBook(Book):
                 formats[unpack_from("<H", body)[0]] = self._try(self.text, body, 2)
             elif kind in (617, 618):
                 inside = kind == 617
+            elif kind == 43:
+                self.fonts.append(body[2] & 8 | body[6] & 3 if len(body) >= 8 else 0)
             elif kind == 47 and inside and len(body) >= 4:
-                styles.append(formats.get(unpack_from("<H", body, 2)[0], "General"))
+                font = int.from_bytes(body[4:6], "little")
+                styles.append((formats.get(unpack_from("<H", body, 2)[0], "General"), self.fonts[font] if font < len(self.fonts) else 0))
         return styles
 
     def _workbook(self, main):
@@ -231,10 +244,10 @@ class XlsbBook(Book):
                     elif kind in (6, 8):
                         value, end = self.text(body, start)
                     else:
-                        value, end = self.texts[unpack_from("<I", body, start)[0]], start + 4
+                        (value, runs), end = self.texts[unpack_from("<I", body, start)[0]], start + 4
                     cell = row, column
                     if value != "" or kind >= 8:
-                        self.add(sheet, row, column, value, self.styles[style] if style < len(self.styles) else "General")
+                        self._add(sheet, row, column, value, style, runs if kind == 7 else ())
                     if kind >= 8 and cell in sheet.cells:
                         found[cell] = self._formula(body, end + 2)
                 elif kind == 0:
@@ -243,8 +256,8 @@ class XlsbBook(Book):
                         sheet.hidden_rows.add(min(row, 1048575))
                 elif kind == 62:
                     column, style = unpack_from("<II", body)
-                    style &= 0xFFFFFF
-                    self.add(sheet, row, column, self.text(body, 9)[0], self.styles[style] if style < len(self.styles) else "General")
+                    value, runs = self._runs(body, 8)
+                    self._add(sheet, row, column, value, style & 0xFFFFFF, runs)
                 elif kind == 176:
                     top, bottom, left, right = unpack_from("<4I", body)
                     sheet.merged.append((top, left, bottom, right))
@@ -263,6 +276,13 @@ class XlsbBook(Book):
                     relation, end = self.text(body, 16)
                     target = targets.get(relation, "") if relation else ""
                     sheet.links.append((*area, target, self.text(body, end)[0]))
+                elif kind == 479:
+                    texts, position = [], 2
+                    for _ in range(6):  # header and footer of all pages, of the even ones, and of the first one
+                        text, position = self.text(body, position)
+                        texts.append(text)
+                    chosen = [0, *([1] if body[0] & 1 else []), *([2] if body[0] & 2 else [])]
+                    sheet.header, sheet.footer = ("\n".join(dict.fromkeys(filter(None, (texts[2 * page + part] for page in chosen)))) for part in (0, 1))
                 elif kind == 550:
                     self._drawing(sheet, targets.get(self.text(body, 0)[0]))
             except (error, *BROKEN):
@@ -271,6 +291,13 @@ class XlsbBook(Book):
         for part in targets.values():
             if posixpath.basename(part).lower().startswith("comments") and part.endswith(".bin"):
                 self._comments(sheet, part)
+
+    def _add(self, sheet, row, column, value, style, runs=()):
+        number_format, look = self.styles[style] if style < len(self.styles) else ("General", 0)
+        self.add(sheet, row, column, value, number_format, look)
+        if runs and (row, column) in sheet.cells:
+            if rich := rich_text(font_parts(value, runs, look, self.fonts)):
+                sheet.rich[row, column] = rich
 
     @staticmethod
     def _formula(body, position):

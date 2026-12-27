@@ -63,67 +63,126 @@ def read(path):
     return {file.relative_to(path).as_posix(): file.read_text() for file in path.rglob("*") if file.is_file()}
 
 
+def app(path, version):
+    """A folder with the program and the parts of a version, and the list of its files."""
+    parts = f"_internal-{version}"
+    folder(path, HybridDocToMarkdown_exe=version, LICENSE=f"DrBham {version}")
+    for name in ("lib", "sub/both", f"only{version}"):
+        folder(path / parts / Path(name).parent, **{Path(name).name: version})
+    folder(path / "licenses", Qt=version, **{f"L{version}": version})
+    (path / parts / update.FILES).write_text("\n".join([*read(path), f"{parts}/{update.FILES}"]))
+    return path
+
+
 def test_new_app_takes_the_place_and_files_of_the_user_stay(tmp_path):
-    old = folder(tmp_path / "old é", App_exe="1", lib__gone="1", lib__both="1", notes="mine")
-    new = folder(tmp_path / "new", App_exe="2", lib__both="2", lib__added="2")
+    old, new = app(tmp_path / "old é", "1"), app(tmp_path / "new", "2")
+    folder(old, notes="mine", licenses__mine="mine")
+    (old / "_internal-1/sub/mine").write_text("mine")
     assert update.replace(new, old)
-    assert read(old) == {"App.exe": "2", "lib/both": "2", "lib/added": "2", "notes": "mine"}
+    assert {name: text for name, text in read(old).items() if text != "mine"} == read(new)
+    assert (old / "_internal-1/sub/mine").exists() and (old / "licenses/mine").exists() and (old / "notes").exists()
+    assert not (old / "_internal-1/lib").exists() and not (old / "licenses/L1").exists()
+
+
+def test_the_first_version_without_a_list_leaves_only_files_of_the_user(tmp_path):
+    old, new = app(tmp_path / "old", "2"), app(tmp_path / "new", "2")
+    (old / "_internal-2").rename(old / "_internal")
+    (old / "_internal" / update.FILES).unlink()
+    folder(old / "_internal", ucrtbase="1")
+    (old / "_internal/ucrtbase").rename(old / "_internal/ucrtbase.dll")
+    (old / "LICENSE").write_text("licence of a project of the user")
+    (old / "_internal/mine").write_text("mine")
+    assert update.replace(new, old)
+    assert read(old) == read(new) | {"LICENSE": "licence of a project of the user", "_internal/mine": "mine"}
+
+
+def test_a_list_cannot_reach_files_outside_the_app(tmp_path):
+    old, new = app(tmp_path / "old", "1"), app(tmp_path / "new", "2")
+    (tmp_path / "letter").write_text("mine")
+    (old / "_internal-1" / update.FILES).write_text(f"../letter\n_internal-1/../../letter\n{tmp_path / 'letter'}")
+    assert update.replace(new, old)
+    assert (tmp_path / "letter").read_text() == "mine"
+
+
+def test_a_second_update_to_the_same_version_leaves_the_running_app_alone(tmp_path, monkeypatch):
+    old, new = app(tmp_path / "old", "1"), app(tmp_path / "new", "2")
+    assert update.replace(new, old)
+    monkeypatch.setattr(update.shutil, "copytree", lambda *_a, **_k: pytest.fail("copied again"))
+    assert update.replace(new, old) and read(old) == read(new)
+
+
+class Broken(BaseException):
+    """The computer stops here."""
+
+
+def test_wherever_an_update_breaks_off_a_whole_app_is_there_and_the_next_one_works(tmp_path, monkeypatch):
+    steps = {update.os: ("fsync", "replace", "rmdir", "unlink"), update.shutil: ("copyfile", "rmtree"), Path: ("replace", "unlink", "rmdir", "chmod")}
+    seen = set()
+    for stop in range(1000):
+        old, new, count = app(tmp_path / str(stop) / "old", "1"), app(tmp_path / str(stop) / "new", "2"), [stop]
+
+        def counted(real):
+            def step(*arguments, **named):
+                count[0] -= 1
+                if count[0] < 0:
+                    raise Broken
+                return real(*arguments, **named)
+            return step
+
+        with monkeypatch.context() as patch:
+            for owner, names in steps.items():
+                for name in names:
+                    patch.setattr(owner, name, counted(getattr(owner, name)))
+            try:
+                done = update.replace(new, old)
+            except Broken:
+                done = False
+        version = (old / update.EXE).read_text()
+        whole = {name: text for name, text in read(app(tmp_path / str(stop) / "whole", version)).items() if name.startswith("_internal")}
+        assert whole.items() <= read(old).items()
+        seen.add(version)
+        assert update.replace(new, old) and read(old) == read(new)
+        if done:
+            break
+    assert done and seen == {"1", "2"} and stop > 10
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows locks open files")
-def test_file_in_use_brings_the_old_app_back(tmp_path):
-    old = folder(tmp_path / "old", App_exe="1", lib__both="1", notes="mine")
-    new = folder(tmp_path / "new", App_exe="2", lib__both="2")
+def test_a_program_in_use_leaves_the_old_app_as_it_was(tmp_path):
+    old, new = app(tmp_path / "old", "1"), app(tmp_path / "new", "2")
     before = read(old)
-    with (old / "lib/both").open():
+    with (old / update.EXE).open():
         assert not update.replace(new, old, patience=0.5)
     assert read(old) == before
 
 
 def test_new_app_waits_for_the_old_one_before_it_replaces_it(tmp_path, monkeypatch):
-    old = folder(tmp_path / "old", App_exe="1")
-    new = folder(tmp_path / "new", App_exe="2")
+    old, new = app(tmp_path / "old", "1"), app(tmp_path / "new", "2")
     started = []
     monkeypatch.setattr(update, "start", lambda *arguments: started.append(arguments))
-    monkeypatch.setattr(sys, "executable", str(new / "App.exe"))
+    monkeypatch.setattr(sys, "executable", str(new / update.EXE))
     running = subprocess.Popen([sys._base_executable, "-c", "import time; time.sleep(1)"])
     assert update.finish(str(old), str(running.pid)) == 0
-    assert running.wait(5) == 0 and read(old) == {"App.exe": "2"}
+    assert running.wait(5) == 0 and read(old) == read(new)
     assert started == [(old / update.EXE, "--updated", str(tmp_path))]
 
 
-def test_read_only_files_and_a_reader_of_the_old_app_do_not_stop_an_update(tmp_path):
-    old = folder(tmp_path / "old", App_exe="1", _internal__both="1")
-    new = folder(tmp_path / "new", App_exe="2", _internal__both="2")
-    for file in (old / "App.exe", old / "_internal/both"):
-        file.chmod(0o444)
-    assert update.replace(new, old)
-    assert read(old) == {"App.exe": "2", "_internal/both": "2"}
+def test_read_only_files_do_not_stop_an_update(tmp_path):
+    old, new = app(tmp_path / "old", "1"), app(tmp_path / "new", "2")
+    for file in old.rglob("*"):
+        file.chmod(0o444 if file.is_file() else 0o777)
+    assert update.replace(new, old) and read(old) == read(new)
 
 
-@pytest.mark.skipif(os.name != "nt", reason="Windows locks open files")
-def test_what_another_window_holds_stops_the_update_before_the_program_changes(tmp_path, monkeypatch):
-    old = folder(tmp_path / "old", HybridDocToMarkdown_exe="1", _internal__lib="1", licenses__a="1")
-    new = folder(tmp_path / "new", HybridDocToMarkdown_exe="2", _internal__lib="2", licenses__a="2")
-    renamed, rename = [], update._rename
-    monkeypatch.setattr(update, "_rename", lambda source, *rest: (renamed.append(source.name), rename(source, *rest)))
-    assert update.replace(new, old)
-    assert renamed[0] == "_internal" and renamed[-1] == update.EXE + ".update"
-
-
-def test_files_that_the_user_put_into_the_folders_of_the_app_stay(tmp_path):
-    old = folder(tmp_path / "old", _internal__lib="1", _internal__gone="1", _internal__mine="mine", licenses__sub__mine="mine")
-    (old / "_internal/files.txt").write_text("_internal/lib\n_internal/gone\n_internal/files.txt")
-    new = folder(tmp_path / "new", _internal__lib="2", licenses__a="2")
-    assert update.replace(new, old)
-    assert read(old) == {"_internal/lib": "2", "_internal/mine": "mine", "licenses/a": "2", "licenses/sub/mine": "mine"}
-
-
-def test_a_renamed_program_keeps_its_name(tmp_path):
-    old = folder(tmp_path / "old", Converter_exe="1")
-    new = folder(tmp_path / "new", HybridDocToMarkdown_exe="2")
-    assert update.replace(new, old, exe="Converter.exe")
-    assert read(old) == {"Converter.exe": "2"}
+@pytest.mark.parametrize("told", [True, False], ids=["told", "of beta.8, which did not tell"])
+def test_a_renamed_program_keeps_its_name(tmp_path, monkeypatch, told):
+    old, new = app(tmp_path / "old", "1"), app(tmp_path / "new", "2")
+    (old / update.EXE).rename(old / "Converter.exe")
+    started = []
+    monkeypatch.setattr(update, "start", lambda *arguments: started.append(arguments[0].name))
+    monkeypatch.setattr(sys, "executable", str(new / update.EXE))
+    assert update.finish(str(old), "0", *["Converter.exe"] * told) == 0
+    assert started == ["Converter.exe"] and (old / "Converter.exe").read_text() == "2" and not (old / update.EXE).exists()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="a mutex of Windows")

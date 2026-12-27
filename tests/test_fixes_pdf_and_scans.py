@@ -123,6 +123,11 @@ def test_a_lone_amount_at_the_foot_of_a_page_is_no_page_number(tmp_path):
     assert not re.search(r"120\d", book.markdown)  # these follow the pages
 
 
+@pytest.mark.parametrize("last, kept", [("450", True), ("1", False)])
+def test_a_bare_number_at_the_foot_stays_if_it_does_not_count_the_pages(tmp_path, last, kept):
+    assert (last in pdf(tmp_path / "a.pdf", [lines(8) + text(300, 30, last)]).markdown.split("\n")) is kept
+
+
 def test_a_damaged_page_of_a_pdf_is_named(tmp_path):
     packed = bytearray(zlib.compress(lines(45)))
     sound = stream(b"/Filter /FlateDecode", bytes(packed))

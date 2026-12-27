@@ -2,6 +2,7 @@
 from datetime import datetime
 from io import BytesIO
 from itertools import zip_longest
+from html import escape
 from math import isfinite
 import re
 
@@ -23,8 +24,27 @@ FORMATS = {**BUILTIN_FORMATS, **dict.fromkeys((*range(27, 32), 36, *range(50, 59
 MAX_HIDDEN_ROWS = 100_000
 MAX_LINK_STEPS = 5_000_000  # cells looked at to find those a link covers
 VISIBLE, HIDDEN, VERY_HIDDEN = 0, 1, 2
+RAISED, LOWERED, STRUCK = 1, 2, 8  # as in the font records of .xls and .xlsb
 BROKEN = (LookupError, ValueError, OverflowError, TypeError, ArithmeticError)  # what damaged bytes raise, with struct.error
 _CONTROL = re.compile(r"[\0-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+
+def rich_text(parts):
+    """The .xlsx form of a text from its (text, look) parts; None when no part is raised, lowered or struck."""
+    parts = [part for part in parts if part[0]]
+    if not any(look for _, look in parts):
+        return None
+    marks = {RAISED: '<vertAlign val="superscript"/>', LOWERED: '<vertAlign val="subscript"/>'}
+    return "".join(f"<r><rPr>{'<strike/>' if look & STRUCK else ''}{marks.get(look & 3, '')}</rPr>"
+                   f'<t xml:space="preserve">{escape(_CONTROL.sub("", text), quote=False)}</t></r>' for text, look in parts)
+
+
+def font_parts(text, runs, look, looks):
+    """The (text, look) parts of a text: ``runs`` has (position in UTF-16 units, font), ``looks`` the look of each font."""
+    data = text.encode("utf-16-le", "surrogatepass")
+    starts = [(0, look), *((2 * start, looks[font] if font < len(looks) else 0) for start, font in runs)]
+    return [(data[start:end].decode("utf-16-le", "replace"), look)
+            for (start, look), (end, _) in zip(starts, [*starts[1:], (len(data), 0)])]
 
 
 class Sheet:
@@ -33,7 +53,8 @@ class Sheet:
     def __init__(self, name, state=VISIBLE, is_chart=False):
         self.name, self.state, self.is_chart = name, state, is_chart
         self.cells = {}  # (row, column): (value, number format)
-        self.rich = {}  # (row, column): the .xlsx form of a text with raised or lowered characters
+        self.looks = {}  # (row, column): what its font does, if anything: RAISED, LOWERED, STRUCK
+        self.rich = {}  # (row, column): the .xlsx form of a text whose parts differ in this
         self.formulas, self.arrays = {}, set()  # (row, column): text without "="; the cells whose formula is an array
         self.hidden_rows, self.hidden_columns = set(), []  # the columns as (first, last)
         self.merged = []  # (first row, first column, last row, last column)
@@ -59,7 +80,7 @@ class Book:
         chosen = self.options.sheets
         return sheet.name in chosen if chosen else sheet.state == VISIBLE or self.options.include_hidden
 
-    def add(self, sheet, row, column, value, number_format="General"):
+    def add(self, sheet, row, column, value, number_format="General", look=0):
         if row >= MAX_ROWS or column >= MAX_COLUMNS or row < 0 or column < 0:
             sheet.damaged = True
             return
@@ -75,6 +96,8 @@ class Book:
             raise UnsupportedSource(f"This workbook has more than {self.options.max_sheet_cells:,} cells. "
                                     "Split it, or delete unused rows and columns.")
         sheet.cells[row, column] = value, number_format
+        if look:
+            sheet.looks[row, column] = look
 
     def add_formulas(self, sheet, found, shared, arrays):
         """Turn the tokens of a sheet into text: {cell: (tokens, extra)}, the last two by the first cell of their range."""
@@ -130,13 +153,14 @@ def _write(book, path):
     output = xlsxwriter.Workbook(str(path), {"date_1904": book.date1904})
     styles, taken, skipped = {}, set(), 0
 
-    def style(number_format, value):
+    def style(number_format, value, look=0):
         if (type(value) in (int, float) and not 0 <= value < 2958466 and is_date_format(number_format)
                 and not is_timedelta_format(number_format)):
             number_format = "General"  # no date: Excel shows ####
-        if number_format not in styles:
-            styles[number_format] = output.add_format({"num_format": _CONTROL.sub("", number_format)})
-        return styles[number_format]
+        if (number_format, look) not in styles:
+            styles[number_format, look] = output.add_format({
+                "num_format": _CONTROL.sub("", number_format), "font_strikeout": bool(look & STRUCK), "font_script": look & 3})
+        return styles[number_format, look]
 
     def chart(names, ranges=()):
         drawn = output.add_chart({"type": "column"})
@@ -194,7 +218,7 @@ def _write_sheet(page, sheet, style, chart, book):
             page.write_blank(row, column, None, style("General", None))
 
     for (row, column), (value, number_format) in sheet.cells.items():
-        look, formula = style(number_format, value), sheet.formulas.get((row, column))
+        look, formula = style(number_format, value, sheet.looks.get((row, column), 0)), sheet.formulas.get((row, column))
         if formula is not None:
             if (row, column) in sheet.arrays:
                 value = str(value).upper() if isinstance(value, bool) else value
@@ -256,6 +280,7 @@ def _write_sheet(page, sheet, style, chart, book):
 
 _SS = "{urn:schemas-microsoft-com:office:spreadsheet}"
 _X = "{urn:schemas-microsoft-com:office:excel}"
+_HTML_LOOKS = {"S": STRUCK, "Sup": RAISED, "Sub": LOWERED, "Superscript": RAISED, "Subscript": LOWERED}
 _NAMED_FORMATS = {
     "General Number": "General", "General Date": "yyyy-mm-dd h:mm", "Long Date": "d mmmm yyyy", "Medium Date": "d-mmm-yy",
     "Short Date": "yyyy-mm-dd", "Long Time": "h:mm:ss", "Medium Time": "h:mm AM/PM", "Short Time": "h:mm", "Currency": "$#,##0.00",
@@ -268,7 +293,7 @@ class _XmlBook(Book):
 
     def __init__(self, source, options):
         super().__init__(options)
-        self.formats, sheet = {"Default": "General"}, None
+        self.formats, sheet = {"Default": ("General", 0)}, None  # number format and look by the name of a style
         data = source.read_bytes()
         try:
             text = decode_text(data, "auto", declared_encoding(data, XML_ENCODING))[0]
@@ -309,6 +334,8 @@ class _XmlBook(Book):
                     element.clear()
                     while element.getprevious() is not None:
                         del element.getparent()[0]
+                elif element.tag in {_X + "Header", _X + "Footer"}:
+                    setattr(sheet, "header" if element.tag == _X + "Header" else "footer", element.get(_X + "Data") or "")
                 elif element.tag == _X + "Visible" and element.text in {"SheetHidden", "SheetVeryHidden"}:
                     sheet.state = HIDDEN if element.text == "SheetHidden" else VERY_HIDDEN
                 elif element.tag == _SS + "Worksheet":
@@ -323,9 +350,12 @@ class _XmlBook(Book):
             self.notes.append("This XML workbook has errors that Excel would reject; check the result against its source.")
 
     def _style(self, element):
-        found = element.find(_SS + "NumberFormat")
-        text = found.get(_SS + "Format") if found is not None else self.formats.get(element.get(_SS + "Parent") or "Default")
-        self.formats[element.get(_SS + "ID")] = _NAMED_FORMATS.get(text, text) or "General"
+        text, look = self.formats.get(element.get(_SS + "Parent") or "Default", ("General", 0))
+        if (found := element.find(_SS + "NumberFormat")) is not None:
+            text = found.get(_SS + "Format")
+        if (font := element.find(_SS + "Font")) is not None:
+            look = _HTML_LOOKS.get(font.get(_SS + "VerticalAlign"), 0) | (STRUCK if font.get(_SS + "StrikeThrough") == "1" else 0)
+        self.formats[element.get(_SS + "ID")] = _NAMED_FORMATS.get(text, text) or "General", look
 
     @staticmethod
     def _span(element, position):
@@ -338,12 +368,15 @@ class _XmlBook(Book):
         for cell in element.iterchildren(_SS + "Cell"):
             column = _whole(cell.get(_SS + "Index"), column + 1) - 1
             data, comment, link = cell.find(_SS + "Data"), cell.find(_SS + "Comment"), cell.get(_SS + "HRef")
-            formula, number_format = cell.get(_SS + "Formula"), self.formats.get(cell.get(_SS + "StyleID") or "Default", "General")
+            formula = cell.get(_SS + "Formula")
+            number_format, look = self.formats.get(cell.get(_SS + "StyleID") or "Default", ("General", 0))
             value = None if data is None else self._value(data)
             if type(value) is float and data.get(_SS + "Type") == "DateTime" and not is_date_format(number_format):
                 number_format = "yyyy-mm-dd" if value == int(value) else "yyyy-mm-dd hh:mm:ss"  # programs often forget the format; the number alone says nothing
             if value not in (None, "") or formula:
-                self.add(sheet, row, column, value, number_format)
+                self.add(sheet, row, column, value, number_format, look)
+                if isinstance(value, str) and len(data) and (rich := rich_text(self._parts(data, look))) and (row, column) in sheet.cells:
+                    sheet.rich[row, column] = rich
             if formula and (row, column) in sheet.cells:
                 try:
                     sheet.formulas[row, column] = from_r1c1(_CONTROL.sub("", formula.removeprefix("=")), row, column)
@@ -362,6 +395,14 @@ class _XmlBook(Book):
             if across or down:
                 sheet.merged.append((row, column, row + down, column + across))
             column += 1 + across
+
+    def _parts(self, node, look, inside=0, depth=0):
+        """The (text, look) parts of a text in HTML; ``look`` is that of the text outside its tags."""
+        yield node.text or "" if depth < 50 else "".join(node.itertext()), look
+        for child in node if depth < 50 else ():
+            own = inside | _HTML_LOOKS.get(etree.QName(child).localname, 0)
+            yield from self._parts(child, own, own, depth + 1)
+            yield child.tail or "", look
 
     def _value(self, data):
         text, kind = "".join(data.itertext()), data.get(_SS + "Type")

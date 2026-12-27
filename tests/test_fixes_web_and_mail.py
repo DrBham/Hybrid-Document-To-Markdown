@@ -10,7 +10,7 @@ from hashlib import sha256
 import pytest
 from PIL import Image
 
-from document_converter.converters.local_html_converter import HtmlSoup, LocalHtmlConverter, tidy_text
+from document_converter.converters.local_html_converter import HtmlSoup, tidy_text, with_pictures
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
 from document_converter.services.asset_package import export_with_folder
@@ -217,16 +217,14 @@ def test_a_page_cannot_link_to_the_data_of_its_picture(tmp_path):
 
 
 def test_many_different_pictures_are_put_in_quickly():
-    converter, tokens = LocalHtmlConverter(ConversionOptions()), []
-    converter._pictures, converter._mark = {}, "HYBRIDPICTURE"
+    addresses = {}
     for number in range(1200):
         address = "data:image/png;base64," + base64.b64encode(random.Random(number).randbytes(9000)).decode()
-        tokens.append("HYBRIDPICTURE" + sha256(address.encode()).hexdigest())
-        converter._pictures[number] = tokens[-1], address
+        addresses["HYBRIDPICTURE" + sha256(address.encode()).hexdigest()] = address
     start = time.perf_counter()
-    markdown = converter._with_pictures("\n\n".join(f"![]({token})" for token in tokens))
+    markdown = with_pictures("\n\n".join(f"![]({token})" for token in addresses), "HYBRIDPICTURE", addresses, 1 << 30)
     assert time.perf_counter() - start < 2
-    assert markdown == "\n\n".join(f"![]({address})" for _, address in converter._pictures.values())
+    assert markdown == "\n\n".join(f"![]({address})" for address in addresses.values())
 
 
 # Mails and invitations

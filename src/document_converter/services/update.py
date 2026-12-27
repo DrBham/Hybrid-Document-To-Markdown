@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import filecmp
 import hashlib
 import os
 import re
@@ -21,7 +22,8 @@ REPOSITORY = "DrBham/Hybrid-Document-To-Markdown"
 RELEASES = f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=20"
 EXE = "HybridDocToMarkdown.exe"
 PREFIX = "hybrid-update-"
-FILES = "files.txt"  # in _internal: the names of all files of the package
+PARTS = "_internal"  # and the version: the folder that the program takes its parts from
+FILES = "files.txt"  # there: the names of all files of the package
 
 
 @dataclass(frozen=True)
@@ -116,70 +118,90 @@ def _remove(path: Path) -> None:
         path.unlink()
 
 
-def _rename(source: Path, target: Path, deadline: float) -> None:
-    """A virus scanner may hold a file for a moment."""
-    while True:
-        try:
-            return source.rename(target)
-        except OSError:
-            if time.monotonic() > deadline:
-                raise
-            time.sleep(0.25)
+def _copy(source: str, target: str) -> None:
+    """A copy that is on the disk when this returns, and not only in the memory of Windows."""
+    shutil.copyfile(source, target)
+    with open(target, "r+b") as file:
+        os.fsync(file.fileno())
 
 
-def _bring_back(old: Path, going: dict[str, Path]) -> None:
-    """Files that somebody else put into the folders of the old app; its list names those that came with it."""
+def _names(parts: Path) -> set[str]:
+    """The files that came with an app, by the list among its parts."""
     try:
-        ours = set((going["_internal"] / FILES).read_text(encoding="utf-8").splitlines())
-    except (OSError, KeyError):  # version 0.1.0-beta.8 had no list
-        return
-    for name, folder in going.items():
-        for file in [file for file in folder.rglob("*") if file.is_file()]:
-            place = Path(name) / file.relative_to(folder)
-            if place.as_posix() not in ours and not (old / place).exists():
-                (old / place).parent.mkdir(parents=True, exist_ok=True)
-                file.rename(old / place)
+        return set((parts / FILES).read_text(encoding="utf-8").splitlines())
+    except OSError:
+        return set()
+
+
+def _put_beside(new: Path, old: Path) -> None:
+    """The licences and other texts; a file LICENSE of a project of the user stays."""
+    for file in [file for file in new.rglob("*") if file.is_file()]:
+        place = old / file.relative_to(new)
+        if file.name == EXE or file.relative_to(new).parts[0].startswith(PARTS):
+            continue
+        if place.exists():
+            if place.name == "LICENSE" and place.parent == old and b"DrBham" not in place.read_bytes():
+                continue
+            place.chmod(stat.S_IWRITE)
+        place.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(file, place)
+
+
+def _remove_old_parts(folder: Path, parts: Path) -> None:
+    """Remove the parts of older versions. What somebody else put among them stays."""
+    here = _names(parts)
+    for other in folder.glob(PARTS + "*"):
+        if other == parts or not other.is_dir():
+            continue
+        # Version 0.1.0-beta.8 had no list; its parts have the names of the new ones, and it brought DLLs of Windows.
+        ours = _names(other) or {name.replace(parts.name, other.name, 1) for name in here} | {
+            f"{other.name}/{file.name}" for file in other.glob("*.dll") if file.name.startswith(("api-ms-win-", "ucrtbase"))}
+        # The list goes last: if this breaks off, the next update knows what is left.
+        for file in [folder / name for name in sorted(ours - here, key=lambda name: name.endswith(FILES))]:
+            if ".." not in file.parts and file.is_relative_to(folder):
+                with suppress(OSError):  # something reads the file: the next update removes it
+                    _remove(file)
+        for empty in sorted((path for path in (other, *other.rglob("*")) if path.is_dir()), reverse=True):
+            with suppress(OSError):
+                empty.rmdir()
 
 
 def replace(new: Path, old: Path, patience: float = 30.0, exe: str = EXE) -> bool:
-    """Put the content of ``new`` into the folder ``old``. Other files there stay; after a failure the old app is back.
+    """Put the app in ``new`` into the folder ``old``. Other files there stay; after a failure the old app is as it was.
 
-    ``exe`` is the name that the user gave the program. The folder _internal comes first because another window
-    holds it, and the program last: what breaks off before that can be started and updated again.
+    The parts of each version are in a folder with a name of its own. So only one step, the exchange of the program,
+    makes the old app the new one: whatever breaks off before or after it, even the power, leaves an app that starts.
+    ``exe`` is the name that the user gave the program.
     """
-    names = sorted((entry.name for entry in new.iterdir()), key=lambda name: (name == EXE, name != "_internal"))
-    if exe != EXE and (old / exe).exists():
-        shutil.copy2(new / EXE, new / exe)
-        names[names.index(EXE)] = exe
-    coming, going = ({name: old / (name + ending) for name in names} for ending in (".update", ".outdated"))
-    moved: list[str] = []
+    source = next(new.glob(PARTS + "*"))
+    parts, target = old / source.name, old / (exe if (old / exe).exists() else EXE)
+    coming, deadline = target.with_name(target.name + ".update"), time.monotonic() + patience
     try:
-        for name in names:
-            _remove(coming[name])
-            _remove(going[name])
-            source = new / name
-            shutil.copytree(source, coming[name]) if source.is_dir() else shutil.copy2(source, coming[name])
-        deadline = time.monotonic() + patience
-        for name in names:  # only names change from here on
-            if (old / name).exists():
-                _rename(old / name, going[name], deadline)
-            moved.append(name)
-            _rename(coming[name], old / name, deadline)
-        done = True
+        # The update of another window may have been faster: its parts are in use by now and must stay.
+        if not (parts.is_dir() and target.exists() and filecmp.cmp(new / EXE, target, shallow=False)):
+            _remove(coming)
+            _remove(parts)  # of an update that broke off
+            shutil.copytree(source, parts, copy_function=_copy)
+            _copy(new / EXE, coming)
+            if target.exists():
+                target.chmod(stat.S_IWRITE)
+            while True:
+                try:
+                    coming.replace(target)
+                    break
+                except OSError:  # another window has it open, or a virus scanner for a moment
+                    if time.monotonic() > deadline:
+                        raise
+                    time.sleep(0.25)
     except OSError:
-        done = False
-        for name in moved:
-            if going[name].exists():
-                if (old / name).exists():
-                    _rename(old / name, coming[name], time.monotonic() + patience)
-                _rename(going[name], old / name, time.monotonic() + patience)
-    if done:
-        with suppress(OSError):
-            _bring_back(old, going)
-    for path in (*coming.values(), *going.values()):
-        with suppress(OSError):  # something reads the file: the next update removes it
-            _remove(path)
-    return done
+        for path in (coming, parts):
+            with suppress(OSError):
+                _remove(path)
+        return False
+    for tidy in (lambda: _put_beside(new, old), lambda: _remove_old_parts(old, parts)):
+        with suppress(OSError):  # the new app is complete without this
+            tidy()
+    return True
 
 
 def finish(old: str, pid: str, exe: str = EXE) -> int:
@@ -190,6 +212,8 @@ def finish(old: str, pid: str, exe: str = EXE) -> int:
     while machine.is_running(int(pid)) and time.monotonic() < deadline:
         time.sleep(0.1)
     new = Path(sys.executable).parent
+    if not (folder / exe).exists() and len(programs := list(folder.glob("*.exe"))) == 1:
+        exe = programs[0].name  # version 0.1.0-beta.8 did not tell that the user had renamed it
     try:
         done = replace(new, folder, exe=exe)
     except OSError:

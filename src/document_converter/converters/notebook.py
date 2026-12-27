@@ -5,11 +5,13 @@ way CommonMark does, leaves it alone, and cleans raw HTML and link targets every
 """
 from base64 import b64decode
 from bisect import bisect_left
+from hashlib import sha256
 from html import escape, unescape
 import json
 from pathlib import Path
 import re
 from urllib.parse import quote, unquote
+from uuid import uuid4
 
 from ..core import progress
 from ..core.models import UnsupportedSource
@@ -17,7 +19,7 @@ from ..core.serialization import escape_behind_addresses, fenced, outside_fences
 from ..embedded_media.converter import encode_image_data_uri, plain_data_uri
 from ..embedded_media.pictures import save_picture
 from .embedded import part_token
-from .local_html_converter import BLOCKS, SAFE_SCHEMES, LocalHtmlConverter, restore
+from .local_html_converter import BLOCKS, SAFE_SCHEMES, LocalHtmlConverter, restore, with_pictures
 
 NOT_A_NOTEBOOK = ("This file is damaged or is not a Jupyter notebook. "
                   "Open it in Jupyter or VS Code, save it again, and convert the new copy.")
@@ -227,6 +229,7 @@ class _Cleaner:
     def __init__(self, folder, options):
         self.folder, self.options = folder, options
         self.warnings, self.labels, self.remote, self.pictures = [], {}, set(), 0
+        self.mark, self.attached = "HYBRIDPICTURE" + uuid4().hex, {}  # a notebook must not know the name of its picture
 
     def warn(self, text):
         if text not in self.warnings:
@@ -243,6 +246,12 @@ class _Cleaner:
             return ""
         self.pictures += 1
         return encode_image_data_uri(self.folder / name)
+
+    def shared(self, data):
+        """What stands for an attached picture until the end: a notebook may show it many times."""
+        name = self.mark + sha256(data.encode()).hexdigest()
+        self.attached[name] = data
+        return name
 
     def html(self, page, attachments=()):
         whole = page.rfind("-->")  # a comment or tag that never ends would hide the text behind it, and takes minutes to parse
@@ -447,6 +456,7 @@ class _Cleaner:
             name = _attachment(match[1] or match[2])
             data = self.attachments.get(name)
             if data:
+                data = self.shared(data) if picture and text[start + 1] == "(" else data
                 return text[start:start + 2] + (" " if text[start + 1] == ":" else "") + self.hold(data, inline=True), match.end()
             self.warn(f"An attached picture is missing from the notebook: {name}")
             return text[start:start + 2], start + 2
@@ -506,7 +516,7 @@ class _Cleaner:
         label = re.sub(r"[\\\[\]`<$]", r"\\\g<0>", alt)
         scheme = _scheme(address)
         if scheme == "attachment" and (data := self.attachments.get(_attachment(address))):
-            return f"![{label}]({self.hold(data, inline=True)})"
+            return f"![{label}]({self.hold(self.shared(data), inline=True)})"
         if not address or not _safe(scheme, picture=True):
             return f"\\[Picture not included: {label or 'no description'}\\]"
         if scheme.startswith("data:"):
@@ -622,7 +632,7 @@ class _Notebook:
             progress.report(index, len(self.cells))
         if self.hidden:
             self.cleaner.warn(f"{self.hidden} cell(s) are marked as hidden in the notebook; their content is included.")
-        return "\n\n".join(filter(None, blocks))
+        return with_pictures("\n\n".join(filter(None, blocks)), self.cleaner.mark, self.cleaner.attached, self.cleaner.options.max_output_bytes)
 
     def cell(self, cell):
         kind, metadata = cell.get("cell_type"), _dict(cell.get("metadata"))

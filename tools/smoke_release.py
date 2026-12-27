@@ -2,7 +2,7 @@
 
     python tools/smoke_release.py release/HybridDocToMarkdown-0.1.0-windows-x64.zip
 
-It also takes the path of the built program. The program runs from a copy in a folder with a space and a letter outside ASCII, without the
+It also takes the path of the built program. The program runs from a copy in a folder with a space, a semicolon and a letter outside ASCII, without the
 PATH and the Python of this computer. The samples come from tests/release_samples.py.
 """
 import json
@@ -36,7 +36,7 @@ def start(*arguments, timeout, message=None):
 
 
 with tempfile.TemporaryDirectory(prefix="hdm-smoke-", ignore_cleanup_errors=True) as folder:
-    work = Path(folder) / "Uji é rilis"
+    work = Path(folder) / "Uji é; rilis"
     source = Path(sys.argv[1]).resolve()
     if source.suffix == ".zip":
         shutil.unpack_archive(source, work)

@@ -373,7 +373,9 @@ def _drop_running_lines(pages):
             continue  # never empty a page
         for entry, group, keys in lines:
             text = entry[2]["text"]
-            number = _PAGE_NUMBER.match(text) and not (re.fullmatch(r"\d{4,}", text) and seen[keys[-1]] < 2) and (keys[0][0] == "bottom" or seen[keys[-1]] >= 3 or _DASHED_NUMBER.match(text))
+            # A bare number that does not count the pages may be an amount.
+            alone = text.isdecimal() and int(text) != page.number and seen[keys[-1]] < 2
+            number = _PAGE_NUMBER.match(text) and not alone and (keys[0][0] == "bottom" or seen[keys[-1]] >= 3 or _DASHED_NUMBER.match(text))
             catchword = keys[0][0] == "bottom" and _CATCHWORD.match(text)
             if number or (catchword and any(line.startswith(catchword[1]) for line in first.get(page.number, ()))) or (seen[keys[0]] >= 3 and keys[0] in kept) or (len(keys) > 1 and seen[keys[1]] >= 3):
                 group.remove(entry)
