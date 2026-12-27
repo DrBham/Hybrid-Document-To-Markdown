@@ -251,7 +251,6 @@ class _Cleaner:
             _FULL_TAG.match(page, match.start()) or _LOOSE_TAG.match(page, match.start())) else "&lt;", page)
         if not _EMPTY_TAGS.sub("", page).strip():
             return ""  # most often the <div> or </div> around Markdown
-        page = re.sub(r"<iframe\b[^<>]*?\bsrc\s*=\s*[\"']?(https?://[^\"'\s<>]+)[^<>]*>", r'<a href="\1">\1</a>\g<0>', page, flags=re.I)
         if attachments:
             page = re.sub(r"(\ssrc\s*=\s*[\"']?)(attachment:[^\"'<>]+)",
                           lambda match: match[1] + (attachments.get(_attachment(match[2])) or match[2]), page, flags=re.I)

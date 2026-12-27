@@ -758,6 +758,26 @@ def _nest_lists(root, items, shifts, styles, result):
         place[1] = False
 
 
+def _apply_character_styles(root, styles):
+    """Raised, lowered and struck text that a character style makes; mammoth reads only the run itself."""
+    marks = [w("footnoteReference"), w("endnoteReference"), w("footnoteRef"), w("endnoteRef"), w("annotationReference")]
+    for run in root.iter(w("r")):
+        properties = run.find(w("rPr"))
+        if properties is None:
+            continue
+        for double in properties.findall(w("dstrike")):
+            double.tag = w("strike")
+        style = _val(properties.find(w("rStyle")))
+        if style is None or any(run.find(mark) is not None for mark in marks):
+            continue
+        for names in (("vertAlign",), ("strike", "dstrike")):
+            if properties.find(w(names[0])) is None:
+                found = next((node for one in styles.chain("character", style) for name in names
+                              if (node := one.find(f"{w('rPr')}/{w(name)}")) is not None), None)
+                if found is not None:
+                    properties.append(etree.Element(w(names[0]), dict(found.attrib)))
+
+
 def _apply_bold_overrides(root):
     """Direct w:b="0" overrides a bold character style such as Strong."""
     for run in root.iter(w("r")):
@@ -998,6 +1018,29 @@ def _unwrap_mammoth_gaps(root):
     """Expose text that mammoth would drop: field results, dropdown choices, ruby, bidi wrappers."""
     for node in list(root.iter(w("fldSimple"), w("bdo"), w("dir"))):
         _splice(node, [child for child in node if child.tag != w("fldData")])
+    for table in root.iter(w("tbl")):
+        skipped = [(row, _int(_val(row.find(f"{w('trPr')}/{w('gridBefore')}"))) or 0) for row in table.findall(w("tr"))]
+        least = min((number for _, number in skipped), default=0)
+        for row, number in skipped:  # the row starts in a later column
+            first, number = row.find(w("tc")), min(number - least, 63)
+            if first is None or number < 1:
+                continue
+            space = row.find(f"{w('trPr')}/{w('wBefore')}")
+            if space is not None and space.get(w("type")) == "dxa" and (_int(space.get(w("w"))) or 0) < 400:
+                # A few millimetres are an indent: the first cell takes them, and the columns still meet.
+                properties = first.find(w("tcPr"))
+                if properties is None:
+                    properties = etree.Element(w("tcPr"))
+                    first.insert(0, properties)
+                span = properties.find(w("gridSpan"))
+                if span is None:
+                    span = etree.SubElement(properties, w("gridSpan"), {w("val"): "1"})
+                span.set(w("val"), str((_int(span.get(w("val"))) or 1) + number))
+                continue
+            for _ in range(number):
+                empty = etree.Element(w("tc"))
+                etree.SubElement(empty, w("p"))
+                first.addprevious(empty)
     for ruby in list(root.iter(w("ruby"))):
         run, base, reading = ruby.getparent(), ruby.find(w("rubyBase")), ruby.find(w("rt"))
         if run is None or run.tag != w("r") or base is None:
@@ -1534,6 +1577,8 @@ def analyze_docx(data, include_hidden=False, objects=None):
             linked += _name_linked_pictures(part, name, archive, names)
         items, shifts = _label_lists(root, numbering, styles, result)
         contents = _shorten_contents(root, styles, result)
+        for part in parts.values():
+            _apply_character_styles(part, styles)
         _apply_bold_overrides(root)
         _mark_headings(root, items, styles)
         _mark_code(root, items, styles)

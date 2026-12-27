@@ -280,6 +280,48 @@ def unlocked(source, document):
 
 
 class _Interpreter(PDFPageInterpreter):
+    def process_page(self, page):
+        self.sheet = page
+        super().process_page(page)
+
+    def render_contents(self, resources, streams, ctm=(1, 0, 0, 1, 0, 0)):
+        super().render_contents(resources, streams, ctm=ctm)
+        sheet, self.sheet = getattr(self, "sheet", None), None
+        if sheet is not None:
+            self._appearances(sheet, ctm)
+
+    def _appearances(self, page, ctm):
+        """Read what form fields, stamps and typed notes show; it is not in the contents of the page."""
+        from pdfminer.pdftypes import PDFStream, dict_value, list_value
+        from pdfminer.utils import mult_matrix
+        for annot in resolve1(page.annots) or []:
+            try:
+                annot = resolve1(annot)
+                kind = getattr(resolve1(annot.get("Subtype")), "name", "")
+                if kind not in ("Widget", "Stamp", "FreeText") or int(resolve1(annot.get("F")) or 0) & 0x22:
+                    continue
+                field = annot if "FT" in annot else resolve1(annot.get("Parent")) or {}
+                if getattr(resolve1(field.get("FT")), "name", "") == "Btn":
+                    continue  # a check mark: it stays in the list of fields
+                look = resolve1((resolve1(annot.get("AP")) or {}).get("N"))
+                if isinstance(look, dict):
+                    look = resolve1(look.get(getattr(resolve1(annot.get("AS")), "name", "")))
+                if not isinstance(look, PDFStream):
+                    continue
+                x0, y0, x1, y1 = [resolve1(v) for v in list_value(look["BBox"])]
+                a, b, c, d, e, f = matrix = tuple(resolve1(v) for v in list_value(look.get("Matrix", [1, 0, 0, 1, 0, 0])))
+                xs = [a * x + c * y + e for x in (x0, x1) for y in (y0, y1)]
+                ys = [b * x + d * y + f for x in (x0, x1) for y in (y0, y1)]
+                left, low, right, high = [resolve1(v) for v in list_value(annot["Rect"])]
+                left, right, low, high = min(left, right), max(left, right), min(low, high), max(low, high)
+                wide, tall = (right - left) / (max(xs) - min(xs)), (high - low) / (max(ys) - min(ys))
+                place = (wide, 0, 0, tall, left - min(xs) * wide, low - min(ys) * tall)
+                self.device.begin_figure("look", (x0, y0, x1, y1), matrix)
+                self.subinterp().render_contents(dict_value(look.get("Resources", {})), [look], ctm=mult_matrix(mult_matrix(matrix, place), ctm))
+                self.device.end_figure("look")
+            except (KeyError, TypeError, ValueError, ZeroDivisionError, AttributeError):
+                continue
+
     def execute(self, streams):
         self.stream_ids.clear()
         contents = [stream for stream in map(stream_value, streams)

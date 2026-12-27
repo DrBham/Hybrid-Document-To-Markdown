@@ -199,13 +199,13 @@ class OfficeWriter(MarkdownConverter):
         href, title = el.get("href"), el.get("title")
         if href:
             scheme = url_scheme(href)
-            if scheme and scheme not in {"http", "https", "file"}:
+            if scheme and scheme not in {"http", "https", "file", "mailto"}:
                 return f"{prefix}{text}{suffix}"
             address = urlparse(href)
             # Escape what Markdown would trip over; existing %HH stays as it is.
             parts = re.split(r"(%[0-9A-Fa-f]{2})", address.path)
             href = address._replace(path="".join(
-                part if index % 2 else quote(part) for index, part in enumerate(parts))).geturl()
+                part if index % 2 else quote(part, safe="/@" if scheme == "mailto" else "/") for index, part in enumerate(parts))).geturl()
         if self.options["autolinks"] and text.replace(r"\_", "_") == href and not title:
             return f"<{href}>"
         href = re.sub(ENTITY, "&amp;", href or "")
@@ -344,7 +344,7 @@ def protect_math(soup, preserved):
 
 ACTIVE_TAGS = ["script", "style", "iframe", "object", "embed", "frame", "frameset",
                "base", "meta", "link", "template"]
-INERT_WRAPPERS = ["svg", "math", "form", "button", "select", "option", "textarea"]
+INERT_WRAPPERS = ["svg", "math", "button", "select", "option", "textarea"]
 URL_ATTRIBUTES = {"href", "src", "xlink:href", "poster", "background", "cite"}
 SAFE_SCHEMES = {"http", "https", "mailto"}
 CONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -352,8 +352,22 @@ CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 def sanitize_html(soup):
     """Drop markup that would run script when preserved HTML reaches a Markdown viewer."""
+    left_out = any(len(node(["path", "rect", "circle", "line", "polyline", "polygon"])) > 3 and node.find("text") for node in soup("svg"))
+    for node in soup(["iframe", "object", "embed"]):  # what stands in for it, and where it is
+        address = str(node.get("src") or node.get("data") or "")
+        left_out = left_out or bool(address or node.get("srcdoc"))
+        if url_scheme(address) in {"http", "https"}:
+            link = soup.new_tag("a", href=address)
+            link.string = str(node.get("title") or address)
+            node.insert_before(link, " ")
+        if node.name == "object":
+            node.name = "div"
     for node in soup(ACTIVE_TAGS):
         node.decompose()
+    for node in soup(["menu", "dir"]):
+        node.name = "ul"
+    for node in soup("form"):
+        node.name = "div"
     for node in soup("input"):
         kind = str(node.get("type", "text")).lower()
         value = str(node.get("value", "")).strip()
@@ -369,6 +383,9 @@ def sanitize_html(soup):
     for node in soup.find_all(True):
         for name in list(node.attrs):
             value = str(node.attrs[name]).strip()
+            if name == "href" and value.lower().startswith("tel:") and (
+                    number := re.sub(r"\D", "", value)) not in re.sub(r"\D", "", node.get_text()):
+                node.append(f" ({'+' if '+' in value else ''}{number})")
             scheme = ""
             if name.lower() in URL_ATTRIBUTES:
                 value = node.attrs[name] = CONTROL.sub("", value)  # "java\x01script:" would become a scheme later
@@ -381,6 +398,7 @@ def sanitize_html(soup):
                 del node.attrs[name]  # "\u00b2" is a digit for Python, but not a number
             elif name in {"href", "src"} and value.startswith("//"):
                 node.attrs[name] = "https:" + value  # "//host/a.png" means nothing outside a web page
+    return left_out
 
 
 # Paragraph text that Markdown would read as a heading, quote or rule.
@@ -741,7 +759,8 @@ class LocalHtmlConverter:
         if soup("frameset"):
             warnings.append("This page shows other pages in frames, and they are not part of this file. "
                             "Convert those pages, or save it again as a web archive in one file (.mht).")
-        sanitize_html(soup)
+        if sanitize_html(soup):
+            warnings.append("Embedded content of this page (frames, drawings, plug-ins) was left out. Compare with the original page.")
         if not self.options.include_hidden:
             hidden = [node for node in soup.find_all(True)
                       if node.has_attr("hidden") or HIDDEN_STYLE.search(str(node.get("style", "")))]
@@ -805,6 +824,9 @@ class LocalHtmlConverter:
                 warnings.append("Unsupported link scheme removed.")
             elif not scheme and not address.startswith("#"):
                 warnings.append("Some links lead to files beside the original page. They work only where those files are.")
+        for node in soup(["center", "address", "fieldset", "main", "header", "footer", "nav", "aside", "figure", "figcaption", "details",
+                          "summary", "legend", "dialog", "hgroup", "optgroup", "marquee"]):
+            node.name = "div"  # the writer starts a new line only for names it knows
         for node in [table for table in soup("table") if table.find_parent("table") is None]:
             cells, rows = node(["td", "th"]), node("tr")
             # One long row would make every other row as wide.

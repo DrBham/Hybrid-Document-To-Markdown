@@ -88,13 +88,15 @@ def epub_to_html(source, folder, options):
         for number, part in enumerate(present, 1):
             soup = BeautifulSoup(archive.read(part), "lxml")  # twice as fast on long chapters
             owner = posixpath.dirname(part)
-            for node in soup.find_all(["img", "image"]):
+            for node in soup.find_all(["img", "image", "svg:image"]):
                 address = node.get("src") or node.get("xlink:href") or node.get("href") or ""
                 if url_scheme(address):
                     node.name, node["src"] = "img", address
                     continue
                 node.replace_with(BeautifulSoup(media.tag(resolve(owner, address), node.get("alt", "")), "html.parser"))
             for link in soup.find_all("a", href=True):
+                if "noteref" in f"{link.get('epub:type')} {link.get('role')}" and link.find_parent("sup") is None and link.find("sup") is None:
+                    link.wrap(soup.new_tag("sup"))  # often only the style sheet raises it: 1990 and note 1 would be 19901
                 if not url_scheme(link["href"]):
                     link.unwrap()  # chapter files no longer exist in the single output
             body = soup.body or soup

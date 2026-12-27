@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased — Bug hunt after beta.8
+
+Security:
+
+- Some Markdown viewers make a link of a bare web address and take the next sign with it. HTML that stood right behind
+  an address in a document became live in them. Such a tag is now written as text.
+- Pictures that a web page or notebook holds as data, style sheets that hide an address, and Mermaid drawings can no
+  longer load something from the web when the Markdown is opened.
+- The button that opens the output folder could start a program with the same name beside that folder.
+
+Fixed, update and window:
+
+- The update waits for a second running installer, keeps files that you put into the folder of the app, and works with
+  read-only files and a renamed program.
+- The window saves before it closes, keeps the earlier result when a second conversion fails, and asks before it removes
+  several unsaved results.
+- Documents with very long paths open. A search for files does not run in circles through linked folders.
+
+Fixed, conversion:
+
+- Word, RTF: a table row that starts in a later column keeps its place. Raised, lowered and struck text also counts when
+  a character style makes it.
+- PDF: pictures look as on the page (no negatives, no black boxes, not upside down). Text of stamps, signatures and form
+  fields is read, vertical headings in tables read forwards, attached files are named, and invoice numbers or years that
+  follow the page count are no longer taken for page numbers.
+- Scans: a value in larger print stays beside its label, and the prices of a receipt stay beside the goods.
+- Web pages, mail: mail links and phone numbers stay, blocks such as header, nav and details no longer run together,
+  frames and drawings are named in a note, and one unreadable byte no longer changes the character set of the whole text.
+- E-books: a note mark is no longer glued to the number before it.
+- Saving a text with thousands of "![" took minutes and is now immediate.
+
 ## 0.1.0-beta.8 — Update from inside the app
 
 This is the first version that can update itself. Older versions have no Update button, so download this one by hand.

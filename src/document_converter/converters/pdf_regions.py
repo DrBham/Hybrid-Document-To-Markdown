@@ -1,5 +1,6 @@
 """Reading regions of a PDF page: columns, and text that runs sideways or at an angle."""
 import math
+import re
 import statistics
 
 from .pdf_text import _literal
@@ -23,6 +24,15 @@ def _is_prose(lines):
         return False  # wide gaps between short words: half of a table
     width = max(line[1] for line in lines.values()) - min(line[0] for line in lines.values())
     return 2 * sum(line[1] - line[0] >= 0.6 * width for line in lines.values()) >= len(lines)
+
+
+def _is_amounts(words):
+    """Most lines among these words hold nothing but numbers."""
+    lines: dict[int, bool] = {}
+    for w in words:
+        line = round((w["top"] + w["bottom"]) / 4)
+        lines[line] = lines.get(line, True) and bool(re.fullmatch(r"(?:Rp|[$\u20ac\u00a3@(])*\.?[-+]?\d[\d.,:/%xX)-]*", w["text"]))
+    return 2 * sum(lines.values()) > len(lines)
 
 
 def _edges(words, left, right):
@@ -183,6 +193,8 @@ def _column_boxes(words, left, right, top, bottom, depth=0):
             if edge is not None or depth:
                 if not ((edge is None or _aligned(after, edge)) and _is_prose(before) and _is_prose(after)):
                     continue
+            elif _is_amounts(w for w in inside if w["x0"] >= gutter) and not _is_amounts(w for w in inside if w["x1"] <= gutter):
+                continue  # the prices of a receipt belong to the lines beside them
             kept += min(len(before), len(after))
         if kept:
             scored.append((kept, gutter, bands))
@@ -295,7 +307,7 @@ def _turned_back(bbox, turn, width, height):
     return width - bottom, x0, width - top, x1
 
 
-def _sideways_lines(chars, width, height):
+def _sideways_lines(chars, width, height, raw=False):
     """Read rotated characters along their own direction; each char's matrix decides."""
     directions: dict[str, list] = {}
     slanted: list[str] = []
@@ -322,6 +334,6 @@ def _sideways_lines(chars, width, height):
             continue
         directions.setdefault("down" if b < 0 else "up" if b > 0 else "back", []).append(
             {**c, "x0": along[0], "x1": along[1], "top": across[0], "bottom": across[1],
-             "doctop": across[0], "upright": True, "width": along[1] - along[0]})
+             "doctop": across[0], "upright": True, "size": across[1] - across[0], "width": along[1] - along[0]})
     lines = [line["text"] for group in directions.values() for line in text_lines(group)]
-    return [_literal(line) for line in (" ".join(text.split()) for text in lines + slanted) if line]
+    return [line if raw else _literal(line) for line in (" ".join(text.split()) for text in lines + slanted) if line]

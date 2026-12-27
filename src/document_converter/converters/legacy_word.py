@@ -94,6 +94,7 @@ _PAGE_FIELDS = {"PAGE", "NUMPAGES", "SECTIONPAGES", "SECTION"}
 _SILENT_FIELDS = {"ASK", "SET", "XE", "TC", "TA", "RD", "PRIVATE"}  # Word never shows their result
 _DELETED = "Tracked deletions were left out; the text is shown with all changes accepted."
 _HIDDEN = "Hidden Word text was skipped."
+_INDENT = 400  # twips, 7 mm: a row that starts this much further right is moved, not in another column
 _MAX_OBJECTS = 50
 _MAX_FIELDS = 50  # inside each other
 _KINDS = {".xls": "Excel sheet", ".xlsx": "Excel sheet", ".xlsm": "Excel sheet", ".xlsb": "Excel sheet", ".doc": "Word document",
@@ -1221,6 +1222,10 @@ class _Document:
                 if vertical == 1 and column in above:
                     above[column][2] += 1
                     continue
+                if index == 0 and column and vertical != 1:
+                    if left - min(columns) < _INDENT:
+                        width, column = width + column, 0
+                    line += [[[], 1, 1] for _ in range(column)]  # the row starts in a later column
                 entry = [blocks, width, 1]
                 line.append(entry)
                 above[column] = entry

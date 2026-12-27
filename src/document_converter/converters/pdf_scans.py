@@ -66,7 +66,11 @@ def read_scan(page, document, index, counts):
     if reading.turned or zoom != 1:
         own, left, top = [], 0, 0
         page.bbox = page.mediabox = page.cropbox = (0, 0, reading.width / scale * zoom, reading.height / scale * zoom)
-    chars = [char for line in reading.lines for char in _characters(line, zoom / scale, left, top, page)
+    # Pieces of one row get one box: a label and its value in another size stay on one line.
+    tall: dict[tuple, float] = {}
+    for line in reading.lines:
+        tall[line.direction, line.baseline] = min(line.size, tall.get((line.direction, line.baseline), line.size))
+    chars = [char for line in reading.lines for char in _characters(line, tall[line.direction, line.baseline], zoom / scale, left, top, page)
              # A stamp in the text layer stays as it is.
              if not any(c["x0"] - 2 < (char["x0"] + char["x1"]) / 2 < c["x1"] + 2
                         and c["top"] - 2 < (char["top"] + char["bottom"]) / 2 < c["bottom"] + 2 for c in own)]
@@ -117,7 +121,7 @@ def safe_pictures(sheet):
     return True
 
 
-def _characters(line, factor, left, top, page):
+def _characters(line, row, factor, left, top, page):
     """The glyphs of an OCR line as pdfplumber characters."""
     size = line.size * factor
     for text, start, end in line.glyphs:
@@ -129,7 +133,7 @@ def _characters(line, factor, left, top, page):
         else:
             x0, x1 = left + start * factor, left + end * factor
             base = top + line.baseline * factor
-            low, high = base - 0.8 * size, base + 0.2 * size
+            low, high = base - 0.8 * row * factor, base + 0.2 * row * factor
             matrix = (1, 0, 0, 1, x0, page.height - base)
         yield _object("char", x0, low, x1, high, page, text=text, size=size, fontname="OCR-Bold" if line.bold else "OCR",
                       upright=not line.direction, matrix=matrix, adv=x1 - x0, non_stroking_color=(0,), stroking_color=(0,))

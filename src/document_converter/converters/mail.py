@@ -4,6 +4,7 @@ The page then goes through LocalHtmlConverter, which sanitizes and escapes it. N
 and no address, path or file name from a message is opened.
 """
 import binascii
+from contextlib import suppress
 from email.feedparser import BytesFeedParser
 from email.message import Message
 from html import escape, unescape
@@ -153,6 +154,9 @@ def decode(data, charset, html=False):
     label = (charset or "").strip("\"' ").lower()
     if label in {"utf-7", "unicode-1-1-utf-7"}:
         return data.decode("utf-7", "replace"), None
+    if label.startswith(("utf-16", "utf-32")):
+        with suppress(LookupError):
+            return data.decode(label, "replace"), None
     declared = declared_encoding(label.encode("ascii", "ignore"), _LABEL) or html and declared_encoding(data, META_CHARSET) or None
     if not label and b"\x1b$" in data:
         declared = "iso2022_jp_2"

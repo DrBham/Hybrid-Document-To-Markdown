@@ -11,8 +11,18 @@ from . import pdf_speed  # noqa: F401 - first: the package has no cipher library
 from pdfplumber import table as _table
 from pdfplumber.utils.text import LIGATURES, chars_to_textmap
 
-from .pdf_text import WORD_GAP
+from pdfminer.glyphlist import glyphname2unicode
 
+from .pdf_text import WORD_GAP
+# Signs of the fonts Mathematical Pi and Universal, which only have numbers as names.
+glyphname2unicode.update({
+    "H11001": "+", "H11002": "−", "H11003": "×", "H11004": "÷", "H11005": "=", "H11006": "±", "H11011": "~", "H11008": "≈",
+    "H11021": "<", "H11022": ">", "H11032": "′", "H11034": "°", "H11349": "≤", "H11350": "≥", "H20849": "(", "H20850": ")",
+    "H20851": "[", "H20852": "]", "H20853": "{", "H20854": "}", "H20841": "|", "H9004": "Δ", "H9251": "α", "H9252": "β",
+    "H9253": "γ", "H9254": "δ", "H9255": "ε", "H9258": "θ", "H9260": "κ", "H9261": "λ", "H9262": "μ", "H9263": "ν",
+    "H9264": "ξ", "H9266": "π", "H9267": "ρ", "H9268": "σ", "H9270": "τ", "H9273": "χ", "H9274": "ψ", "H9275": "ω",
+    "H9278": "φ",
+})
 _GAP = WORD_GAP["x_tolerance_ratio"]
 _UPRIGHT, _X0, _DOWN = itemgetter("upright"), itemgetter("x0"), itemgetter("top", "bottom")
 
@@ -107,6 +117,12 @@ def text_lines(chars, line_step=3):
 
 def _cell_text(chars):
     """``extract_text(**WORD_GAP)`` of the characters in a cell."""
+    turned = [c for c in chars if not c.get("upright", True)]
+    if turned:
+        from .pdf_regions import _sideways_lines
+        chars = [c for c in chars if c.get("upright", True)]
+        lines = _sideways_lines(turned, max(c["x1"] for c in turned) + 1, max(c["bottom"] for c in turned) + 1, raw=True)
+        return "\n".join(filter(None, [_cell_text(chars) if chars else "", *lines]))
     words = [(min([c["top"] for c in word]), _word_text(word)) for word in _group(chars)]
     levels = _levels([top for top, _text in words])
     lines = {}

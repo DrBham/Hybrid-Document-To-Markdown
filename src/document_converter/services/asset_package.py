@@ -63,9 +63,9 @@ def rewrite_image_uris(markdown, replace_uri):
     """Rewrite generated image syntax, preserving fenced/inline code examples."""
     uri = r"data:image/(?:png|jpeg|gif|webp|bmp|tiff|svg\+xml);base64,[A-Za-z0-9+/]+={0,2}"
     patterns = [
-        re.compile(r"(!\[(?:\\.|[^\]\\\r\n])*\]\()(?P<uri>" + uri + r")\)"),
+        re.compile(r"(!\[(?:\\.|[^\[\]\\\r\n])*+\]\()(?P<uri>" + uri + r")\)"),
         re.compile(r"^ {0,3}\[[^\]\r\n]+\]:[ \t]*(?P<uri>" + uri + r")(?=[ \t]*$)", re.M),
-        re.compile(r"<img\b[^>]*?\bsrc=(?P<quote>[\"'])(?P<uri>" + uri + r")(?P=quote)", re.I),
+        re.compile(r"<img\b[^<>]*?\bsrc=(?P<quote>[\"'])(?P<uri>" + uri + r")(?P=quote)", re.I),
     ]
     def rewrite(segment):
         for pattern in patterns:
@@ -89,7 +89,7 @@ def rewrite_image_uris(markdown, replace_uri):
             fence = marker[1]
             output.append(line)
             continue
-        if line.startswith(("    ", "\t")):
+        if "data:image/" not in line or line.startswith(("    ", "\t")):
             output.append(line)
             continue
         position = 0

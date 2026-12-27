@@ -357,7 +357,7 @@ def _drop_running_lines(pages):
                 text = entry[2]["text"]
                 keys = [(side, re.sub(rf"(?<!\d){page.number}(?!\d)", "#", text).casefold())]
                 number = re.search(r"^\d{1,4}\b(?!\.\d)|(?<![.\d])\d{1,4}$", text)
-                if number and len(text) <= 80:
+                if number and len(text) <= 80 and (entry[2]["gaps"] or not re.search(r"[^\W\d_]{2}", text) or re.search(r"\b(?:page|hal(?:aman)?|seite)\b|^[A-Z]{1,5}[-–]\d+$", text, re.I)):
                     keys.append((side, int(number.group()) - page.number))
                 yield entry, group, keys
 
@@ -499,8 +499,19 @@ class LayoutPdfConverter:
                 c["text"] = "-"
             elif c["text"] in _TEX_LIGATURES and _TEX_TEXT.search(c.get("fontname", "")):
                 c["text"] = _TEX_LIGATURES[c["text"]]
+            elif c["text"].startswith("(cid:") and re.search("wingding|dingbat", c.get("fontname", ""), re.I):
+                c["text"] = "•"
             if c["matrix"][1] and _slanted(c):
                 c["upright"] = False
+        fixed: dict[str, list] = {}
+        for c in chars:
+            if c["text"].strip() and c["size"] > 0 and _font_style(c.get("fontname", ""))[1]:
+                fixed.setdefault(c["fontname"], []).append(c)
+        for members in fixed.values():  # the text layer of a scan: Courier by name, each word squeezed to the picture
+            widths = sorted((c["x1"] - c["x0"]) / c["size"] for c in members)
+            if len(widths) > 20 and widths[len(widths) * 9 // 10] - widths[len(widths) // 10] > 0.03:
+                for c in members:
+                    c["fontname"] = "Text layer"
         _settle_baselines(chars)
         page._objects["char"] = chars = _settle_spaces(chars)
         _mark_scripts(chars)

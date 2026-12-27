@@ -8,12 +8,13 @@ import posixpath
 import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile, ZipFile
-import zlib
 from ..converters.office_structure import parse_xml
+from ..core import progress
 from ..core.options import ConversionOptions
 
 
@@ -81,6 +82,65 @@ def _as_shown(page, left, bottom, right, top):
     return {90: (bottom, left, top, right), 180: (x0 + x1 - right, bottom, x0 + x1 - left, top),
             270: (y0 + y1 - top, x0 + x1 - right, y0 + y1 - bottom, x0 + x1 - left),
             }.get(page.get_rotation(), (left, y0 + y1 - top, right, y0 + y1 - bottom))
+
+
+def _as_stored(obj, page):
+    """Whether the bytes of the file are the picture that the page shows: an upright photo in RGB or grey."""
+    a, b, c, d, *_place = obj.get_matrix().get()
+    if not (obj.get_filters() == ["DCTDecode"] and a > 0 and d > 0 and abs(b) + abs(c) < 0.05 * a and not page.get_rotation()):
+        return False
+    form = obj.container
+    while form is not None:
+        a, b, c, d, *_place = form.get_matrix().get()
+        if a <= 0 or d <= 0 or abs(b) + abs(c) >= 0.05 * a:
+            return False
+        form = form.container
+    stored, shown = obj.get_bitmap(), obj.get_bitmap(render=True, scale_to_original=False)
+    from PIL import Image
+
+    try:  # a mask, /Decode or CMYK changes the look
+        if stored.n_channels == 4 and stored.mode == "BGRA":
+            return False
+        one, two = (bitmap.to_pil() for bitmap in (stored, shown))
+        if "A" in two.mode and two.getchannel("A").resize((8, 8)).getextrema()[0] < 250:
+            return False
+        with Image.open(BytesIO(bytes(obj.get_data()))) as raw:
+            return raw.mode != "CMYK"
+    finally:
+        stored.close()
+        shown.close()
+
+
+def _worth_full_size(obj):
+    """False for a colour run of a few pixels stretched over the page: it would grow to hundreds of megabytes."""
+    wide, tall = obj.get_px_size()
+    a, b, c, d, *_place = obj.get_matrix().get()
+    across, down = math.hypot(a, b) or 1, math.hypot(c, d) or 1
+    return max(wide / across, tall / down) ** 2 * across * down < 4 * wide * tall
+
+
+def _drawn(bitmap, page):
+    """The rendered picture, turned as the page is shown; clear parts stay clear."""
+    picture = bitmap.to_pil()
+    picture = picture.convert("RGBA" if "A" in picture.mode and picture.getchannel("A").getextrema()[0] < 255 else "RGB")
+    turn = page.get_rotation()
+    return picture.rotate(-turn, expand=True) if turn else picture
+
+
+def _save_drawn(picture, prefix, photo):
+    """A rendered picture always has three colours; without this a grey scan or a photo grows many times."""
+    from PIL import Image, ImageChops
+
+    if photo and picture.mode == "RGBA":  # the page behind it is white
+        picture = Image.alpha_composite(Image.new("RGBA", picture.size, "white"), picture).convert("RGB")
+    if picture.mode == "RGB":
+        red, green, blue = picture.split()
+        if not ImageChops.difference(red, green).getbbox() and not ImageChops.difference(green, blue).getbbox():
+            picture = red
+    if photo:
+        picture.save(prefix.with_suffix(".jpg"), format="JPEG", quality=90)
+    else:
+        picture.save(prefix.with_suffix(".png"), format="PNG")
 
 
 class DocumentImageExtractor:
@@ -233,24 +293,30 @@ class DocumentImageExtractor:
                             if width * height > self.options.max_page_pixels:
                                 self.warnings.append(f"{label} is too large and was left out.")
                                 continue
+                            if total_bytes >= self.options.max_uncompressed_bytes:
+                                self.warnings.append(f"{label} was left out: the pictures of this file are too large.")
+                                continue
+                            progress.alive()  # one large picture takes a second to unpack
                             left, bottom, right, top = _on_page(obj)
                             if right - left < 5 and top - bottom < 5:
                                 continue  # smaller than a letter: a tile of a pattern, and a page can hold thousands
                             prefix = output_directory / f"page-{page_index + 1:04d}-image-{index:04d}"
                             written = (".jpg", ".jp2", ".png")
                             try:
-                                obj.extract(prefix, fb_format="png")
+                                if _as_stored(obj, page):
+                                    obj.extract(prefix, fb_format="png")
+                                else:
+                                    raise ValueError("drawn differently")
                             except (pdfium.PdfiumError, OSError, ValueError):
                                 # Pillow cannot save some raw forms (CMYK, low bit depth);
                                 # PDFium's own render turns them into plain RGB.
                                 for suffix in written:
                                     prefix.with_suffix(suffix).unlink(missing_ok=True)
                                 try:
-                                    bitmap = obj.get_bitmap(render=True)
-                                    picture = bitmap.to_pil()
+                                    bitmap = obj.get_bitmap(render=True, scale_to_original=_worth_full_size(obj))
+                                    picture = _drawn(bitmap, page)
                                     try:
-                                        picture.convert("RGBA" if "A" in picture.mode else "RGB").save(
-                                            prefix.with_suffix(".png"), format="PNG")
+                                        _save_drawn(picture, prefix, "DCTDecode" in obj.get_filters())
                                     finally:
                                         picture.close()
                                         bitmap.close()

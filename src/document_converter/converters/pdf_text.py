@@ -202,6 +202,9 @@ def _light_annotations(page):
         action = resolve1(annot.get("A"))
         if isinstance(action, dict) and "URI" in action:
             kept["A"] = {"URI": action["URI"]}
+        file = resolve1(annot.get("FS"))
+        if isinstance(file, dict):
+            kept["FS"] = {key: file[key] for key in ("UF", "F") if key in file}
         light.append({**kept, "Type": LIT("Annot")})  # pdfplumber leaves /Parent of an Annot alone
     page.page_obj.annots = light
     return page.annots
@@ -251,8 +254,14 @@ def _annotation_markdown(annots, page):
             parent = parent if isinstance(parent, dict) else {}
             value = text(data.get("V", parent.get("V")))
             name = text(data.get("TU") or parent.get("TU") or data.get("T") or parent.get("T")) or "Field"
-            if value and value != "Off":
+            drawn = "".join(c["text"] for c in page.chars if annot["x0"] - 1 <= (c["x0"] + c["x1"]) / 2 <= annot["x1"] + 1
+                            and annot["top"] - 1 <= (c["top"] + c["bottom"]) / 2 <= annot["bottom"] + 1).split()
+            if value and value != "Off" and (len("".join(drawn)) < 2):
                 fields.append(f"{escape(name)}: {escape(value)}")
+        elif kind == "FileAttachment":
+            file = resolve1(data.get("FS"))
+            name = text(file.get("UF") or file.get("F")) if isinstance(file, dict) else ""
+            notes.append(f"Attached file, not converted: {escape(re.split(r'[\\/]', name)[-1] or 'unnamed')}")
         elif kind not in {"Popup", "Link"} and text(data.get("Contents")):
             author = text(data.get("T"))
             notes.append((escape(author) + ": " if author else "") + escape(text(data.get("Contents"))))

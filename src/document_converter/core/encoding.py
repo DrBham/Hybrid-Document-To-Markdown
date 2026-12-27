@@ -16,6 +16,8 @@ _WEB_LABELS = {
     "ascii": "cp1252", "iso-8859-9": "cp1254", "tis-620": "cp874", "iso-8859-11": "cp874", "gb2312": "gb18030",
     "gbk": "gb18030", "shift_jis": "cp932", "shift-jis": "cp932", "x-sjis": "cp932", "euc-kr": "cp949",
     "ks_c_5601-1987": "cp949", "big5": "big5hkscs",
+    "iso-8859-8-i": "iso8859_8", "logical": "iso8859_8", "x-mac-roman": "mac_roman", "macintosh": "mac_roman",
+    "x-mac-cyrillic": "mac_cyrillic", "windows-949": "cp949", "windows-874": "cp874",
 }
 _ASCII_PROBE = b"<\\u0041\\n-" + b"a" * 64
 _BROKEN_BYTES = "document-converter-cp1252"
@@ -71,7 +73,10 @@ def decode_text(data: bytes, preferred: str = DEFAULT_ENCODING, declared: str | 
                 try:
                     return data.decode(declared), None
                 except UnicodeDecodeError:
-                    pass
+                    text = data.decode(declared, "replace")
+                    broken = text.count("\ufffd")
+                    if sum(char > "\x7f" for char in text) > broken * 4:  # a stray byte does not make the name wrong
+                        return text, f"{broken} characters of this text could not be read; they are shown as \ufffd."
     if preferred != "auto":
         return data.decode(preferred), None
     unmarked = _utf16_without_mark(data)
