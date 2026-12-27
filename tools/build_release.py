@@ -162,6 +162,8 @@ def build() -> Path:
     licenses(folder / "licenses")
     for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(ROOT / name, folder / name)
+    names = sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file())
+    (folder / "_internal" / "files.txt").write_text("\n".join([*names, "_internal/files.txt"]), encoding="utf-8")  # an update keeps all other files
     return folder
 
 

@@ -73,7 +73,7 @@ def keys(panel):
 
 def test_headlines_and_sentences():
     assert wording.empty()[0] == "Documents to Markdown"
-    assert wording.looking(120) == ("Looking for files", "120 documents so far. Clear all stops it.")
+    assert wording.looking(120) == ("Looking for files", "120 documents so far. Clear all ends the search.")
     paths = ["a.pdf", "b.pdf", "c.docx", "d.xlsx", "e.pptx", "f.csv"]
     assert wording.ready(paths) == ("6 files to convert", "PDF, Word, Excel and 2 other kinds.\nReady to convert.")
     assert wording.ready(["a.pdf"], "Added 1 file", "Left out 1: 1 already in the list")[1] == (

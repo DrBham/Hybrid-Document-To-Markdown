@@ -20,7 +20,7 @@ from .conversion_worker import DISK_FULL
 from ..core.models import ConversionResult, StoredResult
 from ..core.options import ConversionOptions
 
-_KEEP_IN_MEMORY = 256 * 1024
+_KEEP_IN_MEMORY = 32 * 1024  # as text four times as much, once there is an emoji in it
 
 
 class ConversionCancelled(RuntimeError):

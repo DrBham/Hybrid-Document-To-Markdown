@@ -1,6 +1,7 @@
 """Small serializers which never normalize source values."""
 import html
 import re
+from bisect import bisect_right
 
 # "<" that would open an HTML tag, comment or declaration in Markdown; "\\<" keeps it literal.
 TAG_LIKE = re.compile(r"<(?=[A-Za-z/!?])")
@@ -28,6 +29,58 @@ def escape(pattern: str, text: str) -> str:
 def escape_tags(text: str) -> str:
     """Escape tag-like "<"."""
     return escape(TAG_LIKE.pattern, text)
+
+
+_BEHIND = re.compile(r"(?:://|\bwww\.)\S*", re.I)
+_CODE_BEHIND = re.compile(r"(?:://|\bwww\.)[^\s`<]*`", re.I)
+_PIECE = re.compile(r"\\[!-/:-@\[-`{-~]|<[^<>\s`]*>|(`+)|(?:://|\bwww\.)(?:\\\S|[^\s`<])*+(?=(`+))", re.I)
+
+
+def escape_behind_addresses(text: str) -> str:
+    """Tags and code right behind a bare address, written so that no viewer takes their escape for a part of it.
+
+    Many viewers turn "https://a.example/x" into a link and read on to the next space or "<": the backslash
+    of "\\<" and the first backtick of code would belong to the address, and what follows would be live.
+    """
+    text = _BEHIND.sub(lambda found: re.sub(r"\\(\S)", lambda pair: "&lt;" if pair[1] == "<" else pair[0], found[0]), text)
+    if _CODE_BEHIND.search(text) is None:
+        return text
+    runs, output, position = {}, [], 0
+    for run in re.finditer("`+", text):
+        runs.setdefault(len(run[0]), []).append(run.start())
+    while found := _PIECE.search(text, position):
+        end, ticks = found.end(), found[1] or found[2]
+        output.append(text[position:end])
+        if ticks:
+            same = runs.get(len(ticks), [])
+            closer = bisect_right(same, found.start(1) if found[1] else end)
+            if closer < len(same):  # it is code
+                if found[2]:
+                    output.append(" ")
+                else:
+                    output.append(text[end:same[closer] + len(ticks)])
+                    end = same[closer] + len(ticks)
+        position = end
+    return "".join(output) + text[position:]
+
+
+_FENCE = re.compile(r"^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*(?:(`{3,})([^`\n]*)|(~{3,})([^\n]*))$", re.M)
+_LOADING_DRAWING = re.compile(r"//|\burl\(|\bimg\b|\bimage\b|@import|#\w+;", re.I)
+
+
+def outside_fences(text: str, change) -> str:
+    """The text with ``change`` made to everything but fenced code; a drawing that names a picture becomes plain code."""
+    output, position = [], 0
+    while opening := _FENCE.search(text, position):
+        fence, info = opening[1] or opening[3], opening[2] if opening[1] else opening[4]
+        closing = re.compile(rf"^[ \t>]*{fence[0]}{{{len(fence)},}}[ \t]*$", re.M).search(text, opening.end())
+        end = closing.end() if closing else len(text)
+        code = text[opening.start():end]
+        if info.strip().lower().startswith("mermaid") and _LOADING_DRAWING.search(code):
+            code = code.replace(info, "", 1)  # viewers draw it, and load the picture from its server
+        output += change(text[position:opening.start()]), code
+        position = end
+    return "".join(output) + change(text[position:])
 
 
 def unsafe_target(address: str) -> bool:
@@ -58,7 +111,7 @@ def escape_active(text: str) -> str:
     cheaper than live HTML outside it. Inline and indented code are escaped for the same reason.
     """
     if re.search(r"\A---|\$\$|^(?!```|~~~).*(?:```|~~~)", text, re.M):
-        return _escape_links(escape_tags(text))
+        return escape_behind_addresses(_escape_links(escape_tags(text)))
     output, outside, fence = [], [], None
     for line in _LINE.findall(text):
         marker = re.match(r"^(`{3,}|~{3,})(.*)$", line.rstrip("\r\n"))
@@ -67,11 +120,11 @@ def escape_active(text: str) -> str:
             if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip(" \t"):
                 fence = None
         elif marker and not (marker[1][0] == "`" and "`" in marker[2]):
-            output += [_escape_links(escape_tags("".join(outside))), line]
+            output += [escape_behind_addresses(_escape_links(escape_tags("".join(outside)))), line]
             outside, fence = [], marker[1]
         else:
             outside.append(line)
-    return "".join(output) + _escape_links(escape_tags("".join(outside)))
+    return "".join(output) + escape_behind_addresses(_escape_links(escape_tags("".join(outside))))
 
 
 def escape_text(text: str, after: str = "") -> str:

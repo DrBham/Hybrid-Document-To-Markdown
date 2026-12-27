@@ -2,6 +2,7 @@ import gc
 import os
 import time
 import weakref
+from collections import Counter
 from pathlib import Path
 from threading import Event
 
@@ -12,9 +13,9 @@ import threading
 from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import QCoreApplication, QMimeData, QPoint, QPointF, QSettings, QSignalBlocker, QSize, QThread, QUrl, Qt
 from PySide6.QtCore import QTimer
-from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
+from PySide6.QtGui import QDesktopServices, QDragEnterEvent, QDragMoveEvent, QDropEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QLineEdit, QTreeWidgetItem
+from PySide6.QtWidgets import QFileDialog, QLineEdit, QTreeWidgetItem
 
 from document_converter.core.validator import SUPPORTED_FORMATS
 from document_converter.core.models import (
@@ -25,11 +26,12 @@ from document_converter.core.models import (
 from document_converter.gui.app import collect_here
 from document_converter.gui import main_window
 from document_converter.gui.batch import export_targets
-from document_converter.gui.intake import KINDS, file_filters
+from document_converter.gui.intake import KINDS, PICTURES, documents_in, file_filters
 from document_converter.gui.main_window import LATER, MainWindow
 from document_converter.gui.rows import DONE, REASON, TOTAL, WORD
 from document_converter.gui.wording import tip
 from document_converter.services.batch_converter import BatchConverter
+from document_converter.services.machine import reachable
 
 
 @pytest.fixture(scope="module")
@@ -569,8 +571,11 @@ def test_unsaved_results_are_not_lost_without_a_question(served, tmp_path, asked
     assert window.list.topLevelItemCount() == 1
 
     window._output = tmp_path / "out"
+    window.show()
     monkeypatch.setattr(MainWindow, "_ask", lambda *_args, **_: 0)
-    assert window.close()
+    window.close()
+    QApplication.processEvents()
+    assert not window.isVisible()
     assert (tmp_path / "out" / "report.md").exists()
 
 
@@ -591,8 +596,135 @@ def test_closing_while_files_convert_stops_them_and_closes(app, tmp_path, monkey
     window.deleteLater()
 
 
-def test_a_list_of_2000_files_stays_quick(served, tmp_path):
+def test_a_second_click_on_x_while_results_are_saved_loses_nothing(served, tmp_path, monkeypatch):
+    window, _service, convert = served
+    window.show()
+    window.add_files(create_files(tmp_path, "one.txt", "two.txt"))
+    convert()
+    window._output = tmp_path / "out"
+    answers, export = [2, 0], window._exporter.export
+    monkeypatch.setattr(MainWindow, "_ask", lambda *_args, **_: answers.pop())
+
+    def slow(*arguments, **options):
+        window.close()  # the second click
+        return export(*arguments, **options)
+
+    monkeypatch.setattr(window._exporter, "export", slow)
+    window.close()
+    QApplication.processEvents()
+    assert window.isVisible() and window._unsaved() == 1 and not answers
+    monkeypatch.setattr(MainWindow, "_ask", lambda *_args, **_: 1)
+
+
+def test_removing_asks_like_clearing_and_the_panel_removes_its_own_file(served, tmp_path, monkeypatch):
+    window, _service, convert = served
+    paths = create_files(tmp_path, "one.txt", "two.txt", "three.txt")
+    window.add_files(paths)
+    convert()
+    asked = []
+    monkeypatch.setattr(MainWindow, "_ask", lambda _self, title, *_rest, **_: asked.append(title) or 1)
+    window.list.selectAll()
+    window._remove_selected()
+    assert asked == ["Remove these files?"] and window.list.topLevelItemCount() == 3
+    window.result.remove.emit(str(paths[1].resolve()))
+    assert [path.name for path in window._files] == ["one.txt", "three.txt"] and len(asked) == 1
+
+
+def test_a_failed_second_conversion_keeps_the_first_result(served, tmp_path):
+    window, _service, convert = served
+    source, = create_files(tmp_path, "report.txt")
+    window.add_files([source])
+    convert()
+    key = window._path_key(source.resolve())
+    first = window._outcomes[key]
+    for error in ("The file is not there any more.", None):
+        window._earlier[key] = [(window._outcomes, first)]
+        window._outcomes.pop(key)
+        outcome = FileConversionOutcome(source.resolve(), error=error or "Conversion cancelled")
+        for _ in range(2):  # the row first, the batch again at its end
+            window._take_outcome(key, outcome)
+        assert window._outcomes[key] is first and _statuses(window) == ["Converted"]
+
+
+def test_a_locked_file_keeps_its_password_field_when_another_one_goes(window, tmp_path):
+    locked, other = create_files(tmp_path, "locked.pdf", "other.txt")
+    window.add_files([locked, other])
+    window._take_outcome(window._path_key(locked.resolve()), FileConversionOutcome(locked.resolve(), error="This PDF is password-protected."))
+    item = window._items[window._path_key(locked.resolve())]
+    window.result.remove.emit(str(other.resolve()))
+    assert window.list.itemWidget(item, 0) is not None
+
+
+def test_the_question_names_a_picture_folder_that_would_be_overwritten(window, tmp_path, monkeypatch):
+    source, = create_files(tmp_path, "report.txt")
+    window.add_files([source])
+    window._conversion_finished(_converted_batch(source))
+    (tmp_path / "out" / "report_files").mkdir(parents=True)
+    window._output, window._beside, texts = tmp_path / "out", True, []
+    monkeypatch.setattr(MainWindow, "_ask", lambda _self, _title, text, *answers, **_: texts.append(text) or len(answers) - 1)
+    window._save_all()
+    assert "report_files" in texts[0] and "report.md" not in texts[0]
+    monkeypatch.setattr(MainWindow, "_ask", lambda *_args, **_: 1)
+
+
+def test_the_counter_of_the_update_leaves_other_news_alone(window):
+    window._updater_said("Downloading", "1 of 48 MB", False)
+    window._updater_said("Downloading", "2 of 48 MB", False)
+    assert window.said[1] == "2 of 48 MB"
+    window._say(("1 file not saved", "The disk is full."), bad=True)
+    window._updater_said("Downloading", "3 of 48 MB", False)
+    assert window.said[0] == "1 file not saved"
+
+
+def test_the_window_does_not_close_for_an_update_while_the_user_chooses_files(window, monkeypatch):
+    window.show()
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_: window._close_for_update() or "")
+    window._choose_folder()
+    assert window.isVisible()
+    window._close_for_update()
+    assert not window.isVisible()
+
+
+def test_open_folder_does_not_start_a_program_with_the_name_of_the_folder(window, tmp_path, monkeypatch):
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()) or True)
+    window._saved["a"] = tmp_path / "a.md"
+    window._open_output_folder()
+    assert opened[0].endswith("/")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="junctions")
+def test_folders_that_lead_back_and_pictures_of_results_are_left_out(tmp_path):
+    import _winapi
+
+    create_files(tmp_path, "report.md", "a.txt")
+    (tmp_path / "report_files").mkdir()
+    create_files(tmp_path / "report_files", "image1.png")
+    for name in ("one", "two"):
+        _winapi.CreateJunction(str(tmp_path), str(tmp_path / name))
+    left = Counter()
+    found = [path.name for path in documents_in([tmp_path], left) if path]
+    assert found.count("a.txt") == 1 and "image1.png" not in found and left[PICTURES] == 1
+
+
+def test_a_document_behind_a_long_path_is_added(window, tmp_path):
+    folder = tmp_path / ("a" * 100) / ("b" * 100)
+    source = folder / ("c" * 60 + ".txt")
+    reachable(folder).mkdir(parents=True)
+    reachable(source).write_text("x")
+    window.add_files([source])
+    assert _statuses(window) == ["Waiting"]
+
+
+def test_names_of_250_letters_leave_room_for_a_number():
+    name = "n" * 250
+    targets = export_targets([Path("a", name + ".txt"), Path("b", name + ".txt")], Path("out"), {})
+    assert len({*targets.values()}) == 2 and all(len(target.name) <= 255 for target in targets.values())
+
+
+def test_a_list_of_2000_files_stays_quick(served, tmp_path, monkeypatch):
     window, _service, _convert = served
+    monkeypatch.setattr(MainWindow, "_ask", lambda *_args, **_: 0)
     window.show()
     window._append_rows(create_files(tmp_path, *(f"{number}.txt" for number in range(2000))))
     batch = BatchConversionResult(".txt", tuple(_converted_batch(path).outcomes[0] for path in window._files))

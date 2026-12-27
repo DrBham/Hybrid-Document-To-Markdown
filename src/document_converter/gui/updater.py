@@ -60,7 +60,7 @@ class Updater(QObject):
     def _checked(self, ok: bool, process: QProcess) -> None:
         try:
             release = update.newest(json.loads(bytes(process.readAllStandardOutput())), __version__) if ok else None
-        except (ValueError, TypeError, KeyError, AttributeError):
+        except Exception:  # foreign data: whatever is wrong with it means the same
             ok = False
         if not ok:
             self.said.emit("Update check failed", "GitHub did not answer. Check the internet connection and try again.", True)
@@ -122,8 +122,12 @@ class Updater(QObject):
         """Install what is ready; stop what is not."""
         self._watch.stop()
         if self._new_app is not None:
-            update.start(self._new_app, "--finish-update", str(Path(sys.executable).parent), str(os.getpid()))
-            self._new_app = None
+            new_app, self._new_app = self._new_app, None
+            program = Path(sys.executable)
+            try:
+                update.start(new_app, "--finish-update", str(program.parent), str(os.getpid()), program.name)
+            except OSError:  # a virus scanner took it away; the app stays as it is, and must be able to close
+                shutil.rmtree(self._folder, ignore_errors=True)
         elif self._folder is not None:
             process, self._process = self._process, None
             if process is not None:

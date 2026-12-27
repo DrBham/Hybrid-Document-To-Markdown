@@ -17,7 +17,7 @@ from ..core import progress
 from ..core.encoding import declared_encoding, decode_text
 from ..core.models import TOO_LARGE, ConversionResult, UnsupportedSource
 from ..core.serialization import ENTITY, TAG_LIKE, escape, escape_inline, escape_text, fenced, following, without_path
-from ..embedded_media.converter import MIME_TYPES, encode_image_data_uri
+from ..embedded_media.converter import MIME_TYPES, encode_image_data_uri, plain_data_uri
 
 
 META_CHARSET = re.compile(rb"<meta[^>]+charset\s*=\s*[\"']?\s*([A-Za-z0-9_.:-]+)", re.I)
@@ -581,14 +581,16 @@ def join_code(soup):
 
 def protect_code(soup, preserved):
     for node in soup(["code", "kbd", "samp"]):
-        if node.find(["br"] + BLOCKS) is None or node.find_parent("pre") is not None:
+        if node.find_parent("pre") is not None:
             continue
-        if node.name == "code" and node.find_parent(HEADINGS + ["a", "table"]) is None:
+        if (node.name == "code" and node.find(["br"] + BLOCKS) or node.find("pre")) and node.find_parent(HEADINGS + ["a", "table"]) is None:
             node.name = "pre"  # several lines of code; an inline code span would break
-        else:
-            for block in node(["br"] + BLOCKS):
-                block.insert_after(" ")
-                block.unwrap()
+            continue
+        for block in node(["br", "caption", "tr", "td", "th"] + BLOCKS):
+            block.insert_after(" ")
+            block.unwrap()
+        for text in node.find_all(string=re.compile(r"[^\S ]|  ")):  # a line that starts with "# " would end the code
+            text.replace_with(re.sub(r"\s+", " ", text))
     # A <pre> in a table stays in its protected HTML; one in another <pre> is part of its text.
     for node in [node for node in soup("pre") if node.find_parent(["table", "pre"]) is None]:
         for line in node("br"):
@@ -779,7 +781,10 @@ class LocalHtmlConverter:
             parsed = urlsplit(address)
             if parsed.scheme:
                 warnings.append("External or inline HTML image was not fetched or repackaged.")
-                if parsed.scheme != "data":
+                address = plain_data_uri(address) if parsed.scheme == "data" else ""
+                if address:
+                    node["src"] = address
+                else:
                     node.replace_with(f"[Picture not included: {node.get('alt') or 'no description'}]")
                 continue
             # Compared as text first: only asking for a path such as \\server\share signs in to that server.

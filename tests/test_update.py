@@ -5,6 +5,7 @@ import subprocess
 import sys
 import time
 import zipfile
+from pathlib import Path
 
 import pytest
 from PySide6.QtWidgets import QApplication
@@ -88,7 +89,62 @@ def test_new_app_waits_for_the_old_one_before_it_replaces_it(tmp_path, monkeypat
     running = subprocess.Popen([sys._base_executable, "-c", "import time; time.sleep(1)"])
     assert update.finish(str(old), str(running.pid)) == 0
     assert running.wait(5) == 0 and read(old) == {"App.exe": "2"}
-    assert started == [(old / update.EXE, "--updated")]
+    assert started == [(old / update.EXE, "--updated", str(tmp_path))]
+
+
+def test_read_only_files_and_a_reader_of_the_old_app_do_not_stop_an_update(tmp_path):
+    old = folder(tmp_path / "old", App_exe="1", _internal__both="1")
+    new = folder(tmp_path / "new", App_exe="2", _internal__both="2")
+    for file in (old / "App.exe", old / "_internal/both"):
+        file.chmod(0o444)
+    assert update.replace(new, old)
+    assert read(old) == {"App.exe": "2", "_internal/both": "2"}
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows locks open files")
+def test_what_another_window_holds_stops_the_update_before_the_program_changes(tmp_path, monkeypatch):
+    old = folder(tmp_path / "old", HybridDocToMarkdown_exe="1", _internal__lib="1", licenses__a="1")
+    new = folder(tmp_path / "new", HybridDocToMarkdown_exe="2", _internal__lib="2", licenses__a="2")
+    renamed, rename = [], update._rename
+    monkeypatch.setattr(update, "_rename", lambda source, *rest: (renamed.append(source.name), rename(source, *rest)))
+    assert update.replace(new, old)
+    assert renamed[0] == "_internal" and renamed[-1] == update.EXE + ".update"
+
+
+def test_files_that_the_user_put_into_the_folders_of_the_app_stay(tmp_path):
+    old = folder(tmp_path / "old", _internal__lib="1", _internal__gone="1", _internal__mine="mine", licenses__sub__mine="mine")
+    (old / "_internal/files.txt").write_text("_internal/lib\n_internal/gone\n_internal/files.txt")
+    new = folder(tmp_path / "new", _internal__lib="2", licenses__a="2")
+    assert update.replace(new, old)
+    assert read(old) == {"_internal/lib": "2", "_internal/mine": "mine", "licenses/a": "2", "licenses/sub/mine": "mine"}
+
+
+def test_a_renamed_program_keeps_its_name(tmp_path):
+    old = folder(tmp_path / "old", Converter_exe="1")
+    new = folder(tmp_path / "new", HybridDocToMarkdown_exe="2")
+    assert update.replace(new, old, exe="Converter.exe")
+    assert read(old) == {"Converter.exe": "2"}
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a mutex of Windows")
+def test_a_second_installer_for_the_same_folder_leaves_it_alone(tmp_path, monkeypatch):
+    started = []
+    monkeypatch.setattr(update, "start", lambda *arguments: started.append(arguments))
+    code = "import sys; from document_converter.services.machine import only_one; print(only_one(sys.argv[1]), flush=True); input()"
+    name = f"HybridDocToMarkdown update {os.path.normcase(tmp_path)}"
+    with subprocess.Popen([sys.executable, "-c", code, name], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                          env={**os.environ, "PYTHONPATH": str(Path(update.__file__).parents[2])}) as first:
+        assert first.stdout.readline().strip() == "True"
+        assert update.finish(str(tmp_path), "0") == 0 and not started
+        first.communicate("\n")
+
+
+def test_only_the_folder_of_this_update_and_old_ones_are_removed(tmp_path, monkeypatch):
+    monkeypatch.setattr(update.tempfile, "gettempdir", lambda: str(tmp_path))
+    own, other, left = (folder(tmp_path / f"hybrid-update-{name}", zip="1") for name in ("own", "other", "left"))
+    os.utime(left, (0, 0))
+    update.clean(str(own))
+    assert [path.name for path in tmp_path.iterdir()] == [other.name]
 
 
 @pytest.fixture
@@ -151,8 +207,8 @@ def test_one_click_downloads_checks_unpacks_and_hands_over(key, tmp_path):
     assert closed == [True] and not key.started
     key.window_closed()
     (exe, *arguments), = key.started
-    assert exe.read_text() == "2" and arguments == ["--finish-update", str(tmp_path / "app"), str(os.getpid())]
-    update.clean()
+    assert exe.read_text() == "2" and arguments == ["--finish-update", str(tmp_path / "app"), str(os.getpid()), Path(sys.executable).name]
+    update.clean(str(exe.parent.parent))
     assert not list(key.temp.iterdir())
 
 
@@ -198,3 +254,23 @@ def test_window_asks_github_only_after_the_click(key, monkeypatch):
     window.footer.update_key.click()
     assert asked == [True]
     window.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="tar.exe of Windows")
+def test_a_new_app_that_windows_does_not_start_does_not_keep_the_window_open(key, tmp_path, monkeypatch):
+    data = packed(tmp_path)
+    key.answers += [releases(entry("0.1.0-beta.8", data)), data]
+    key.check()
+    key.wait()
+    monkeypatch.setattr(update, "start", lambda *_arguments: (_ for _ in ()).throw(FileNotFoundError(2, "gone")))
+    key.window_closed()
+    key.window_closed()
+    assert not list(key.temp.iterdir())
+
+
+@pytest.mark.parametrize("answer", [b"[" * 100_000, b'[{"tag_name": "v9.9.9", "assets": [{"size": 1e999}]}]'])
+def test_an_odd_answer_of_github_is_told_as_a_failure(key, answer):
+    key.answers.append(answer)
+    key.check()
+    key.wait()
+    assert key.words[-1][0] in {"Update check failed", "No update available"}

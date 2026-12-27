@@ -6,10 +6,12 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import time
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,6 +21,7 @@ REPOSITORY = "DrBham/Hybrid-Document-To-Markdown"
 RELEASES = f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=20"
 EXE = "HybridDocToMarkdown.exe"
 PREFIX = "hybrid-update-"
+FILES = "files.txt"  # in _internal: the names of all files of the package
 
 
 @dataclass(frozen=True)
@@ -79,10 +82,12 @@ def new_folder() -> Path:
     return Path(tempfile.mkdtemp(prefix=PREFIX))
 
 
-def clean() -> None:
-    """Remove what earlier updates left in TEMP."""
+def clean(own: str = "") -> None:
+    """Remove from TEMP the folder of this update and what older ones left; another copy of the app may be updating now."""
     for folder in Path(tempfile.gettempdir()).glob(PREFIX + "*"):
-        shutil.rmtree(folder, ignore_errors=True)
+        with suppress(OSError):
+            if folder.name == Path(own).name or folder.stat().st_mtime < time.time() - 24 * 3600:
+                shutil.rmtree(folder, ignore_errors=True)
 
 
 def can_replace(folder: Path) -> bool:
@@ -99,7 +104,16 @@ def start(exe: Path, *arguments: str) -> None:
 
 
 def _remove(path: Path) -> None:
-    shutil.rmtree(path) if path.is_dir() else path.unlink(missing_ok=True)
+    """Also what is read-only."""
+    def again(function, name, _error):
+        os.chmod(name, stat.S_IWRITE)
+        function(name)
+
+    if path.is_dir():
+        shutil.rmtree(path, onexc=again)
+    elif path.exists():
+        path.chmod(stat.S_IWRITE)
+        path.unlink()
 
 
 def _rename(source: Path, target: Path, deadline: float) -> None:
@@ -113,9 +127,30 @@ def _rename(source: Path, target: Path, deadline: float) -> None:
             time.sleep(0.25)
 
 
-def replace(new: Path, old: Path, patience: float = 30.0) -> bool:
-    """Put the content of ``new`` into the folder ``old``. Other files there stay; after a failure the old app is back."""
-    names = [entry.name for entry in new.iterdir()]
+def _bring_back(old: Path, going: dict[str, Path]) -> None:
+    """Files that somebody else put into the folders of the old app; its list names those that came with it."""
+    try:
+        ours = set((going["_internal"] / FILES).read_text(encoding="utf-8").splitlines())
+    except (OSError, KeyError):  # version 0.1.0-beta.8 had no list
+        return
+    for name, folder in going.items():
+        for file in [file for file in folder.rglob("*") if file.is_file()]:
+            place = Path(name) / file.relative_to(folder)
+            if place.as_posix() not in ours and not (old / place).exists():
+                (old / place).parent.mkdir(parents=True, exist_ok=True)
+                file.rename(old / place)
+
+
+def replace(new: Path, old: Path, patience: float = 30.0, exe: str = EXE) -> bool:
+    """Put the content of ``new`` into the folder ``old``. Other files there stay; after a failure the old app is back.
+
+    ``exe`` is the name that the user gave the program. The folder _internal comes first because another window
+    holds it, and the program last: what breaks off before that can be started and updated again.
+    """
+    names = sorted((entry.name for entry in new.iterdir()), key=lambda name: (name == EXE, name != "_internal"))
+    if exe != EXE and (old / exe).exists():
+        shutil.copy2(new / EXE, new / exe)
+        names[names.index(EXE)] = exe
     coming, going = ({name: old / (name + ending) for name in names} for ending in (".update", ".outdated"))
     moved: list[str] = []
     try:
@@ -138,16 +173,26 @@ def replace(new: Path, old: Path, patience: float = 30.0) -> bool:
                 if (old / name).exists():
                     _rename(old / name, coming[name], time.monotonic() + patience)
                 _rename(going[name], old / name, time.monotonic() + patience)
+    if done:
+        with suppress(OSError):
+            _bring_back(old, going)
     for path in (*coming.values(), *going.values()):
-        shutil.rmtree(path, ignore_errors=True) if path.is_dir() else path.unlink(missing_ok=True)
+        with suppress(OSError):  # something reads the file: the next update removes it
+            _remove(path)
     return done
 
 
-def finish(old: str, pid: str) -> int:
+def finish(old: str, pid: str, exe: str = EXE) -> int:
     """Runs in the new app, from its folder in TEMP: wait for the old one to end, replace it, and start it."""
     folder, deadline = Path(old), time.monotonic() + 60
+    if not machine.only_one(f"HybridDocToMarkdown update {os.path.normcase(folder)}"):
+        return 0  # the update of another window is at work in this folder, and starts the app
     while machine.is_running(int(pid)) and time.monotonic() < deadline:
         time.sleep(0.1)
-    done = replace(Path(sys.executable).parent, folder)
-    start(folder / EXE, "--updated" if done else "--update-failed")
+    new = Path(sys.executable).parent
+    try:
+        done = replace(new, folder, exe=exe)
+    except OSError:
+        done = False
+    start(folder / (exe if (folder / exe).exists() else EXE), "--updated" if done else "--update-failed", str(new.parent))
     return 0

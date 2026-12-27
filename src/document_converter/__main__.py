@@ -35,7 +35,7 @@ def run(argv: list[str] | None = None) -> int:
         # Older versions start the new one like this: keep the words.
         from .services.update import finish
 
-        return finish(argv[2], argv[3])
+        return finish(*argv[2:5])
     if len(argv) > 1 and argv[1] == "--self-test":
         # Release smoke test: show the window off screen, convert the files of a job as the window does, end by itself.
         import os

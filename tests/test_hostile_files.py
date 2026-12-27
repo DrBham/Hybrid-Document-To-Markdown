@@ -24,7 +24,7 @@ from document_converter.converters.pdf_text import _finish, _literal
 from document_converter.core.models import UnsupportedSource
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
-from document_converter.core.serialization import escape_active, escape_inline, markdown_link, still_formulas
+from document_converter.core.serialization import escape_active, escape_behind_addresses, escape_inline, markdown_link, still_formulas
 from document_converter.embedded_media.pictures import without_metadata
 from document_converter.services.asset_package import AssetPackageExporter, export_with_folder
 from tools.q5_corpus import make_pdf
@@ -32,7 +32,8 @@ from tools.q5_corpus import make_pdf
 IMAGE = "<img src=x onerror=alert(1)>"
 LINK = "[a](javascript:alert(1))"
 TEXTS = [IMAGE, "\\" + IMAGE, "\\\\" + IMAGE, LINK, "\\[a\\](javascript:alert(1))", "[r]: javascript:alert(1)", "`", "a ` " + IMAGE + " `",
-         "```\n" + IMAGE, "~~~ " + IMAGE, "&lt;img&gt;", "[a](&#106;avascript:alert(1))", "</pre></table>" + IMAGE, "<javascript:alert(1)>"]
+         "```\n" + IMAGE, "~~~ " + IMAGE, "&lt;img&gt;", "[a](&#106;avascript:alert(1))", "</pre></table>" + IMAGE, "<javascript:alert(1)>",
+         "https://a.example/x" + IMAGE, "www.a.example/`" + IMAGE + "`", "https://a.example/`" + IMAGE]
 WORD = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
         'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"')
 
@@ -70,6 +71,8 @@ def active(markdown):
             block.append(line)
             continue
         text, block = "\n".join(block), []
+        # A bare address becomes a link up to the next space or "<", with every escape in it.
+        text = re.sub(r"(?<![<(])(?:https?://|www\.)[^\s<]*", "address", text) if not text.startswith("<") else text
         if not text.startswith("<"):  # code spans, then escaped characters
             text = re.sub(r"\\([!-/:-@\[-`{-~])|(?<!`)(`+)(?!`)(?:.*?[^`])??\2(?!`)", " ", text, flags=re.S)
             found += re.findall(r"!\[[^\]]*\]\(<?https?:.*", text)
@@ -738,3 +741,63 @@ def test_a_document_that_holds_a_mark_of_ours_is_not_refused(tmp_path, mark):
     document.save(tmp_path / "a.docx")
     for path in (tmp_path / "a.docx", write(tmp_path, "a.html", f"<p>{text}</p>"), write(tmp_path, "a.txt", text)):
         assert " ".join(convert(path).markdown.split()) == text
+
+
+# Found by the hunt after 0.1.0-beta.8 -------------------------------------------------
+
+
+def cells(*sources, output=None):
+    found = [{"cell_type": "markdown", "metadata": {}, "source": source} for source in sources]
+    if output:
+        found.append({"cell_type": "code", "metadata": {}, "execution_count": 1, "source": "x", "outputs": [
+            {"output_type": "display_data", "metadata": {}, "data": {"text/html": output}}]})
+    return json.dumps({"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": found})
+
+
+def test_code_and_addresses_without_attacks_stay_readable():
+    code = "`https://a.example/x` and `a` [https://a.example](<https://a.example>)`b`"
+    assert escape_behind_addresses(code) == code
+    assert escape_behind_addresses("https://a.example/\\<id>/x") == "https://a.example/&lt;id>/x"
+
+
+@pytest.mark.parametrize("page", ["<samp><pre>one\n# IMG</pre></samp>", "<kbd>a<br>\n\n* IMG</kbd>", "<code>a<caption>b</caption>IMG</code>",
+                                  "<h2><code>a\n\n# IMG</code></h2>"])
+def test_code_with_line_breaks_stays_code(tmp_path, page):
+    markdown = convert(write(tmp_path, "a.html", "<p>x</p>" + page.replace("IMG", html.escape(IMAGE)))).markdown
+    assert not active(markdown) and "onerror" in markdown
+
+
+@pytest.mark.parametrize("sources", [
+    ["[docs]: https://t.example/\n<br>\nuse \\" + IMAGE], ["`" + IMAGE + "\n`| a | b |\n|---|---|"], ["![`" + IMAGE + "`  `"],
+    ["https://a.example/`" + IMAGE + "`"]])
+def test_notebook_text_is_safe_where_viewers_disagree(tmp_path, sources):
+    markdown = convert(write(tmp_path, "a.ipynb", cells(*sources))).markdown
+    assert not re.search(r"(?<!\\)<img", markdown), markdown
+    assert "/\n<br>" not in markdown
+
+
+@pytest.mark.parametrize("notebook", [
+    cells("[r]: https://t.example/p.png", "<div>![photo][r]</div>"), cells("[r]: https://t.example/p.png", output="<b>![r]</b>"),
+    cells("text\n[r]: a.png\n\n- [r]: https://t.example/p.png\n\n![r]"), cells("[r]:\nhttps://t.example/p.png\n\n![r]"),
+    cells("[r]: <https://t.example/p.png>\n\n![r]")])
+def test_notebook_pictures_by_name_do_not_load(tmp_path, notebook):
+    markdown = convert(write(tmp_path, "a.ipynb", notebook)).markdown
+    assert not re.search(r"(?<!\\)!\[", markdown), markdown
+
+
+@pytest.mark.parametrize("style", ["background:url(https://t.example/a)", "background:u\\72l(https://t.example/a)",
+                                   "background:image-set('https://t.example/a' 1x)"])
+def test_pictures_inside_a_page_are_cleaned(tmp_path, style):
+    drawing = f'<svg xmlns="http://www.w3.org/2000/svg" style="{style}"><script>alert(1)</script><style>a{{{style}}}</style><path d="M0 0"/></svg>'
+    address = "data:image/svg+xml;base64," + base64.b64encode(drawing.encode()).decode()
+    for name, content in (("a.html", f'<p>x</p><img src="{address}">'), ("a.ipynb", cells(f"![a]({address})", f'<img src="{address}">'))):
+        kept = re.findall(r"data:image/svg\+xml;base64,([\w+/=]+)", convert(write(tmp_path, name, content)).markdown)
+        assert kept
+        for data in map(base64.b64decode, kept):
+            assert b"path" in data and b"script" not in data and b"t.example" not in data
+
+
+def test_a_drawing_that_names_a_picture_on_the_web_is_plain_code(tmp_path):
+    for body, language in (('A@{ img: "https://t.example/a.png" }', "```\n"), ("A --> B", "```mermaid\n")):
+        text = f"# a\n\n```mermaid\nflowchart LR\n{body}\n```\n"
+        assert language in convert(write(tmp_path, "a.txt", text)).markdown

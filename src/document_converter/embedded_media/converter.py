@@ -9,6 +9,7 @@ import html
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
+from urllib.parse import unquote_to_bytes
 
 from ..core.base_converter import BaseConverter
 from ..core.models import TOO_LARGE, ConversionResult, UnsupportedSource
@@ -45,6 +46,21 @@ def encode_image_data_uri(image_path: Path) -> str:
         raise ValueError(f"unsupported embedded image format: {image_path.suffix}")
     payload = base64.b64encode(without_metadata(image_path.read_bytes())).decode("ascii")
     return f"data:{mime_type};base64,{payload}"
+
+
+def plain_data_uri(address: str) -> str:
+    """A picture that a page holds as a data URI, cleaned like one from a file; "" when it cannot be read."""
+    head, _, data = address.partition(",")
+    kind, *more = head[len("data:"):].lower().split(";")
+    if not kind.strip().startswith("image/"):
+        return address
+    try:
+        data = unquote_to_bytes(data)
+        if more and more[-1].strip() == "base64":
+            data = base64.b64decode(b"".join(data.split()) + b"==")
+    except ValueError:
+        return ""
+    return f"data:{kind.strip()};base64,{base64.b64encode(without_metadata(data)).decode('ascii')}"
 
 
 def _safe_alt_text(value: str) -> str:

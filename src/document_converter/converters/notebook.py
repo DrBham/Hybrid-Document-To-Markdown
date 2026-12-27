@@ -13,8 +13,8 @@ from urllib.parse import quote, unquote
 
 from ..core import progress
 from ..core.models import UnsupportedSource
-from ..core.serialization import fenced
-from ..embedded_media.converter import encode_image_data_uri
+from ..core.serialization import escape_behind_addresses, fenced, outside_fences
+from ..embedded_media.converter import encode_image_data_uri, plain_data_uri
 from ..embedded_media.pictures import save_picture
 from .embedded import part_token
 from .local_html_converter import BLOCKS, SAFE_SCHEMES, LocalHtmlConverter, restore
@@ -172,7 +172,7 @@ _ADDRESS = re.compile(r"[(:]\s*+(?:<([^\n]{0,120})|(\S{0,120}))")
 _REFERENCE = re.compile(r"\]\[([^\[\]\n]*)\]|\]")
 _LINK_END = re.compile(r"""\](?:\[[^\[\]\n]*\]|\(\s*(?:<[^<>\n]*>|(?:[^\s()<>]|\([^\s()<>]*\))*)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\))""")
 _LABEL = re.compile(r"\[([^\[\]\n]{1,200})\]")
-_DEFINITION = re.compile(r"^ {0,3}\[([^\[\]\n]{1,200})\]:[ \t]*(.+)", re.M)
+_DEFINITION = re.compile(r"^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t>]+)*\[([^\[\]\n]{1,200})\]:[ \t]*(?:\n[ \t>]*)?(.+)", re.M)
 _CLOSERS = (("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>"), ("<!", ">"))
 _WITH_CONTENT = {"script", "style", "iframe", "object", "template", "noscript", "title", "textarea", "noembed", "noframes", "xmp"}
 _PLAIN_TAGS = {"b", "strong", "i", "em", "u", "s", "del", "ins", "strike", "sub", "sup", "br", "kbd", "code", "samp", "var", "mark",
@@ -226,7 +226,7 @@ class _Cleaner:
 
     def __init__(self, folder, options):
         self.folder, self.options = folder, options
-        self.warnings, self.labels, self.pictures = [], {}, 0
+        self.warnings, self.labels, self.remote, self.pictures = [], {}, set(), 0
 
     def warn(self, text):
         if text not in self.warnings:
@@ -264,7 +264,8 @@ class _Cleaner:
             return fenced(page, "html").strip("\n")
         for warning in result.warnings:
             self.warn(LINKED_PICTURES if "HTML image" in warning else warning)
-        return result.markdown.strip("\n")
+        # The page has no definitions, but another cell may have one for "![name]".
+        return outside_fences(result.markdown.strip("\n"), lambda text: re.sub(r"!(?=\[(?!(?:\\.|[^\[\]\\])*+\]\(data:))", r"!\\", text))
 
     def markdown(self, text, attachments=None):
         text = _CONTROL.sub("", re.sub(r"\r\n?", "\n", text)).strip("\n")
@@ -302,6 +303,8 @@ class _Cleaner:
                     number += 1
                 renamed[key] = f"{label}-{number}"
                 self.labels[f"{key}-{number}"] = target
+            if _on_the_web(target.lstrip("<")):
+                self.remote |= {key, renamed.get(key, key).casefold()}
         return renamed
 
     def hold(self, value, inline=False):
@@ -318,7 +321,11 @@ class _Cleaner:
                 new = self.inline("\n".join(row for _, row in rows)).split("\n")
                 new = [row for row in new if row.strip(" ")] or [""]
                 prefixes = [prefix for prefix, _ in rows] + [rows[-1][0]] * len(new)
-                lines += [prefix + row for prefix, row in zip(prefixes, new)]
+                named = re.match(r" {0,3}\[", new[0]) is not None
+                for prefix, row in zip(prefixes, new):
+                    if named and _LONE_TAG.match(row):  # some viewers end a definition here and start raw HTML
+                        lines.append(_prefix_below(prefix).rstrip())
+                    lines.append(prefix + row)
             elif kind == "html":
                 if whole and not any(prefix for prefix, _ in rows):
                     end = self.end_of_table(leaves, position)
@@ -365,8 +372,8 @@ class _Cleaner:
                 if index < len(same):
                     end = same[index] + len(mark)
                     piece = text[start:end]
-                    if "$" in piece or "|" in piece:  # viewers with math or tables may see no code here
-                        piece = self.disarm(text, start, end, "\\<", "\\]")
+                    # Viewers with math, tables or a bracket that stays open may see no code here.
+                    piece = self.disarm(text, start, end, "\\<", "\\]")
             elif mark[0] == "$" or mark == "\\begin{":
                 math = _MATH.match(text, start)
                 if math:
@@ -394,7 +401,7 @@ class _Cleaner:
                     piece, end = self.target(text, start, picture)
                 elif picture:
                     name = _REFERENCE.match(text, start)[1] or text[inside:start]
-                    remote = _on_the_web(self.labels.get(name.casefold(), ""))
+                    remote = name.casefold() in self.remote
                     if name.casefold() not in self.labels:
                         output[opened] = "!\\["  # another cell may define the label
                 else:
@@ -414,7 +421,7 @@ class _Cleaner:
                     piece += linked
             output += text[position:start], piece
             position = end
-        return "".join(output) + text[position:] + "".join(linked for *_, linked in brackets)
+        return escape_behind_addresses("".join(output) + text[position:] + "".join(linked for *_, linked in brackets))
 
     @staticmethod
     def disarm(text, start, end, less, bracket):
@@ -447,6 +454,10 @@ class _Cleaner:
         if not _safe(scheme, picture):
             self.warn("Unsupported link scheme removed.")
             return "\\]", start + 1
+        if scheme.startswith("data:") and (match := _TARGET.match(text, start)):
+            address = unescape(match[1] or match[2])
+            clean = plain_data_uri(address) or address
+            return text[start:start + 2] + (" " if text[start + 1] == ":" else "") + self.hold(clean, inline=True), match.end()
         if picture and not scheme.startswith("data:") and not text.startswith("PRESERVED", start + 2):
             self.warn(LINKED_PICTURES)
         return text[start:start + 2], start + 2
@@ -499,7 +510,9 @@ class _Cleaner:
             return f"![{label}]({self.hold(data, inline=True)})"
         if not address or not _safe(scheme, picture=True):
             return f"\\[Picture not included: {label or 'no description'}\\]"
-        if not scheme.startswith("data:"):
+        if scheme.startswith("data:"):
+            address = plain_data_uri(address) or address
+        else:
             self.warn(LINKED_PICTURES)
         return f"![{label}]({re.sub(r'[\s<>()\\]', lambda match: quote(match[0]), address)})"
 

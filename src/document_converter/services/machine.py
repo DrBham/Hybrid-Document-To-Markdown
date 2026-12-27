@@ -111,6 +111,19 @@ def reachable(path):
     return Path("\\\\?\\UNC\\" + text[2:] if text.startswith("\\\\") else "\\\\?\\" + text)
 
 
+def only_one(name: str) -> bool:
+    """Whether no other process has taken this name; Windows gives it back when this process ends."""
+    if os.name != "nt":
+        return True
+    import ctypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+    kernel.CreateMutexW.restype = ctypes.c_void_p
+    kernel.CreateMutexW(None, False, "Local\\" + name.replace("\\", "/")[-240:])  # never closed: it must stay taken
+    return ctypes.get_last_error() != 183  # ERROR_ALREADY_EXISTS
+
+
 @cache
 def slowness():
     """How many times slower than a recent laptop this computer runs Python, from 1 to 10."""

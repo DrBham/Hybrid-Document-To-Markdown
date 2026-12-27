@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 from .models import TOO_LARGE, ConversionResult, UnsupportedSource
-from .serialization import still_formulas
+from .serialization import escape_behind_addresses, outside_fences, still_formulas
 
 
 _INTERNAL_PLACEHOLDER = re.compile(
@@ -52,7 +52,7 @@ def finalize_result(
     if _INTERNAL_PLACEHOLDER.search(result.markdown):  # our mistake, or a document that holds such a word itself
         source_warnings += ("A long code in capital letters and digits stands in the text. Something of the document may be "
                             "missing there: compare that place with the original.",)
-    result = replace(result, markdown=still_formulas(result.markdown))
+    result = replace(result, markdown=outside_fences(still_formulas(result.markdown), escape_behind_addresses))
 
     try:
         encoded = result.markdown.encode("utf-8")

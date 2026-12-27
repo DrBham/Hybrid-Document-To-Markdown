@@ -125,6 +125,7 @@ def _plain_webp(data):
 
 
 _LIVE_PARTS = {"script", "handler", "listener", "metadata", "namedview", "iframe", "object", "embed", "link", "meta", "base", "form"}
+_HIDDEN_LOADS = re.compile(r"\\|image-set\(|\bsrc\(|\bimage\(", re.I)  # u\72l(...) is url(...) as well
 _CSS_LOADS = re.compile(r"@import[^;]*;?|url\((?!\s*[\"']?(?:#|data:))[^)]*(?:\)|$)", re.I)
 
 
@@ -156,10 +157,12 @@ def _plain_svg(data):
             if (local.lower().startswith("on") or "inkscape" in space or "sodipodi" in space or local.lower() in {"href", "src", "srcset", "srcdoc"}
                     and not re.match("#|data:image/(?:png|jpe?g|gif|webp|bmp)[;,]" + ("|https?:|mailto:" if etree.QName(node).localname == "a" else ""), address)):
                 del node.attrib[name]
+            elif local.lower() != "d" and _HIDDEN_LOADS.search(value) and (local == "style" or "(" in value):
+                del node.attrib[name]
             elif "url(" in address:
                 node.set(name, _CSS_LOADS.sub("none", value))
         if etree.QName(node).localname.lower() == "style" and node.text:
-            node.text = _CSS_LOADS.sub("", node.text)
+            node.text = "" if _HIDDEN_LOADS.search(node.text) else _CSS_LOADS.sub("", node.text)
     return etree.tostring(root)
 
 

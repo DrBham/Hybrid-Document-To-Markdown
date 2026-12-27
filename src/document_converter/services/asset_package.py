@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import re
+from contextlib import suppress
 from pathlib import Path
 from urllib.parse import quote
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -18,8 +19,11 @@ def pictures_folder(output_path):
     return output_path.with_name(output_path.stem[:249] + "_files")  # Windows takes names of up to 255 characters
 
 
-def export_with_folder(markdown: str, output_path: Path, overwrite: bool = False) -> int:
-    """Write the Markdown, and its pictures as files that it links to; the number of pictures."""
+def export_with_folder(markdown: str, output_path: Path, overwrite: bool = False, breathe=lambda: None) -> int:
+    """Write the Markdown, and its pictures as files that it links to; the number of pictures.
+
+    ``breathe`` is called after every picture.
+    """
     folder, names, written = pictures_folder(output_path), {}, []
 
     def name(uri):
@@ -42,13 +46,15 @@ def export_with_folder(markdown: str, output_path: Path, overwrite: bool = False
             with new_file(folder / file, overwrite) as picture:
                 picture.write(base64.b64decode(uri.split(",", 1)[1], validate=True))
             written.append(file)
+            breathe()
         with new_file(output_path, overwrite) as file:
             file.write(content.encode("utf-8"))
-    except OSError:
+    except (OSError, MemoryError):
         if created:  # no half of a document stays behind
-            for file in written:
-                reachable(folder / file).unlink(missing_ok=True)
-            reachable(folder).rmdir()
+            with suppress(OSError):  # the first error is the one to tell
+                for file in written:
+                    reachable(folder / file).unlink(missing_ok=True)
+                reachable(folder).rmdir()
         raise
     return len(names)
 

@@ -102,7 +102,7 @@ def nothing_added(left_out: str = "") -> tuple[str, str]:
 
 
 def looking(found: int) -> tuple[str, str]:
-    return "Looking for files", f"{count(found, 'document')} so far. Clear all stops it."
+    return "Looking for files", f"{count(found, 'document')} so far. {'Clear all' if found else 'Stop'} ends the search."
 
 
 def ready(paths: Sequence[str | Path], added: str = "", left_out: str = "") -> tuple[str, str]:

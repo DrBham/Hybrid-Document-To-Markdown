@@ -53,11 +53,11 @@ def export_targets(sources: Iterable[Path], folder: Path, saved: dict[str, Path]
             continue
         name, number = source.stem, 1
         if name.lower() + ".md" in reserved and len(types[source.stem.lower()]) > 1:
-            name = f"{source.stem} ({source.suffix.lower()[1:]})"
+            name = f"{source.stem[:240]} ({source.suffix.lower()[1:]})"
         stem = name
         while name.lower() + ".md" in reserved:
             number += 1
-            name = f"{stem} ({number})"
+            name = f"{stem[:240]} ({number})"  # Windows takes 255 letters
         reserved.add(name.lower() + ".md")
         targets[key] = folder / f"{name}.md"
     return targets

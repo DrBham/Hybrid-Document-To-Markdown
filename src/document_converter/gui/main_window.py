@@ -22,6 +22,7 @@ from ..core.models import BatchConversionResult, FileConversionOutcome
 from ..core.options import ConversionOptions
 from ..services.asset_package import export_with_folder, pictures_folder
 from ..services.batch_converter import BatchConverter
+from ..services.machine import reachable
 from ..services.markdown_exporter import MarkdownExporter
 from . import pictures as art
 from . import questions, wording
@@ -42,6 +43,7 @@ ROOMY = QSize(1180, 620)  # below it the small layout: less space around things,
 MOST_FILES = 10_000  # in one list; whoever drops a whole disk did not mean it
 SIZE = Qt.ItemDataRole.UserRole + 1
 LATER = "Not while files convert. Press Cancel, or wait until they are done."
+UNSAVED = ("converted", "check", "not_saved")
 NO_MEMORY = "There is not enough free memory for this large result. Close other programs, then select the file again."
 GONE = "The result is gone from the temporary folder. Convert this file again."
 
@@ -85,7 +87,9 @@ class MainWindow(QMainWindow):
         self._added = self._finished = 0
         self._started = 0.0
         self._prepared = False  # a parser process waits for the first file
-        self._saving = self._stopping = self._closing = False
+        self._saving = self._stopping = self._closing = self._picking = False
+        self._earlier: dict[str, list] = {}  # good results of files that are converted again
+        self._update_title = ""
         self._step = self._second = ""  # what the gold key and its neighbour do
         self._source_folder = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
         self._output = Path(self._source_folder or Path.home()) / "Markdown Output"
@@ -166,12 +170,12 @@ class MainWindow(QMainWindow):
         self.strip.check_clicked.connect(self._show_next_check)
         self.result.show_file.connect(self._show_file)
         self.result.retry.connect(self._retry)
-        self.result.remove.connect(self._remove_selected)
+        self.result.remove.connect(self._remove_file)
         self.result.said.connect(self._copy_said)
         footer.update_key.clicked.connect(self.updater.check)
-        self.updater.said.connect(lambda title, words, bad: (bad or not self._busy()) and self._say((title, words), bad))
+        self.updater.said.connect(self._updater_said)
         self.updater.busy_changed.connect(lambda busy: footer.update_key.set_off("The update is on its way" if busy else ""))
-        self.updater.ready.connect(self.close)
+        self.updater.ready.connect(self._close_for_update)
         footer.change.clicked.connect(self._choose_output_directory)
         footer.beside_changed.connect(self._choose_place)
         footer.next.clicked.connect(lambda: self._do(self._step))
@@ -255,14 +259,34 @@ class MainWindow(QMainWindow):
         """The number of the answer; Enter means the one at ``enter``, Esc the last one."""
         return questions.ask(self, title, text, *answers, enter=enter)
 
+    @Slot(str, str, bool)
+    def _updater_said(self, title: str, words: str, bad: bool) -> None:
+        """The counter of the download goes on only where it stands: another message may tell of files not saved."""
+        if bad or not self._busy() and (title != self._update_title or self.said[0] == title):
+            self._say((title, words), bad)
+        self._update_title = title
+
+    @Slot()
+    def _close_for_update(self) -> None:
+        if not self._picking and QApplication.activeModalWidget() is None:  # else it is installed when the user closes the window
+            self.close()
+
+    def _pick(self, dialog, *arguments):
+        """What the user chooses in a dialog of Windows, which must not lose its window."""
+        self._picking = True
+        try:
+            return dialog(self, *arguments)
+        finally:
+            self._picking = False
+
     # ---- files come in
 
     @Slot()
     @Slot(int)
     def _choose_files(self, kind: int = 0) -> None:
         filters = file_filters()
-        paths, _ = QFileDialog.getOpenFileNames(
-            self, "Add files", self._source_folder, ";;".join(filters), filters[kind],
+        paths, _ = self._pick(
+            QFileDialog.getOpenFileNames, "Add files", self._source_folder, ";;".join(filters), filters[kind],
             QFileDialog.Option.HideNameFilterDetails)
         if paths:
             self._source_folder = str(Path(paths[0]).parent)
@@ -270,7 +294,7 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _choose_folder(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Add a folder with documents", self._source_folder)
+        folder = self._pick(QFileDialog.getExistingDirectory, "Add a folder with documents", self._source_folder)
         if folder:
             self._source_folder = folder
             self.add_files([folder])
@@ -329,9 +353,13 @@ class MainWindow(QMainWindow):
         if self._incoming is not None and not full:
             if self._thread is None:
                 self._say(wording.looking(self._added))
+                if not self._files:
+                    self._update()  # the key Stop
             self._intake.start()
             return
         self._incoming = None
+        if not self._files:
+            self._update()
         self._report_added(full)
 
     def _append_rows(self, paths: Iterable[Path]) -> None:
@@ -339,7 +367,7 @@ class MainWindow(QMainWindow):
         for path in paths:
             try:
                 resolved = path.resolve()
-                size = resolved.stat().st_size
+                size = reachable(resolved).stat().st_size
             except OSError:
                 self._left_out[MISSING] += 1
                 continue
@@ -486,10 +514,25 @@ class MainWindow(QMainWindow):
     def _show_next_check(self) -> None:
         self._show_next("check", "check")
 
+    @Slot(str)
+    def _remove_file(self, path: str) -> None:
+        """The key in the panel: this one file, whatever else is selected."""
+        item = self._items.get(self._path_key(Path(path)))
+        if item is not None and not self._busy():
+            self._make_current(item)
+            self._remove_selected()
+
     @Slot()
     def _remove_selected(self) -> None:
         selected = self.list.selectedItems()
         if not selected or self._busy():
+            return
+        unsaved = sum(item.data(0, STATE) in UNSAVED for item in selected)
+        if unsaved > 1 and self._ask(
+            "Remove these files?",
+            f"{wording.unsaved(unsaved)} The results are lost when you remove them; the documents stay where they are.",
+            "Remove them", "Go back", enter=1,
+        ):
             return
         row = min(self.list.indexOfTopLevelItem(item) for item in selected)
         with QSignalBlocker(self.list):  # or each removed row would show the result of the next one
@@ -502,6 +545,8 @@ class MainWindow(QMainWindow):
             # All out and the others in again: taking thousands of rows one by one froze the window.
             self.list.invisibleRootItem().takeChildren()
             self.list.addTopLevelItems(list(self._items.values()))
+            for key in self._locked:  # its password field went with the row
+                self._show_state(key)
             self._files = [path for path in self._files if os.path.normcase(path) in self._items]
             self.list.clearSelection()
             if self._files:
@@ -534,7 +579,7 @@ class MainWindow(QMainWindow):
         self._tell()
 
     def _unsaved(self) -> int:
-        return sum(self._states[state] for state in ("converted", "check", "not_saved"))
+        return sum(self._states[state] for state in UNSAVED)
 
     # ---- the result on the right
 
@@ -636,6 +681,8 @@ class MainWindow(QMainWindow):
         self._running.clear()
         for path in self._batch:
             key = self._path_key(path)
+            if key in self._outcomes and self._outcomes[key].succeeded:
+                self._earlier[key] = [(known, known[key]) for known in (self._outcomes, self._saved, self._pictures, self._noted) if key in known]
             for known in (self._outcomes, self._saved, self._pictures, self._noted, self._locked):
                 known.pop(key, None)
             self._show_state(key)
@@ -713,7 +760,12 @@ class MainWindow(QMainWindow):
             self._tell()
 
     def _take_outcome(self, key: str, outcome: FileConversionOutcome) -> None:
-        if was_cancelled(outcome.error):  # it waits again: Convert goes on with it
+        if key in self._earlier and not outcome.succeeded:  # it may be the only copy by now
+            for known, value in self._earlier[key]:
+                known[key] = value
+            if not was_cancelled(outcome.error):
+                self._unsaid = f"{outcome.source_path.name} could not be converted again. The result from before is still here"
+        elif was_cancelled(outcome.error):  # it waits again: Convert goes on with it
             self._outcomes.pop(key, None)
         else:
             self._outcomes[key] = outcome
@@ -741,6 +793,7 @@ class MainWindow(QMainWindow):
         self._after_batch()
 
     def _after_batch(self) -> None:
+        self._earlier.clear()
         shown = self._shown_item()
         if shown is None or self._path_key(self._item_path(shown)) not in self._outcomes:
             order = sorted(self._batch, key=lambda path: self._path_key(path) not in self._noted) or self._files
@@ -797,7 +850,7 @@ class MainWindow(QMainWindow):
 
     @Slot()
     def _choose_output_directory(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Choose the folder for the Markdown files", str(self._output))
+        folder = self._pick(QFileDialog.getExistingDirectory, "Choose the folder for the Markdown files", str(self._output))
         if folder and not self._saving:
             self._show_output_folder(Path(folder))
             self._update()
@@ -819,7 +872,7 @@ class MainWindow(QMainWindow):
         return self._saved[key].parent != self._output or bool(number) and beside is not self._beside
 
     def _taken(self, target: Path) -> bool:
-        return target.exists() or self._beside and pictures_folder(target).exists()
+        return reachable(target).exists() or self._beside and reachable(pictures_folder(target)).exists()
 
     def _show_output_folder(self, folder: Path) -> None:
         self._output = Path(folder)
@@ -836,7 +889,8 @@ class MainWindow(QMainWindow):
         shown = self._shown_item()
         key = self._path_key(self._item_path(shown)) if shown is not None else None
         folder = self._saved.get(key, next(reversed(self._saved.values()))).parent
-        if not folder.is_dir() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder))):
+        # The "/" at the end keeps Windows from starting a program "Report.bat" beside the folder "Report".
+        if not folder.is_dir() or not QDesktopServices.openUrl(QUrl.fromLocalFile(f"{folder}/")):
             self._complain(f"The folder {folder.name or folder} could not be opened. Choose another one, then save again.")
 
     @Slot()
@@ -849,7 +903,7 @@ class MainWindow(QMainWindow):
             return
         folder = self._output
         try:
-            folder.mkdir(parents=True, exist_ok=True)
+            reachable(folder).mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             self._say(wording.not_saved(0, len(converted), wording.save_failure(exc, folder)[1]), bad=True)
             return
@@ -857,18 +911,20 @@ class MainWindow(QMainWindow):
         targets = export_targets((outcome.source_path for outcome in converted), folder, self._saved)
         waiting = [outcome for outcome in converted  # what is new, and what was deleted since
                    if (key := self._path_key(outcome.source_path)) not in self._saved or self._elsewhere(key)
-                   or not targets[key].exists()]
+                   or not reachable(targets[key]).exists()]
         if not waiting:  # a second click on Save must not end in a question about replacing files
             self._say((self._story()[0][0], f"Already saved in {folder.name or folder}."))
             return
         existing = {key for key in (self._path_key(outcome.source_path) for outcome in waiting) if self._taken(targets[key])}
         overwrite = False
         if existing:
-            names = [wording.one_line(targets[key].name) for key in targets if key in existing]
+            names = [words for target in (targets[key] for key in targets if key in existing) for words, there in (
+                         (target.name, reachable(target).exists()),
+                         (f"the pictures in {pictures_folder(target).name}", self._beside and reachable(pictures_folder(target)).exists())) if there]
             answer = self._ask(
                 "Files with these names exist",
-                f"{count(len(existing), 'file')} in {wording.one_line(str(folder))} would be replaced: "
-                f"{', '.join(names[:3])}{' and others' if len(names) > 3 else ''}.",
+                f"In {wording.one_line(str(folder))} this would replace "
+                f"{', '.join(map(wording.one_line, names[:3]))}{' and others' if len(names) > 3 else ''}.",
                 "Replace", "Save only new names", "Cancel", enter=1,
             )
             if answer == 2:
@@ -903,6 +959,14 @@ class MainWindow(QMainWindow):
     def _save(self, waiting, targets: dict[str, Path], existing: set[str], overwrite: bool) -> tuple[int, list[str]]:
         """Write the results; the window stays alive in between, for a slow disk takes its time."""
         saved, failures, shown = 0, [], monotonic()
+
+        def breathe():
+            nonlocal shown
+            if monotonic() - shown > 0.1:
+                self.footer.show_progress(saved, len(waiting), f"{saved:,} of {len(waiting):,} saved")
+                QApplication.processEvents()
+                shown = monotonic()
+
         for outcome in waiting:
             if self._stopping:
                 break
@@ -912,27 +976,24 @@ class MainWindow(QMainWindow):
                 continue
             try:
                 if self._beside:
-                    pictures = export_with_folder(markdown, targets[key], overwrite=key in existing)
+                    pictures = export_with_folder(markdown, targets[key], overwrite=key in existing, breathe=breathe)
                 else:
                     self._exporter.export(markdown, targets[key], overwrite=key in existing)
                     pictures = markdown.count("data:image/")
-            except OSError as exc:
+            except (OSError, MemoryError) as exc:
                 # The exporter puts plain words into a new error; the reason itself is behind it. No name for it here:
                 # it would hold this call with all its results, and their copies on the disk, after the list is cleared.
-                row, sentence = wording.save_failure(
+                row, sentence = ("Not enough free memory. Close other programs, then save again.",) * 2 if isinstance(exc, MemoryError) else wording.save_failure(
                     exc.__cause__ if isinstance(exc.__cause__, OSError) else exc, targets[key].parent)
                 failures.append(sentence)
                 self._saved.pop(key, None)
                 self._pictures.pop(key, None)
-                self._set_state(self._items[key], "not_saved", "Not saved", row, f"{targets[key]}: {exc.strerror or exc}")
+                self._set_state(self._items[key], "not_saved", "Not saved", row, f"{targets[key]}: {getattr(exc, 'strerror', None) or exc}")
             else:
                 saved += 1
                 self._saved[key], self._pictures[key] = targets[key], (self._beside, pictures)
                 self._show_state(key)
-            if monotonic() - shown > 0.1:
-                self.footer.show_progress(saved, len(waiting), f"{saved:,} of {len(waiting):,} saved")
-                QApplication.processEvents()
-                shown = monotonic()
+            breathe()
         return saved, failures
 
     # ---- what can be done now
@@ -974,9 +1035,9 @@ class MainWindow(QMainWindow):
             else:
                 self._show_batch()
         elif not files:
-            self._step, self._second = "", ""
+            self._step = ""
             footer.show_step("Convert", "pen", "", off="Add files first")
-            footer.show_second()
+            self._show_other(("clear", "Stop", "cross", "Stop looking for files") if self._incoming is not None else None)
         elif waiting:
             self._step = "convert"
             footer.show_step(f"Convert {count(waiting, 'file')}", "pen", "Convert the waiting files on this computer (Ctrl+Enter)")
@@ -1021,6 +1082,12 @@ class MainWindow(QMainWindow):
         log.clear_key.set_off(LATER if busy else "")
         self.list.set_locks_off(LATER if busy else "")
 
+    @Slot()
+    def _save_and_close(self) -> None:
+        self._save_all()
+        if not self._unsaved() and self.isVisible():
+            self.close()
+
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt override
         event.ignore()
         if self._busy():
@@ -1047,8 +1114,9 @@ class MainWindow(QMainWindow):
                 "Save and close", "Close without saving", "Go back",
             )
             if answer == 0:
-                self._save_all()
-            if answer == 2 or answer == 0 and self._unsaved():
+                # Not in this event: Qt would take a second click on X for the end of it, whatever was saved by then.
+                QTimer.singleShot(0, self._save_and_close)
+            if answer != 1:
                 return
         self._incoming = None
         self._batch_converter.close()
