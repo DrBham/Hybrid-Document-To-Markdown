@@ -96,6 +96,7 @@ def epub_to_html(source, folder, options):
         present = [part for part in dict.fromkeys(chapters) if part in names]
         if len(present) < len(set(chapters)):
             warnings.append(f"{len(set(chapters)) - len(present)} chapter(s) listed in the book are missing from the file.")
+        known = set(present)
         for number, part in enumerate(present, 1):
             soup = BeautifulSoup(_plain_text(archive.read(part)), "lxml")  # twice as fast on long chapters
             owner = posixpath.dirname(part)
@@ -117,7 +118,8 @@ def epub_to_html(source, folder, options):
                     link.wrap(soup.new_tag("sup"))  # often only the style sheet raises it: 1990 and note 1 would be 19901
                 if not url_scheme(link["href"]):
                     page = resolve(owner, link["href"])
-                    if page in pages and page not in present:  # one that only a link opens
+                    if page in pages and page not in known:  # one that only a link opens
+                        known.add(page)
                         present.append(page)
                     link.unwrap()  # chapter files no longer exist in the single output
             body = soup.body or soup

@@ -44,6 +44,9 @@ def convert(path, content):
     # Pages, components and pictures inside other elements.
     ("<p>a</p><iframe srcdoc='<title>t</title><p>KATA</p><script>x</script>'></iframe>", "a\n\nKATA"),
     ("<div><template shadowrootmode=open><p>KATA</p></template></div><template><p>draft</p></template>", "KATA"),
+    ("<div><template shadowmode=open><p>KATA</p></template></div>", "KATA"),
+    ("<style>.n::before, i:after {content: 'KATA1 '} /* .n:before {content: 'no'} */ p:after {content: '\\e900'} @media print {.n:before {content: 'no'}}"
+     " b:after {content: ' /'}</style><p class=n>x</p><p><i>y </i><b>z</b></p>", "KATA1 x\n\n*y KATA1* **z**"),
     ("<object data='https://e.org/a.svg'>KATA</object>", "[Picture: KATA](https://e.org/a.svg)"),
     ("<svg><image href='https://e.org/a.png'/><a xlink:href='https://e.org/b'><text>KATA</text></a></svg>",
      "[Picture](https://e.org/a.png) [KATA](https://e.org/b)"),
@@ -52,6 +55,7 @@ def convert(path, content):
     # Text that would join the words, lines or items beside it.
     ("<textarea>KATA1\nKATA2</textarea>", "KATA1  \nKATA2"),
     ("<p>a<ul><li>b</ul>KATA1</p>KATA2", "a\n\n- b\n\nKATA1\n\nKATA2"),
+    ("<p>KATA1<span style='display:block'>KATA2</span>KATA3</p>", "KATA1 KATA2 KATA3"),
     ("KATA1<p></p>KATA2<div></div>KATA3", "KATA1\n\nKATA2\n\nKATA3"),
     ("<ul><li>a<ul><li>b</li></ul>KATA</li><li>c<ol><li>d</li></ol></li></ul>", "- a\n  - b\n\n  KATA\n- c\n  1. d"),
     ("<ul>KATA1<li>a</li>KATA2 <b>x</b><li>b</li></ul>", "KATA1\n\n- a\n\nKATA2 **x**\n\n- b"),
@@ -191,6 +195,15 @@ def test_every_phone_of_a_contact(tmp_path):
         p001A001F="IPM.Contact", **{f"p{number:04X}001F": f"KATA{number}" for number in numbers})})
     markdown = convert(tmp_path / "a.msg", data).markdown
     assert [label for number, label in numbers.items() if f"**{label}:** KATA{number}" not in markdown] == []
+
+
+def test_every_kind_of_frame_in_a_web_archive(tmp_path):
+    page = "<frameset><frame src='a.xhtml'><frame src='b.txt'><frame src='gone.html'></frameset>"
+    parts = [f"Content-Type: {kind}\nContent-Location: http://e.org/{name}\n\n{text}" for kind, name, text in (
+        ("text/html", "", page), ("application/xhtml+xml", "a.xhtml", "<p>KATA1</p>"), ("text/plain", "b.txt", "KATA2 <b>"))]
+    result = convert(tmp_path / "a.mht", "From: <Saved by Blink>\nSubject: S\n" + mixed(*parts, kind="related"))
+    assert result.markdown == "# S\n\nKATA1\n\nKATA2 \\<b>"
+    assert result.warnings == ("A frame of this page is not in the file, or it shows no page.",)
 
 
 # Books

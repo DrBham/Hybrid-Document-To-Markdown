@@ -759,10 +759,16 @@ class _Page:
             if node.decomposed:  # it stood in the <noframes> of another one
                 continue
             child = _lookup(places, base, str(node.get("src") or ""))
-            if child is None or child.used or child.kind != "text/html" or depth > 10 or node.name == "iframe" and (
+            shown = child is not None and child.kind in {"text/html", "application/xhtml+xml", "text/plain"}
+            if not shown or child.used or depth > 10 or node.name == "iframe" and (
                     _is_dot(node) or HIDDEN_STYLE.search(str(node.get("style", "")))):
+                if node.name == "frame" and node.get("src") and not shown:
+                    self.warnings.append("A frame of this page is not in the file, or it shows no page.")
                 continue
-            inner = self.page(child, files, places, base, depth + 1)
+            if child.kind == "text/plain":
+                child.used, inner = True, self.soup(text_html(decode(child.data, child.charset)[0]))
+            else:
+                inner = self.page(child, files, places, base, depth + 1)
             for title in inner("title"):
                 title.decompose()
             node.name, node.attrs = "div", {}

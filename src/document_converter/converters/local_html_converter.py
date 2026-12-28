@@ -25,6 +25,7 @@ from ..embedded_media.converter import MIME_TYPES, encode_image_data_uri, plain_
 
 
 META_CHARSET = re.compile(rb"<meta[^>]+charset\s*=\s*[\"']?\s*([A-Za-z0-9_.:-]+)", re.I)
+BLOCK_STYLE = re.compile(r"display\s*:\s*(?:block|flex|grid|table|list-item)\b", re.I)
 HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden", re.I)
 HEADINGS = ["h1", "h2", "h3", "h4", "h5", "h6"]
 BLOCKS = HEADINGS + [
@@ -445,10 +446,33 @@ def open_frames(soup):
             node.clear()
             node.extend(list(inner.contents))
     for node in soup("template"):
-        if node.get("shadowrootmode"):
+        if node.get("shadowrootmode") or node.get("shadowmode"):  # the second in web archives of Chrome
             node.name = "div"
             for text in node.find_all(string=lambda text: type(text) is TemplateString):
                 text.replace_with(NavigableString(text))
+
+
+_STYLE_TEXT = re.compile(r"""(?:^|;)\s*content\s*:\s*(?:"([^"\\]{1,200})"|'([^'\\]{1,200})')\s*(?:!\s*important\s*)?(?:;|$)""", re.I)
+
+
+def write_style_texts(soup):
+    """Words that the style sheet in the page puts before or behind its elements: .note::before {content: "Note:"}."""
+    found = []
+    for style in soup("style"):
+        css, depth, start, name = re.sub(r"/\*(?:.*?\*/|.*)", "", style.string or "", flags=re.S), 0, 0, ""
+        for brace in re.finditer("[{}]", css) if re.search(r":(?:before|after)\b", css) else ():
+            piece, start = css[start:brace.start()], brace.end()
+            depth = depth + 1 if brace[0] == "{" else max(depth - 1, 0)
+            if brace[0] == "{":
+                name = piece if depth == 1 else ""  # rules inside @media are for other screens or paper
+            elif depth == 0 and (text := _STYLE_TEXT.search(piece)) and re.search(r"[^\W\d_]{2}", text[1] or text[2]):
+                # shortcut: selectors with parents or states are not followed; add them when a real page needs it.
+                found += [(match[1], match[2].lower(), text[1] or text[2]) for selector in name.split(",")
+                          if (match := re.fullmatch(r"\s*([\w.#-]+)::?(before|after)\s*", selector, re.I))]
+    for selector, place, text in found[:50]:
+        with suppress(Exception):  # no selector after all
+            for node in soup.select(selector, limit=1000):
+                node.insert(0 if place == "before" else len(node.contents), text)
 
 
 def object_pictures(soup):
@@ -511,14 +535,14 @@ def write_labels(soup):
             node.append(label)
             if label == str(node.get("title", "")).strip():
                 del node["title"]
-    known = None
+    told, page = set(), None
     for node in soup(["abbr", "acronym"]):
         meaning = " ".join(str(node.get("title") or "").split())
-        if meaning and not re.match(r"\d{4}-\d\d", meaning):  # old pages keep the time of a post there
-            known = soup.get_text().lower() if known is None else known
-            if meaning.lower() not in known:
+        if meaning and meaning.lower() not in told and not re.match(r"\d{4}-\d\d", meaning):  # old pages keep the time of a post there
+            told.add(meaning.lower())
+            page = soup.get_text().lower() if page is None else page
+            if len(told) > 500 or meaning.lower() not in page:
                 node.insert_after(f" ({meaning})")
-                known += meaning.lower()
 
 
 def sanitize_html(soup):
@@ -567,6 +591,9 @@ def sanitize_html(soup):
     for node in soup.find_all(True):
         for name in list(node.attrs):
             value = str(node.attrs[name]).strip()
+            if name == "style" and node.name in {"span", "label", "a", "b", "strong"} and BLOCK_STYLE.search(value):
+                node.insert_before(" ")  # it has a line of its own
+                node.insert_after(" ")
             if name == "href" and value.lower().startswith("tel:") and (
                     number := re.sub(r"\D", "", value)) not in re.sub(r"\D", "", node.get_text()):
                 node.append(f" ({'+' if '+' in value else ''}{number})")
@@ -1073,6 +1100,7 @@ class LocalHtmlConverter:
         if office:
             from .word_html import tidy_office_page
             warnings += tidy_office_page(soup, preserved, self.options)
+        write_style_texts(soup)
         object_pictures(soup)
         write_labels(soup)
         for node in soup.find_all("img"):
