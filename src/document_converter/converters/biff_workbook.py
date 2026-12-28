@@ -8,9 +8,11 @@ import zlib
 from ..core import progress
 from ..core.models import UnsupportedSource
 from ..embedded_media.pictures import MAX_UNZIPPED_BYTES, as_png
+from .cell_format import number_text
 from .excel_formulas import ERRORS, Unreadable, formula_text, plain_name, sheet_prefix
 from .legacy_excel import BROKEN, FORMATS, VISIBLE, Book, Sheet, font_parts, rich_text
 from .office_package import DAMAGED, LOCKED
+from .worksheets import MAX_CHART_ROWS
 
 _BOF = {0x009, 0x209, 0x409, 0x809}
 _CODE_PAGES = {367: "ascii", 1200: "utf-16-le", 10000: "mac-roman", 32768: "mac-roman", 32769: "cp1252"}
@@ -296,32 +298,60 @@ class _ChartNames:
     def __init__(self, book):
         self.book, self.stack, self.last = book, [], 0
         self.title, self.series, self.axes, self.others, self.ranges = [], [], [], [], []
+        self.order, self.unseen, self.formats = [], set(), {}  # by series: its name; whether no reader sees its cells; the format of its categories
+        self.part, self.stored = 0, {}  # (1 values or 2 categories, series): {point: value}
 
     def read(self, kind, body, more):
         if kind == 0x1033:
             self.stack.append([self.last, "", 0])
         elif kind == 0x1034 and self.stack:
             block, text, link = self.stack.pop()
+            if block == 0x1003:
+                self.order.append(text)
             if text and block == 0x1003:
                 self.series.append(text)
             elif text and block == 0x1025 and link in _AXES:
                 self.axes.append((_AXES[link], text))
             elif text and block == 0x1025:  # the title, or a label that somebody typed
                 (self.title if link == 1 else self.others).append(text)
+        elif kind == 0x1065:
+            self.part = unpack_from("<H", body)[0]
+        elif self.part in (1, 2) and kind in (0x203, 0x204):
+            point, series = unpack_from("<HH", body)
+            if point <= MAX_CHART_ROWS:
+                self.stored.setdefault((self.part, series), {})[point] = (
+                    unpack_from("<d", body, 6)[0] if kind == 0x203 else self.book.text(body, 6, 2)[0])
         elif kind == 0x1B6 and more and unpack_from("<H", body, 10)[0]:  # a text box on the chart
             self.others.append(self.book.box_text(body, more)[0].strip())
         elif kind == 0x100D and self.stack and not self.stack[-1][1]:
             self.stack[-1][1] = self.book.text(body, 2, 1)[0]
         elif kind == 0x1027 and self.stack:
             self.stack[-1][2] = unpack_from("<H", body)[0]
-        elif kind == 0x1051 and len(body) > 8 and body[0] in (1, 2) and body[1] == 2:  # values or categories, from cells
+        elif kind == 0x1051 and len(body) > 7 and body[0] in (1, 2):  # values or categories
+            cells = ""
             try:
-                cells = "=" + formula_text(body[8:8 + unpack_from("<H", body, 6)[0]], b"", self.book.version, self.book, (0, 0)).lstrip("=")
+                if body[1] == 2:
+                    cells = "=" + formula_text(body[8:8 + unpack_from("<H", body, 6)[0]], b"", self.book.version, self.book, (0, 0)).lstrip("=")
             except Unreadable:
-                return
-            if cells not in self.ranges:
+                pass
+            if body[0] == 2:
+                self.formats[len(self.order)] = self.book.formats.get(unpack_from("<H", body, 4)[0], "General")
+            elif not cells or "#REF!" in cells or any(part.strip("=(").rpartition("!")[0] not in self.book.visible for part in cells.split(",")):
+                self.unseen.add(len(self.order))
+            if cells and cells not in self.ranges:
                 self.ranges.insert(len(self.ranges) - (body[0] == 2 and bool(self.ranges)), cells)  # categories come first in an .xlsx
         self.last = kind
+
+    def rows(self):
+        """[(name, categories, values)] of the series whose numbers stand nowhere but in the chart."""
+        found = []
+        for number in sorted(self.unseen & set(range(len(self.order)))):
+            values, categories = (self.stored.get((part, number), {}) for part in (1, 2))
+            if any(type(value) is float for value in values.values()):
+                count, code = max((*values, *categories)) + 1, self.formats.get(number, "General")
+                found.append((self.order[number], [number_text(value, code) if type(value) is float else value for value in map(categories.get, range(count))],
+                              [value if type(value) is float else None for value in map(values.get, range(count))]))
+        return found
 
     def names(self):
         return list(dict.fromkeys(self.title + self.series + [text for _, text in sorted(self.axes)]
@@ -344,6 +374,7 @@ class BiffBook(Book):
         starts = self._globals(source.stem)
         self.formats = {number: self.formats.get(number) or "General" for number in {*self.formats, *self.styles}}
         self.pictures = _blips(bytes(self.pictures))
+        self.visible = {sheet_prefix(sheet.name)[:-1] for sheet in self.sheets if self.wanted(sheet)}
         for number, tokens in self.meanings.items():
             try:
                 self.defined.setdefault(self.names[number], formula_text(tokens, b"", self.version, self, (0, 0)))
@@ -785,7 +816,7 @@ class BiffBook(Book):
                 hidden = hidden or bool(item["text"].strip() or shape["picture"])
                 continue
             if "chart" in item:
-                sheet.objects.append((*place, "chart", item["chart"].names(), item["chart"].ranges))
+                sheet.objects.append((*place, "chart", item["chart"].names(), item["chart"].ranges, item["chart"].rows()))
             elif shape["picture"]:
                 number = shape["picture"] - 1
                 data = _blip(self.pictures[number]) if number < len(self.pictures) else None
@@ -800,7 +831,7 @@ class BiffBook(Book):
                 continue
             place = item.get("place", (0, 0))
             if "chart" in item:
-                sheet.objects.append((*place, "chart", item["chart"].names(), item["chart"].ranges))
+                sheet.objects.append((*place, "chart", item["chart"].names(), item["chart"].ranges, item["chart"].rows()))
             elif "data" in item:
                 sheet.objects.append((*place, "picture", item["data"], ""))
             elif item["text"].strip():

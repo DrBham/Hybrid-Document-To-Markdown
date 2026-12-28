@@ -29,7 +29,7 @@ _ENGLISH = (("January", "February", "March", "April", "May", "June", "July", "Au
             ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"))
 _INDONESIAN = (("Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"),
                ("Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"))
-_TOKEN = re.compile(r'"([^"]*)"?|\\(.)|\[([^\]]*)\]|_(.)|\*(.)|(General)|(AM/PM|A/P)|(E[+-])'
+_TOKEN = re.compile(r'"([^"]*)"?|\\(.)|\[([^\]]*)\]|_(.)|\*(.)|(General)|(AM/PM|A/P|上午/下午)|(E[+-])'
                     r"|(y+|m+|d+|h+|s+(?:\.0+)?|b+|e+|g+)|(;)|(.)", re.I | re.S)
 _CONDITION = re.compile(r"(<=|>=|<>|<|>|=)\s*(-?\d+(?:\.\d+)?)$")
 _LAST_DAY = 2958466  # Excel knows no date after 9999-12-31
@@ -288,7 +288,7 @@ def _moment(section, value, typed, date1904):
             shown.update({"h": "dh", "m": "dhn", "s": "dhns"}[code[0]])
             text.append(str(seconds // {"h": 3600, "m": 60, "s": 1}[code[0]]).zfill(size))
         elif kind == "half":
-            text.append(("AM" if hour < 12 else "PM") if len(code) > 3 else code[0] if hour < 12 else code[2])
+            text.append((code.upper() if len(code) > 3 else code).split("/")[hour >= 12])
         elif kind == "date":
             shown.add(code[0])
             first = code[0]

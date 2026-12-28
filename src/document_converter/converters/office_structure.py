@@ -59,7 +59,7 @@ def _chart_names(archive, part, root):
     names = []
     for node in root.iter():
         if node.tag in {_CHART + "tx", _CHART_EX + "tx"}:
-            names.append(node.findtext(f".//{node.tag[:-2]}v") or _words(node))
+            names.append(" ".join(value.text or "" for value in node.iter(node.tag[:-2] + "v")).strip() or _words(node))
         elif node.tag == _CHART + "trendline":
             names.append(node.findtext(_CHART + "name"))
         elif node.tag == _CHART + "dispUnits" and node.find(_CHART + "dispUnitsLbl") is not None and node.find(f".//{_CHART}tx") is None:

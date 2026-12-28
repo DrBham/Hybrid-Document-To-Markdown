@@ -23,6 +23,8 @@ MAX_CELL_TAGS = 5_000_000  # with the empty ones, which only cost time
 MAX_STEPS = 2_000_000  # cells looked at for merged ranges and links, of a whole workbook
 MAX_HTML_ROWS = 200  # a longer table with merged cells is easier to read as a pipe table
 NO_RANGE = "[0]!$A$1"  # stands in the charts of old workbooks, whose numbers are not known
+STORED = "[0]!$B$"  # the beginning of what stands there for numbers that only the chart has
+MAX_CHART_ROWS, MAX_CHART_COLUMNS = 1000, 100
 _MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _REL_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
 _C, _V, _F, _IS, _ROW = (_MAIN + name for name in ("c", "v", "f", "is", "row"))
@@ -573,12 +575,12 @@ class Workbook:
             sheet.sparklines.append((texts[-1], texts[0]) if len(texts) > 1 else ("", "".join(texts)))
         elif name == "scenario":
             user, remark = (_inline(node.get(key) or "") for key in ("user", "comment"))
-            values = ", ".join(f"{cell.get('r')} = {_inline(cell.get('val') or '')}" for cell in node.iterchildren(_MAIN + "inputCells"))
+            values = ", ".join(_inline(f"{cell.get('r')} = {cell.get('val') or ''}") for cell in node.iterchildren(_MAIN + "inputCells"))
             sheet.scenarios.append(f"{_inline(node.get('name') or '')}{f' ({user})' if user else ''}: " + "; ".join(filter(None, (values, remark))))
         elif name == "dataValidation":
             texts = {child.tag.rsplit("}", 1)[-1]: "".join(child.itertext()).strip() for child in node}
             source = self.with_files(_clean(texts.get("formula1", ""))) if node.get("type") == "list" else ""
-            places = ", ".join((node.get("sqref") or texts.get("sqref", "")).split())
+            places = _inline(", ".join((node.get("sqref") or texts.get("sqref", "")).split()))
             for flag, keys, label in (("showInputMessage", ("promptTitle", "prompt"), ""), ("showErrorMessage", ("errorTitle", "error"), "on a wrong value: ")):
                 message = ": ".join(filter(None, (_inline(node.get(key) or "") for key in keys)))
                 if message and places and node.get(flag) in {"1", "true"}:
@@ -983,12 +985,21 @@ def _chart(book, part, location, names, visible):
                                     for node in root.iter("{*}f") if node.getparent().tag.endswith("}datalabelsRange")
                                     or node.getparent().getparent().tag.rsplit("}", 1)[-1] in {"val", "yVal", "cat", "xVal", "bubbleSize", "data"}))
         if NO_RANGE in ranges:
-            return _chart_line(location, names, [cells for cells in ranges if cells != NO_RANGE])
-        shown = all(reference.rpartition("!")[0].strip("'").replace("''", "'") in visible for reference in ranges)
-        if not ranges or not shown or root.find(".//{*}numLit/{*}pt") is not None or root.find(".//{*}strLit/{*}pt") is not None:  # typed into the chart
+            for node in list(root.iter("{*}ser")):
+                if not (node.findtext("{*}val//{*}f") or "").startswith(STORED):
+                    node.getparent().remove(node)
+            shown = not any(cells.startswith(STORED) for cells in ranges)
+            ranges = [cells for cells in ranges if cells != NO_RANGE and not cells.startswith(STORED)]
+        else:  # numbers that were typed into the chart have no range
+            shown = bool(ranges) and all(reference.rpartition("!")[0].strip("'").replace("''", "'") in visible for reference in ranges) and not any(
+                root.find(f".//{{*}}{kind}/{{*}}pt") is not None for kind in ("numLit", "strLit"))
+        if not shown:
             labels = [label.text or "" for label in root.iterfind(".//{*}dlblRangeCache/{*}pt/{*}v")]
-            names = "; ".join(filter(None, (names, *dict.fromkeys(labels[:1000]))))
-            rows = [row[:100] for row in (chart_rows(root)[1] or newer_chart_rows(root))[:1000]]
+            names = "; ".join(filter(None, (names, *dict.fromkeys(labels[:MAX_CHART_ROWS]))))
+            rows = chart_rows(root)[1] or newer_chart_rows(root)
+            if len(rows) > MAX_CHART_ROWS or rows and len(rows[0]) > MAX_CHART_COLUMNS:
+                book.notes.append(f"Only the first {MAX_CHART_ROWS:,} rows and {MAX_CHART_COLUMNS} columns of the numbers of a chart are in the result.")
+                rows = [row[:MAX_CHART_COLUMNS] for row in rows[:MAX_CHART_ROWS]]
     except Exception:  # a broken chart costs its numbers only
         pass
     return _chart_line(location, names, ranges) + ("\n" + table([[str(value) for value in row] for row in rows]) if rows else "")
@@ -1163,7 +1174,7 @@ def _described(book, related):
         if kind == "table" and (root := book.part(target)) is not None:
             for node in root.iter("{http://schemas.microsoft.com/office/spreadsheetml/2009/9/main}table"):
                 text = ": ".join(filter(None, (_inline(node.get(key) or "") for key in ("altText", "altTextSummary"))))
-                tables += [f"{root.get('ref')}: {text}"] if text else []
+                tables += [f"{_inline(root.get('ref') or '')}: {text}"] if text else []
         elif kind == "slicer":
             slicers += filter(None, (_inline(node.get("caption") or "") for node in book.children(target)))
     return tables, slicers

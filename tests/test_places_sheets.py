@@ -175,6 +175,8 @@ PLACES = {
                                          "</c:ser></c:barChart>"), "| 1 | 5 | 7731 |"),
     "labels of a chart from hidden cells": (chart(series("<c:extLst><c:ext><c15:datalabelsRange><c15:f>H!A1</c15:f><c15:dlblRangeCache>"
                                                          '<c:pt idx="0"><c:v>KATA1</c:v></c:pt></c15:dlblRangeCache></c15:datalabelsRange></c:ext></c:extLst>')), "Units; KATA1 (data:"),
+    "title of a series from two cells": (chart(series().replace("<c:v>Units</c:v>", '<c:strRef><c:strCache><c:pt idx="0"><c:v>KATA1</c:v></c:pt>'
+                                                                '<c:pt idx="1"><c:v>KATA2</c:v></c:pt></c:strCache></c:strRef>')), "KATA1 KATA2 (data:"),
     "check box beside its row": (control('objectType="CheckBox" checked="Checked">'), "- B4: ☑"),
     "drop-down on the sheet": (control('objectType="Drop" sel="2"><itemLst><item val="KATA1"/><item val="KATA2"/></itemLst>'), "- B4: Choices: KATA1, KATA2 (chosen: KATA2)"),
     "drop-down with choices from cells": ({**control('objectType="Drop" sel="1" fmlaRange="$A$1:$A$9">'), "rows": '<row r="1"><c r="A1" t="str"><v>KATA1</v></c></row>'},
@@ -206,11 +208,26 @@ def test_a_comment_in_a_hidden_row_is_counted(tmp_path):
     assert "Hidden rows or columns skipped in worksheet: S (1 row)" in notes
 
 
-def test_every_place_at_once(tmp_path):
-    """The words of ordinary places stand in the text as before."""
+def test_the_words_of_common_places_stand_as_before(tmp_path):
     markdown, notes = book(tmp_path, '<row r="1"><c r="A1" t="inlineStr"><is><r><t>KA</t></r><r><t>TA1</t></r></is></c><c r="B1" t="b"><f>KATA2()</f><v>1</v></c></row>',
                            '<headerFooter differentFirst="1"><oddHeader>KATA3</oddHeader><evenFooter>KATA4</evenFooter><firstHeader>KATA5</firstHeader></headerFooter>')
     assert set(re.findall(r"KATA\d", markdown)) == {f"KATA{number}" for number in range(1, 6)} and not notes
+
+
+def test_no_place_becomes_live_html(tmp_path):
+    bad = "&lt;img src=x&gt;"
+    related = (("d1", "drawing", "../drawings/drawing1.xml"), ("t1", "table", "../tables/table1.xml"), ("t2", "slicer", "../slicers/slicer1.xml"))
+    given = drawing(anchor(shape(lines([bad]), '<a:hlinkClick r:id="l1"/>', descr=bad + "x")), ("l1", "hyperlink", f"file:{bad}"))
+    path = tmp_path / "book.xlsx"
+    book(tmp_path, '<row r="1"><c r="A1" t="str"><f>[1]a!A1</f><v>5</v></c></row>',
+         f'<scenarios><scenario name="{bad}" user="{bad}" comment="{bad}"><inputCells r="{bad}" val="{bad}"/></scenario></scenarios><dataValidations>'
+         f'<dataValidation type="list" showInputMessage="1" prompt="{bad}" promptTitle="{bad}" sqref="{bad}"><formula1>"{bad}"</formula1></dataValidation>'
+         f'</dataValidations><hyperlinks><hyperlink ref="A1" location="{bad}" tooltip="{bad}x"/></hyperlinks><drawing r:id="d1"/>', related, {
+             **given["parts"], "xl/slicers/slicer1.xml": f'<slicers><slicer caption="{bad}"/></slicers>',
+             "xl/tables/table1.xml": f'<table {MAIN} ref="{bad}"><extLst><ext><x14:table altText="{bad}"/></ext></extLst></table>',
+             "xl/externalLinks/_rels/externalLink1.xml.rels": relations(("rId1", "externalLinkPath", f"file:{bad}"))}, FILE["names"], FILE["linked"])
+    markdown = ConverterRouter(options=ConversionOptions(metadata_mode="omit")).convert(path).markdown
+    assert markdown.count("<img") > 14 and not re.search(r"(?<!\\)<img", re.sub("`[^`]*`", "", markdown))
 
 
 def old_shape(row, column, options=b""):
@@ -235,6 +252,7 @@ def old_name(name, tokens, flags=0):
 
 NAME = b"\x23" + pack("<HH", 1, 0)
 LABEL = rec(0x1025) + rec(0x1033) + rec(0x100D, b"\0\0" + text("KATA1", 1)) + rec(0x1027, pack("<HHH", 4, 0, 0)) + rec(0x1034)
+SERIES = rec(0x1003) + rec(0x1033) + rec(0x100D, b"\0\0" + text("KATA1", 1)) + rec(0x1051, bytes([1, 1, 0, 0, 0, 0, 0, 0])) + rec(0x1034)
 OLD_PLACES = {
     "choices": (old_validation(0xC0083, ["KATA1", "KATA3", "KATA2", "\0"], b"\x17" + text("KATA4\0KATA5", 1)), b"",
                 "Choices:\n- B2:B3: KATA4, KATA5\n\nInput messages:\n- B2:B3: KATA1: KATA2\n- B2:B3: on a wrong value: KATA3\n"),
@@ -243,6 +261,9 @@ OLD_PLACES = {
     "state of a check box": (rec(0xEC, old_shape(4, 2)) + old_object(11, pack("<HH4H", 0x12, 8, 1, 0, 0, 0)) + old_box("KATA1"), b"", "- C5: ☑ KATA1"),
     "state of an option": (rec(0xEC, old_shape(4, 2)) + old_object(12, pack("<HH4H", 0x12, 8, 0, 0, 0, 0)), b"", "- C5: ☐"),
     "alternative text of a shape": (rec(0xEC, old_shape(4, 2, pack("<HI", 0x8381, 12) + "KATA1\0".encode("utf-16-le"))) + old_object(2), b"", "- C5: Shape: KATA1"),
+    "numbers that only the chart has": (rec(0xEC, old_shape(4, 2)) + old_object(5) + bof(0x20) + SERIES + rec(0x1065, b"\2\0") + rec(0x204, pack("<HHH", 1, 0, 0) + text("KATA2"))
+                                        + rec(0x1065, b"\1\0") + number(0, 0, 7.5) + number(1, 0, 8.0) + rec(0x0A), b"",
+                                        "Chart anchored at C5: KATA1\n\n| Category | KATA1 |\n| --- | --- |\n| 1 | 7.5 |\n| KATA2 | 8 |\n"),
     "typed label and text box of a chart": (rec(0xEC, old_shape(4, 2)) + old_object(5) + bof(0x20) + LABEL + old_object(6) + old_box("KATA2") + rec(0x0A), b"",
                                             "Chart anchored at C5: KATA1; KATA2"),
 }

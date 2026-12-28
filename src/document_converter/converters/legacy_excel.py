@@ -15,7 +15,7 @@ from ..core.models import UnsupportedSource
 from .excel_formulas import Unreadable, formula_text, from_r1c1
 from .faithful_converter import XML_ENCODING
 from .office_package import DAMAGED
-from .worksheets import NO_RANGE
+from .worksheets import NO_RANGE, STORED
 
 MAX_ROWS, MAX_COLUMNS = 1048576, 16384
 MAX_FORMULA_WORK = 32 * 1024 * 1024  # one shared formula can stand for thousands of cells
@@ -60,7 +60,7 @@ class Sheet:
         self.merged = []  # (first row, first column, last row, last column)
         self.links = []  # (first row, last row, first column, last column, target, place in the target)
         self.comments = {}  # (row, column): (author, text)
-        self.objects = []  # (row, column, "picture", bytes or None, description), (.., "chart", names, its ranges), (.., "text", text)
+        self.objects = []  # (row, column, "picture", bytes or None, description), (.., "chart", names, its ranges, numbers that only it has), (.., "text", text)
         self.header = self.footer = ""  # of the printed page, in the codes of Excel
         self.validations = []  # as XlsxWriter keeps them
         self.damaged = False
@@ -170,11 +170,14 @@ def _write(book, path):
                 "num_format": _CONTROL.sub("", number_format), "font_strikeout": bool(look & STRUCK), "font_script": look & 3})
         return styles[number_format, look]
 
-    def chart(names, ranges=()):
+    def chart(names, ranges=(), rows=()):
         drawn = output.add_chart({"type": "column"})
         for name, cells in zip_longest(names, [*ranges[:100], None]):  # the last one says that the numbers are not known
             series = {"values": cells or "=" + NO_RANGE, "values_data": [0]}
             drawn.add_series({"name": _CONTROL.sub("", name).lstrip("="), **series} if name else series)
+        for number, (name, categories, values) in enumerate(rows[:100]):  # XlsxWriter keeps one list of numbers for every range
+            drawn.add_series({"name": _CONTROL.sub("", name).lstrip("="), "categories": f"={STORED}{2 * number + 1}", "values": f"={STORED}{2 * number + 2}",
+                              "categories_data": [text and _CONTROL.sub("", text) for text in categories], "values_data": values})
         return drawn
 
     pages = []
