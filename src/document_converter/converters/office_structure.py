@@ -6,7 +6,8 @@ from uuid import uuid4
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
-from ..core.serialization import escape_inline, fenced
+from ..core.models import UnsupportedSource
+from ..core.serialization import escape_inline, fenced, without_path
 
 
 _REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
@@ -49,27 +50,42 @@ def _anchors(root):
 
 
 def _alternative(node):
-    """The alternative text of a shape, a picture or a chart."""
+    """The alternative text of a shape, a picture or a chart; Google Sheets gives every one of them a title of this kind."""
     properties = node.find(f".//{_DRAWING}cNvPr")
-    return "" if properties is None else ": ".join(filter(None, (properties.get("title"), properties.get("descr"))))
+    title, text = ("", "") if properties is None else (without_path(properties.get(key) or "") for key in ("title", "descr"))
+    return ": ".join(filter(None, ("" if title in {"Chart", "Drawing", "Image"} else title, text)))
 
 
-def _chart_names(archive, part, root):
-    """What stands in a chart: its titles, series, labels, trend lines, units and the texts drawn on it."""
+def _told(node):
+    """The alternative text that a person wrote for a shape or a chart."""
+    from .docx_structure import _meaningful_alt
+    text = _alternative(node)
+    return text if _meaningful_alt(text) and "automatically generated" not in text else ""
+
+
+def _chart_names(data):
+    """What stands in a chart: its titles, series, labels, trend lines and units."""
     names = []
-    for node in root.iter():
+    for node in parse_xml(data).iter():
         if node.tag in {_CHART + "tx", _CHART_EX + "tx"}:
-            names.append(" ".join(value.text or "" for value in node.iter(node.tag[:-2] + "v")).strip() or _words(node))
+            fields = [text for field in node.iter(_ART + "fld") for text in field.iter(_ART + "t") if re.fullmatch(r"\[.*\]", text.text or "")]
+            for text in fields:  # "[CELLRANGE]" stands for what the chart shows there
+                text.text = ""
+            name = " ".join(value.text or "" for value in node.iter(node.tag[:-2] + "v")).strip() or _words(node)
+            names.append(name if not fields or re.search(r"\w", name) else "")
         elif node.tag == _CHART + "trendline":
             names.append(node.findtext(_CHART + "name"))
         elif node.tag == _CHART + "dispUnits" and node.find(_CHART + "dispUnitsLbl") is not None and node.find(f".//{_CHART}tx") is None:
             unit = node.find(_CHART + "builtInUnit")
             names.append("" if unit is None else re.sub("(?=[A-Z])", " ", unit.get("val", "")).capitalize())
-        elif node.tag == _CHART + "userShapes":
-            drawn = part_targets(archive, part).get(node.get(_REL + "id"))
-            if drawn in archive.namelist():
-                names += [_words(shape) for shape in parse_xml(archive.read(drawn)).iter(_ON_CHART + "sp")]
-    return list(dict.fromkeys(name for name in names if name and name.strip()))
+    return names
+
+
+def _drawn_texts(archive, part, data):
+    """The texts that somebody drew on a chart."""
+    node = parse_xml(data).find(_CHART + "userShapes") if b"userShapes" in data else None
+    drawn = None if node is None else part_targets(archive, part).get(node.get(_REL + "id"))
+    return [_words(shape) for shape in parse_xml(archive.read(drawn)).iter(_ON_CHART + "sp")] if drawn in archive.namelist() else []
 
 
 def _diagram_texts(data):
@@ -87,28 +103,43 @@ def _set_equations(anchor, equations):
             from lxml import etree
             from .docx_structure import equation_markdown
             token = "HDMMATH" + uuid4().hex.upper()
-            equations[token] = equation_markdown(etree.fromstring(ET.tostring(node[0])))[0]
+            try:
+                equations[token] = equation_markdown(etree.fromstring(ET.tostring(node[0])))[0]
+            except Exception:  # thousands of levels
+                equations[token] = "[Equation unavailable]"
             node.clear()
             ET.SubElement(node, _ART + "t").text = token
 
 
-def drawing_objects(archive, drawing_part, states=None, equations=None):
+def drawing_objects(archive, drawing_part, states=None, equations=None, grow=len):
     """What one worksheet drawing holds, from top to bottom, with the cell where it starts.
 
     Pictures are (media part, location, description, bytes), or in place of the bytes the address of a
     picture from elsewhere (empty for a missing one), charts (chart part, location, title and
-    series names, None), text boxes, shapes and diagrams (None, location, text, None), and what a
-    click on one of them opens (None, location, address, "link").
+    series names, None), text boxes, shapes and diagrams (None, location, text, None), what a
+    click on one of them opens (None, location, address, "link"), and (None, "", "", "damaged")
+    for a part that cannot be read.
     ``states`` has a mark for every form control, by the id of its shape; ``equations`` gets
-    {token in a text: Markdown}.
+    {token in a text: Markdown}; ``grow`` gets every text that a small file can ask for many times.
     """
     from openpyxl.utils import get_column_letter
-    from .docx_structure import _meaningful_alt
     entries, media, image_targets = [], {}, part_targets(archive, drawing_part)
-    linked = part_targets(archive, drawing_part, external=True)
+    linked, known = part_targets(archive, drawing_part, external=True), {}
+
+    def attempt(read, *given):
+        """What one part of the drawing holds; a damaged one costs only itself."""
+        try:
+            return read(*given)
+        except UnsupportedSource:
+            raise
+        except Exception:
+            entries.append((None, "", "", "damaged"))
+            return []
 
     def place(anchor):
-        return [int(anchor.findtext(f"{_DRAWING}from/{_DRAWING}{part}", "0")) for part in ("row", "col")]
+        """The row and the column of its first cell, counted from 0."""
+        texts = [anchor.findtext(f"{_DRAWING}from/{_DRAWING}{part}", "").strip()[:9] for part in ("row", "col")]
+        return [min(int(text), most) if text.isdecimal() else 0 for text, most in zip(texts, (1048575, 16383))]
 
     def pictures(parent, location, alt):
         for blip in parent.iter(_ART + "blip"):
@@ -125,7 +156,7 @@ def drawing_objects(archive, drawing_part, states=None, equations=None):
                     media[media_part] = ""
             entries.append((media_part, location, alt, media[media_part]))
 
-    for anchor in sorted(_anchors(parse_xml(archive.read(drawing_part))), key=place):  # the file has them in the order they overlap
+    def read(anchor):
         for parent in [node for node in anchor.iter() if any(child.tag == _COMPATIBILITY + "Fallback" for child in node)]:
             newer = next(parent.iter(_DRAWING + "graphicFrame"), None) is not None  # a newer chart or a slicer; the fallback only says that it is one
             if newer or next(parent.iter(_EQUATION), None) is not None:
@@ -134,42 +165,49 @@ def drawing_objects(archive, drawing_part, states=None, equations=None):
                     parent.remove(child)
         if equations is not None:
             _set_equations(anchor, equations)
-        start = anchor.find(_DRAWING + "from")
         location = "absolute drawing anchor"
-        if start is not None:
-            location = get_column_letter(int(start.findtext(_DRAWING + "col")) + 1) + str(int(start.findtext(_DRAWING + "row")) + 1)
+        if anchor.find(_DRAWING + "from") is not None:
+            row, column = place(anchor)
+            location = f"{get_column_letter(column + 1)}{row + 1}"
         for picture in anchor.iter(_DRAWING + "pic"):
             pictures(picture, location, _alternative(picture))
         for kind in ("sp", "cxnSp", "grpSp"):
             for shape in anchor.iter(_DRAWING + kind):
                 own = shape.find(f"{_DRAWING}nv{kind[0].upper()}{kind[1:]}Pr/{_DRAWING}cNvPr")
-                text = _words(shape) if kind == "sp" else ""
-                state = (states or {}).get(own.get("id"), "") if own is not None and kind == "sp" else ""
-                alt = _alternative(shape) if own is not None else ""
+                text = _words(shape).strip() if kind == "sp" else ""
+                if own is not None and kind == "sp":
+                    text = ((states or {}).get(own.get("id"), "") + text).strip()
+                alt = _told(shape) if own is not None else ""
                 filling = shape.find(f"{_DRAWING}spPr/{_ART}blipFill")
                 if filling is not None and filling.find(_ART + "tile") is None:  # a tiled one is a pattern
-                    pictures(filling, location, alt)
-                elif _meaningful_alt(alt) and alt.strip() != text.strip():
-                    text = f"{text.strip()} (alternative text: {alt})" if text.strip() else f"Shape: {alt}"
-                if (state + text).strip():
-                    entries.append((None, location, (state + text).strip(), None))
+                    pictures(filling, location, _alternative(shape))
+                elif alt and alt.strip() != text:
+                    text = f"{text} (alternative text: {alt})" if text else f"Shape: {alt}"
+                if text:
+                    entries.append((None, location, text, None))
         for link in anchor.iter(_ART + "hlinkClick"):
             key = link.get(_REL + "id")
             target = linked.get(key) or image_targets.get(key, "").partition("#")[2]
             if target:
                 entries.append((None, location, target, "link"))
         for frame in anchor.iter(_DRAWING + "graphicFrame"):
-            alt = _alternative(frame)
-            described = [f"alternative text: {alt}"] if _meaningful_alt(alt) else []
-            for reference in frame.iter(_DIAGRAM + "relIds"):
-                data_part = image_targets.get(reference.get(_REL + "dm"))
-                if data_part in archive.namelist():
-                    entries.append((None, location, "Diagram: " + "; ".join(_diagram_texts(archive.read(data_part)) + described), None))
-            for reference in frame.iter():
-                chart_part = image_targets.get(reference.get(_REL + "id")) if reference.tag in {_CHART + "chart", _CHART_EX + "chart"} else None
-                if chart_part in archive.namelist():
-                    names = _chart_names(archive, chart_part, parse_xml(archive.read(chart_part)))
-                    entries.append((chart_part, location, "; ".join(names + described), None))
+            described = [f"alternative text: {alt}"] if (alt := _told(frame)) else []
+            for reference in [node for node in frame.iter() if node.tag in {_DIAGRAM + "relIds", _CHART + "chart", _CHART_EX + "chart"}]:
+                diagram = reference.tag == _DIAGRAM + "relIds"
+                part = image_targets.get(reference.get(_REL + ("dm" if diagram else "id")))
+                if part not in archive.namelist():
+                    continue
+                if part not in known:
+                    data = attempt(archive.read, part) or b""
+                    texts = attempt(_diagram_texts, data) if diagram else attempt(_chart_names, data) + attempt(_drawn_texts, archive, part, data)
+                    texts = [text for text in texts if text and text.strip()]
+                    known[part] = "; ".join(texts if diagram else dict.fromkeys(texts))
+                text = "; ".join(filter(None, (known[part], *described)))
+                grow(text)
+                entries.append((None, location, "Diagram: " + text, None) if diagram else (part, location, text, None))
+
+    for anchor in sorted(_anchors(parse_xml(archive.read(drawing_part))), key=place):  # the file has them in the order they overlap
+        attempt(read, anchor)
     return entries
 
 

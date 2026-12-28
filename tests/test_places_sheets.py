@@ -10,6 +10,7 @@ from test_legacy_excel import art, bof, number, rec, save, text
 from test_legacy_excel import workbook as old_workbook
 
 from document_converter.converters.cell_format import number_text
+from document_converter.converters.faithful_converter import guess_delimiter
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
 
@@ -111,9 +112,9 @@ def old_drawing(kind, content="", more=""):
         f"<x:Anchor>1, 0, 3, 0, 4, 0, 5, 0</x:Anchor>{more}</x:ClientData></v:shape></xml>")}}
 
 
-def control(properties, row=3, number=1025):
+def control(properties, row=3, number=1025, look=""):
     """A form control as Excel 2010 writes it: its anchor stands in a choice between versions."""
-    return drawing(versions(anchor(shape(id=number, hidden=1), row)), after=f'<controls><control shapeId="{number}" r:id="f1"/></controls>',
+    return drawing(versions(anchor(shape(id=number, hidden=1).replace("<xdr:cNvPr", f"<xdr:cNvPr {look}"), row)), after=f'<controls><control shapeId="{number}" r:id="f1"/></controls>',
                    related=(("f1", "ctrlProp", "../ctrlProps/ctrlProp1.xml"),),
                    parts={"xl/ctrlProps/ctrlProp1.xml": f'<formControlPr xmlns="{MS}/spreadsheetml/2009/9/main" {properties}</formControlPr>'})
 
@@ -182,6 +183,9 @@ PLACES = {
     "drop-down on the sheet": (control('objectType="Drop" sel="2"><itemLst><item val="KATA1"/><item val="KATA2"/></itemLst>'), "- B4: Choices: KATA1, KATA2 (chosen: KATA2)"),
     "drop-down with choices from cells": ({**control('objectType="Drop" sel="1" fmlaRange="$A$1:$A$9">'), "rows": '<row r="1"><c r="A1" t="str"><v>KATA1</v></c></row>'},
                                           "- B4: Choices: $A$1:$A$9 (chosen: KATA1)"),
+    "alternative text of a drop-down": (control('objectType="Drop" sel="9" fmlaRange="$A$1:$A$2">', look='descr="KATA1"'),
+                                        "- B4: Choices: $A$1:$A$2 (chosen: number 9) (alternative text: KATA1)\n"),
+    "newer error": (rich_value(("errorType", "subType"), 8, 0), "\n#SPILL!\n"),
     "button of Excel 2007": (old_drawing("Button", "KATA1"), "- B4: KATA1"),
     "lines of an old group box": (old_drawing("GBox", "KATA1<br>KATA2"), "- B4: KATA1 KATA2"),
     "file of a linked object": ({**FILE, "after": '<oleObjects><oleObject progId="Word.Document.12" link="[1]!\'\'\'\'" shapeId="1025"/></oleObjects>'},
@@ -204,6 +208,98 @@ def test_a_phonetic_guide_that_excel_hides_stays_out(tmp_path):
     parts, _ = PLACES["phonetic guide that the cell shows"]
     markdown, _ = book(tmp_path, **{**parts, "rows": '<row r="1"><c r="A1" t="s"><v>0</v></c></row>'})
     assert "東京" in markdown and "KATA1" not in markdown
+
+
+def test_a_row_with_a_shown_guide_does_not_show_the_others(tmp_path):
+    parts, _ = PLACES["phonetic guide that the cell shows"]
+    markdown, _ = book(tmp_path, **{**parts, "rows": '<row r="1" ph="1"><c r="A1" t="s"><v>0</v></c></row>'})
+    assert "東京" in markdown and "KATA1" not in markdown
+
+
+def test_no_folder_and_no_server_is_named(tmp_path):
+    path, server = r"C:\Users\rina\KATA1.png", r"\\srv01\share\KATA2.xlsx"
+    markdown, _ = book(tmp_path, **drawing(
+        anchor(shape(descr=path)) + anchor(shape(lines(["Go"]), '<a:hlinkClick r:id="l1"/>', descr=server)) + frame('<c:chart r:id="c1"/>', path),
+        ("l1", "hyperlink", "file:///" + server), ("c1", "chart", "../charts/chart1.xml"), parts={"xl/charts/chart1.xml": f"<c:chartSpace {SPACES}/>"},
+        after=f'<hyperlinks><hyperlink ref="A1" r:id="l1" tooltip="file:///{server} - Click"/></hyperlinks>', related=(("l1", "hyperlink", "file:///C:/Users/rina/KATA3%201.xlsx"),)))
+    old, _ = shown(save(tmp_path / "book.xls", old_workbook([("S", 0, number(0, 0, 5.0) + rec(0xEC, old_shape(
+        4, 2, pack("<HI", 0x8381, 2 * len(path) + 2) + (path + "\0").encode("utf-16-le"))) + old_object(2))])))
+    for text in (markdown, old):
+        assert "KATA1.png" in text and not re.search("rina|srv01|share|C:", text)
+    assert "- B4: KATA2.xlsx\n" in markdown and "- A1: KATA3 1.xlsx\n- A1 (screen tip): KATA2.xlsx - Click\n" in markdown
+
+
+def test_descriptions_that_a_program_wrote_stay_out(tmp_path):
+    made = drawing(frame('<c:chart r:id="c1"/>', "Chart, bar chart Description automatically generated") + anchor(shape(title="Drawing")) + anchor(
+        '<xdr:graphicFrame><xdr:nvGraphicFramePr><xdr:cNvPr id="5" name="Chart 1" title="Chart"/></xdr:nvGraphicFramePr>'
+        '<a:graphic><c:chart r:id="c1"/></a:graphic></xdr:graphicFrame>') + anchor(
+        '<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="6" name="image1.png" title="Image"/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="p1"/></xdr:blipFill></xdr:pic>'),
+        ("p1", "image", "../media/image1.png"), ("c1", "chart", "../charts/chart1.xml"), parts={
+            "xl/charts/chart1.xml": f"<c:chartSpace {SPACES}><c:barChart>{series()}</c:barChart></c:chartSpace>"})
+    markdown, _ = book(tmp_path, **made)
+    assert "alternative text" not in markdown and "Shape:" not in markdown and "![S — B4][" in markdown and markdown.count("B4: Units (data") == 2
+
+
+def test_a_chart_of_visible_cells_shows_no_table_and_no_field_names(tmp_path):
+    one = '<c:numLit><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit>'
+    label = ('<c:dLbls><c:dLbl><c:tx><c:rich><a:p><a:fld type="CELLRANGE"><a:t>[CELLRANGE]</a:t></a:fld><a:r><a:t>; </a:t></a:r>'
+             '<a:fld type="VALUE"><a:t>[VALUE]</a:t></a:fld></a:p></c:rich></c:tx></c:dLbl></c:dLbls>')
+    markdown, _ = book(tmp_path, **chart(f"<c:bubbleChart>{series(f'{label}<c:errBars><c:plus>{one}</c:plus></c:errBars><c:bubbleSize>{one}</c:bubbleSize>')}</c:bubbleChart>"))
+    assert "B4: Units (data: `S!$A$1`)\n" in markdown and "| Units |" not in markdown
+
+
+def diagram(points, links=""):
+    return drawing(frame('<dgm:relIds r:dm="g1"/>') + anchor(shape(lines(["KATA9"]))), ("g1", "diagramData", "../diagrams/data1.xml"), parts={
+        "xl/diagrams/data1.xml": f"<dgm:dataModel {SPACES}><dgm:ptLst>" + "".join(
+            f'<dgm:pt modelId="{number}" type="{kind}"><dgm:t>{lines([text])}</dgm:t></dgm:pt>' for number, kind, text in points)
+        + f'</dgm:ptLst><dgm:cxnLst>{"".join(links)}</dgm:cxnLst></dgm:dataModel>'})
+
+
+def link(source, target, order=0, arrow=0):
+    return f'<dgm:cxn srcId="{source}" destId="{target}" srcOrd="{order}" sibTransId="{arrow}"/>'
+
+
+def test_the_arrows_of_smartart_are_told_once(tmp_path):
+    points = [(0, "doc", " "), (1, "node", "One"), (2, "node", "Two"), (3, "node", "One"), (11, "sibTrans", "then"), (12, "sibTrans", "2")]
+    markdown, _ = book(tmp_path, **diagram(points, [link(0, 1, 0, 11), link(0, 2, 1, 12), link(0, 3, 2)]))
+    assert "Diagram: One; then; Two; One\n" in markdown
+
+
+def test_a_damaged_part_of_a_drawing_costs_only_itself(tmp_path):
+    deep = "<m:rad><m:e>" * 3000 + "</m:e></m:rad>" * 3000
+    for number, parts in enumerate((
+            diagram([(0, "doc", " "), *((number, "node", f"N{number}") for number in range(1, 1500))], [link(number, number + 1) for number in range(1499)]),
+            drawing(anchor(shape(lines(["Area ", f"<a14:m><m:oMath>{deep}</m:oMath></a14:m>"]))) + anchor(shape(lines(["KATA9"])))),
+            drawing(anchor(shape(lines(["x"]))).replace("<xdr:col>1<", "<xdr:col>999999999999<") + anchor(shape(lines(["KATA9"])), "x")),
+            drawing(frame('<c:chart r:id="c1"/>') + anchor(shape(lines(["KATA9"]))), ("c1", "chart", "../charts/chart1.xml"), parts={"xl/charts/chart1.xml": "<c"}))):
+        markdown, notes = book(tmp_path, **parts)
+        assert "KATA9" in markdown and ("damaged" in notes) == (number == 3)
+        assert number or "N1499" in markdown
+    old = old_drawing("Button", "KATA9")
+    old["parts"] = {name: text.replace("1, 0, 3,", f"1, 0, {'9' * 5000},") for name, text in old["parts"].items()}
+    assert "KATA9" in book(tmp_path, **old)[0]
+
+
+def test_one_rule_for_many_cells_is_one_line(tmp_path):
+    rules = "".join(f'<dataValidation type="list" {MESSAGES} sqref="C{row}"><formula1>"Yes,No"</formula1></dataValidation>' for row in range(2, 500))
+    markdown, _ = book(tmp_path, after=f"<dataValidations>{rules}</dataValidations>")
+    assert "Choices:\n- C2:C499: Yes, No\n\nInput messages:\n- C2:C499: KATA1: KATA2\n- C2:C499: on a wrong value: KATA3: KATA4\n" in markdown
+
+
+def test_one_chart_in_many_places_is_read_once(tmp_path, monkeypatch):
+    from document_converter.converters import docx_structure
+    read, rows = [], docx_structure.chart_rows
+    monkeypatch.setattr(docx_structure, "chart_rows", lambda root: read.append(1) or rows(root))
+    parts = chart(f'<c:barChart>{series(cells="H!A1")}</c:barChart>')
+    parts["parts"]["xl/drawings/drawing1.xml"] = f"<xdr:wsDr {SPACES}>{frame('<c:chart r:id=%sc1%s/>' % (chr(34), chr(34))) * 30}</xdr:wsDr>"
+    markdown, _ = book(tmp_path, **parts)
+    assert markdown.count("| 1 | 5 |") == 30 and len(read) == 1
+
+
+def test_rare_separators_need_the_same_cells_in_every_row():
+    assert guess_delimiter("a^b^c\n1^2^3\n4^5, x^6\n") == ("^", True) and guess_delimiter("a~b~c\n1~2~3\n") == ("~", True)
+    for text in ("10~20\n30~40\n", "a^b^c\n1^2\n", "x^2+y^2\n", "f,g\na,x^2+y^2\nb,x^2+y^2\n"):
+        assert guess_delimiter(text) == (",", True)
 
 
 def test_a_chinese_clock_shows_the_half_of_the_day():
@@ -258,6 +354,12 @@ def old_name(name, tokens, flags=0):
     return rec(0x18, pack("<HBBHHH4x", flags, 0, len(name), len(tokens), 0, 0) + b"\0" + name.encode() + tokens)
 
 
+def old_list(chosen, look=0):
+    tokens = b"\x25" + pack("<4H", 0, 1, 0, 0)
+    formula = pack("<HI", len(tokens), 0) + tokens + b"\0"
+    return old_object(20, pack("<HHH", 0x13, 0x1FEE, len(formula)) + formula + pack("<4H", 2, chosen, look << 8, 0))
+
+
 NAME = b"\x23" + pack("<HH", 1, 0)
 LABEL = rec(0x1025) + rec(0x1033) + rec(0x100D, b"\0\0" + text("KATA1", 1)) + rec(0x1027, pack("<HHH", 4, 0, 0)) + rec(0x1034)
 SERIES = rec(0x1003) + rec(0x1033) + rec(0x100D, b"\0\0" + text("KATA1", 1)) + rec(0x1051, bytes([1, 1, 0, 0, 0, 0, 0, 0])) + rec(0x1034)
@@ -270,6 +372,9 @@ OLD_PLACES = {
     "meaning of a name": (rec(6, pack("<HHHd6xH", 0, 1, 0, 5.0, len(NAME)) + NAME), old_name("Rate", b"\x1e" + pack("<H", 7731)), "- Rate: `=7731`"),
     "state of a check box": (rec(0xEC, old_shape(4, 2)) + old_object(11, pack("<HH4H", 0x12, 8, 1, 0, 0, 0)) + old_box("KATA1"), b"", "- C5: ☑ KATA1"),
     "state of an option": (rec(0xEC, old_shape(4, 2)) + old_object(12, pack("<HH4H", 0x12, 8, 0, 0, 0, 0)), b"", "- C5: ☐"),
+    "drop-down on the sheet": (number(1, 0, 7.25) + rec(0xEC, old_shape(4, 2)) + old_list(2), b"", "- C5: Choices: $A$1:$A$2 (chosen: 7.25)\n"),
+    "screen tip of a link": (rec(0x1B8, bytes(24) + pack("<II", 2, 8) + pack("<I", 5) + "S!A2\0".encode("utf-16-le"))
+                             + rec(0x800, pack("<5H", 0x800, 0, 0, 0, 0) + "KATA1\0".encode("utf-16-le")), b"", "- A1 (screen tip): KATA1"),
     "alternative text of a shape": (rec(0xEC, old_shape(4, 2, pack("<HI", 0x8381, 12) + "KATA1\0".encode("utf-16-le"))) + old_object(2), b"", "- C5: Shape: KATA1"),
     "numbers that only the chart has": (rec(0xEC, old_shape(4, 2)) + old_object(5) + bof(0x20) + SERIES + rec(0x1065, b"\2\0") + rec(0x204, pack("<HHH", 1, 0, 0) + text("KATA2"))
                                         + rec(0x1065, b"\1\0") + number(0, 0, 7.5) + number(1, 0, 8.0) + rec(0x0A), b"",
@@ -290,6 +395,11 @@ def test_a_place_of_an_xls(tmp_path, place):
     assert expected in markdown
 
 
+def test_the_arrow_of_a_filter_is_no_drop_down(tmp_path):
+    markdown, _ = shown(save(tmp_path / "book.xls", old_workbook([("S", 0, number(0, 0, 5.0) + rec(0xEC, old_shape(4, 2)) + old_list(2, 3))])))
+    assert "Choices" not in markdown
+
+
 def test_the_header_of_an_old_chart_sheet(tmp_path):
     stream = old_workbook([("C", 0, rec(0x14, text("&CKATA1")) + rec(0x15, text("&LKATA2")))]).replace(bof(0x10), bof(0x20))
     markdown, _ = shown(save(tmp_path / "book.xls", stream))
@@ -306,10 +416,11 @@ def test_the_numbers_of_charts_have_a_limit(tmp_path):
 def test_names_and_choices_of_an_xml_spreadsheet(tmp_path):
     path = tmp_path / "book.xls"
     path.write_text(
-        '<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Names>'
-        '<NamedRange ss:Name="Rate" ss:RefersTo="=KATA1!R1C2"/></Names><Worksheet ss:Name="S"><Table><Row><Cell ss:Formula="=Rate*2"><Data ss:Type="Number">5</Data></Cell>'
+        '<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet" '
+        'xmlns:x="urn:schemas-microsoft-com:office:excel"><Names>'
+        '<NamedRange ss:Name="Rate" ss:RefersTo="=KATA1!R1C2"/></Names><Worksheet ss:Name="S"><Table><Row><Cell ss:Formula="=Rate*2" ss:HRef="#S!A2" x:HRefScreenTip="KATA7"><Data ss:Type="Number">5</Data></Cell>'
         '</Row></Table><DataValidation xmlns="urn:schemas-microsoft-com:office:excel"><Range>R2C1:R3C1</Range><Type>List</Type><CellRangeList/><Value>&quot;KATA2,KATA3&quot;</Value>'
         "<InputTitle>KATA4</InputTitle><InputMessage>KATA5</InputMessage><ErrorMessage>KATA6</ErrorMessage></DataValidation></Worksheet></Workbook>", "utf-8")
     markdown, _ = shown(path)
-    assert "- Rate: `=KATA1!$B$1`" in markdown and "- A2:A3: KATA2, KATA3\n" in markdown
+    assert "- A1 (screen tip): KATA7" in markdown and "- Rate: `=KATA1!$B$1`" in markdown and "- A2:A3: KATA2, KATA3\n" in markdown
     assert "- A2:A3: KATA4: KATA5\n- A2:A3: on a wrong value: KATA6\n" in markdown

@@ -31,6 +31,10 @@ def guess_delimiter(text: str) -> tuple[str, bool]:
     found.append(split(",", sample))
     best = max(share for share, _, _ in found)
     if best < 0.5:
+        for delimiter in "^~":  # rare, so every row must have the same three or more cells
+            share, width, _ = split(delimiter, sample)
+            if share == 1 and width > 2 and sample.count(delimiter) >= 2 * (width - 1):
+                return delimiter, True
         return ",", best == 0  # no separator at all: a single column
     close = [candidate for candidate in found if candidate[0] >= best * 0.9]
     width = max(candidate[1] for candidate in close)

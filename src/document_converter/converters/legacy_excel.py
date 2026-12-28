@@ -59,6 +59,7 @@ class Sheet:
         self.hidden_rows, self.hidden_columns = set(), []  # the columns as (first, last)
         self.merged = []  # (first row, first column, last row, last column)
         self.links = []  # (first row, last row, first column, last column, target, place in the target)
+        self.tips = {}  # the first four of a link: its screen tip
         self.comments = {}  # (row, column): (author, text)
         self.objects = []  # (row, column, "picture", bytes or None, description), (.., "chart", names, its ranges, numbers that only it has), (.., "text", text), (.., "link", target, place in the target)
         self.pictures = []  # of the header, the footer and the background: bytes or None
@@ -228,11 +229,11 @@ def _checked(book, content):
     return BytesIO(content)
 
 
-def _address(target, place):
+def _address(target, place, tip=""):
     """What XlsxWriter needs to write a link just as it is."""
     from xlsxwriter.url import Url, UrlTypes
     url = Url("internal:")
-    url._anchor, url._link, url._relationship_link = place, place, "#" + place
+    url._anchor, url._link, url._relationship_link, url._tip = place, place, "#" + place, tip
     if target:
         url._link_type, url._link = UrlTypes.URL, target
         url._relationship_link = Url._escape_url(target)
@@ -250,12 +251,12 @@ def _write_sheet(page, sheet, style, chart, book):
         if (top, left) != (bottom, right) and steps < MAX_LINK_STEPS:  # every filled cell of the range is a link
             steps += len(sheet.cells)
             covered = [cell for cell in sheet.cells if top <= cell[0] <= bottom and left <= cell[1] <= right] or covered
-        target, place = _CONTROL.sub("", target), _CONTROL.sub("", place)
+        target, place, tip = (_CONTROL.sub("", text) for text in (target, place, sheet.tips.get((top, bottom, left, right), "")))
         for row, column in covered:
             if (row, column) in linked:
                 continue
             linked.add((row, column))
-            page.write_url(row, column, _address(target, place))
+            page.write_url(row, column, _address(target, place, tip))
             page.write_blank(row, column, None, style("General", None))
 
     for (row, column), (value, number_format) in sheet.cells.items():
@@ -457,6 +458,7 @@ class _XmlBook(Book):
                 if link:
                     target, _, place = link.partition("#")
                     sheet.links.append((row, row, column, column, target, place))
+                    sheet.tips[row, row, column, column] = cell.get(_X + "HRefScreenTip") or ""
             across, down = _whole(cell.get(_SS + "MergeAcross"), 0), _whole(cell.get(_SS + "MergeDown"), 0)
             if across or down:
                 sheet.merged.append((row, column, row + down, column + across))

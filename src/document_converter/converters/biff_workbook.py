@@ -7,12 +7,13 @@ import zlib
 
 from ..core import progress
 from ..core.models import UnsupportedSource
+from ..core.serialization import without_path
 from ..embedded_media.pictures import MAX_UNZIPPED_BYTES, as_png
 from .cell_format import number_text
 from .excel_formulas import ERRORS, Unreadable, formula_text, plain_name, sheet_prefix
 from .legacy_excel import BROKEN, FORMATS, VISIBLE, Book, Sheet, font_parts, rich_text
 from .office_package import DAMAGED, LOCKED
-from .worksheets import MAX_CHART_COLUMNS, MAX_CHART_ROWS
+from .worksheets import MAX_CHART_COLUMNS, MAX_CHART_ROWS, _area
 
 _BOF = {0x009, 0x209, 0x409, 0x809}
 _CODE_PAGES = {367: "ascii", 1200: "utf-16-le", 10000: "mac-roman", 32768: "mac-roman", 32769: "cp1252"}
@@ -22,6 +23,7 @@ _PASSWORD = "VelvetSweatshop"  # Excel tries it before it asks: files that are o
 _PLAIN_RECORDS = {0x809, 0x2F, 0xE1, 0x194, 0x195, 0x196, 0x138}  # never encrypted
 _CHART, _NOTE = 5, 0x19
 _CHECKS = dict.fromkeys((11, 12), {1: "\u2611 ", 2: "\u2612 "})  # the state of a check box or an option
+_LISTS = 18, 20  # a list box and a drop-down
 _AXES = {3: 0, 2: 1, 7: 2}  # category, value, series axis: the order of an .xlsx chart
 
 
@@ -702,6 +704,8 @@ class BiffBook(Book):
                 elif kind == 0x1B8:
                     body += b"".join(more)
                     sheet.links.append((*unpack_from("<4H", body), *self._target(body[8:])))
+                elif kind == 0x800:
+                    sheet.tips[unpack_from("<4H", body, 2)] = body[10:].decode("utf-16-le", "replace").split("\0")[0]
                 elif kind == 0xEC:
                     drawing += body + b"".join(more)
                 elif kind == 0x5D:
@@ -792,12 +796,30 @@ class BiffBook(Book):
             return {"kind": kind, "text": text, "place": (row, column)}
         kind, number = unpack_from("<HH", body, 4)
         item, position = {"kind": kind, "id": number, "text": ""}, 22
-        while kind in _CHECKS and position + 6 <= len(body):
+        while (kind in _CHECKS or kind in _LISTS) and position + 6 <= len(body):
             part, size = unpack_from("<HH", body, position)
-            if part == 0x12:
+            if part == 0x13:
+                size = unpack_from("<H", body, position + 4)[0]
+                _, chosen, look = unpack_from("<3H", body.ljust(position + size + 12, b"\xff"), position + 6 + size)
+                if size > 6 and look >> 8 == 0:  # the arrows of filters, pivot tables and validated cells are drop-downs too
+                    item["list"] = body[position + 12:position + 12 + unpack_from("<H", body, position + 6)[0]], chosen
+                break
+            if part == 0x12 and kind in _CHECKS:
                 item["state"] = _CHECKS[kind].get(unpack_from("<H", body, position + 4)[0], "\u2610 ")
             position += 4 + size
         return item
+
+    def _offered(self, sheet, tokens, chosen):
+        """What a list on the sheet offers, and what is chosen."""
+        try:
+            source = formula_text(tokens, b"", self.version, self, (0, 0))
+        except Unreadable:
+            self.unread = True
+            return ""
+        area = _area(source)
+        value, code = sheet.cells.get((area[0] + chosen - 2, area[1] - 1), ("", "")) if area and 0 < chosen <= area[2] - area[0] + 1 else ("", "")
+        shown = number_text(value, code) if type(value) in (int, float) else str(value or f"number {chosen}")
+        return f"Choices: {source}" + (f" (chosen: {shown})" if chosen else "")
 
     def _notes(self, sheet, notes, objects):
         texts, cell, left = {item.get("id"): item["text"] for item in objects if item["kind"] == _NOTE}, None, 0
@@ -836,9 +858,9 @@ class BiffBook(Book):
                 number = shape["picture"] - 1
                 data = _blip(self.pictures[number]) if number < len(self.pictures) else None
                 sheet.objects.append((*place, "picture", data, shape["alt"]))
-            text = item.get("state", "") + item["text"].strip()
+            text = (self._offered(sheet, *item["list"]) if "list" in item else item.get("state", "")) + item["text"].strip()
             if not text and not shape["picture"] and "chart" not in item and shape["alt"].strip():
-                text = f"Shape: {shape['alt'].strip()}"
+                text = f"Shape: {without_path(shape['alt'].strip())}"
             if text:
                 sheet.objects.append((*place, "text", text))
             if shape["link"]:

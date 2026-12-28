@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import posixpath
 import re
+from urllib.parse import unquote
 from zipfile import ZipFile
 
 from lxml import etree
@@ -48,6 +49,7 @@ def _struck(font):
 _DEFAULT_NAME = re.compile(r"(?:Sheet|Lembar|Tabelle|Feuil|Hoja|Planilha|Foglio|Blad|Ark|Arkusz|Лист) ?\d*")
 _PAGE_FIELD = re.compile(r"&(?:[&LCRBIUESXYGPNDTFAZ]|\"[^\"]*\"|K[0-9A-Fa-f]{2}(?:[0-9A-Fa-f]{4}|[+-]\d{3})|\d{1,3})")
 _PAGE_WORDS = re.compile(r"(?:(?i:page|halaman|hal|of|dari|seite|von|sheet|página|pagina|strona|strana|stránka|стр|страница|sivu|sida|side|sayfa|oldal|trang|из|第|页面?|頁|ページ|共|페이지)|de|di|av|af|\W|\d)*")
+_NEW_ERRORS = {"8": "#SPILL!", "9": "#CONNECT!", "10": "#BLOCKED!", "11": "#UNKNOWN!", "12": "#FIELD!", "13": "#CALC!"}  # older versions see #VALUE!
 _CHECKED = {"Checked": "☑ ", "Mixed": "☒ "}
 
 Cell = namedtuple("Cell", "text numeric marked")  # marked: bold or filled, as header cells are
@@ -183,8 +185,9 @@ class Sheet:
         self.hidden_rows, self.hidden_columns, self.skipped_rows, self.skipped_columns = set(), set(), 0, set()
         self.filtered = self.damaged = False
         self.masked = self.uncached = 0
-        self.links, self.merged, self.choices, self.sparklines, self.controls = [], [], [], [], {}
-        self.sources, self.messages, self.scenarios = [], {}, []  # cells of choices; {what Excel says about the input of cells: the cells}; values to try
+        self.links, self.merged, self.sparklines, self.controls = [], [], [], {}
+        self.choices, self.messages = {}, {}  # {what cells offer, what Excel says about their input: the cells}
+        self.sources, self.scenarios = [], []  # cells of choices; values to try
         self.pictures = []  # (part, cell) of pictures inside cells
         self.page_texts, self.drawings, self.records = [], [], []
         self.embedded = {}  # shape: (program, shown as an icon, file, address of a linked file, preview, its cell)
@@ -232,7 +235,7 @@ class Workbook:
             for _, _, target, external in self.relations(targets.get(entry.get(_REL_ID), ("", ""))[1]):
                 if external:
                     self.outside.setdefault(str(number), linked_name(target))
-        self.struck, self.placed = set(), None
+        self.struck, self.placed, self.charts = set(), None, {}
         self.raised = {}  # index of a cell style whose font is raised or lowered: its marks
         self.formats = {}  # index in the file: (format code, looks like a header)
         self._styles(next((target for kind, _, target, _ in related if kind == "styles"), "xl/styles.xml"))
@@ -353,6 +356,8 @@ class Workbook:
                         self.placed[str(number)] = files[index], found.get("Text", "")
                     elif "WebImageIdentifier" in found:
                         self.placed[str(number)] = None, f"[Picture not included: {found.get('Text') or 'no description'}]"
+                    elif found.get("errorType") in _NEW_ERRORS:
+                        self.placed[str(number)] = None, _NEW_ERRORS[found["errorType"]]
                     elif found.get("_DisplayString"):
                         self.placed[str(number)] = None, found["_DisplayString"]
             if shown is not None:
@@ -485,7 +490,7 @@ class Workbook:
             sheet.pictures.append((*picture, _name((row, column))))
         if kind in {"s", "str", "inlineStr"}:
             shown = text_in_format(shown, number_format)
-            if reading and shown and (node.get("ph") or node.getparent().get("ph")) in {"1", "true"}:
+            if reading and shown and node.get("ph") in {"1", "true"}:  # that of a row only says that one of its cells has it
                 shown = f"{shown}({reading})"
         if formula is not None and not raw and kind != "str" and not picture:  # programs that never calculate leave the result out
             if not hidden:
@@ -581,16 +586,15 @@ class Workbook:
         elif name == "dataValidation":
             texts = {child.tag.rsplit("}", 1)[-1]: "".join(child.itertext()).strip() for child in node}
             source = self.with_files(_clean(texts.get("formula1", ""))) if node.get("type") == "list" else ""
-            places = _inline(", ".join((node.get("sqref") or texts.get("sqref", "")).split()))
+            places = (node.get("sqref") or texts.get("sqref", "")).split()
             for flag, keys, label in (("showInputMessage", ("promptTitle", "prompt"), ""), ("showErrorMessage", ("errorTitle", "error"), "on a wrong value: ")):
                 message = ": ".join(filter(None, (_inline(node.get(key) or "") for key in keys)))
                 if message and places and node.get(flag) in {"1", "true"}:
-                    sheet.messages.setdefault(label + message, []).append(places)
+                    sheet.messages.setdefault(label + message, []).extend(places)
             if source and places:
                 sheet.sources += [source] * (not source.startswith('"'))
-                sheet.choices.append(f"{places}: " + (
-                    _inline(", ".join(part.strip() for part in source.strip('"').split(",")))
-                    if source.startswith('"') else code_span("=" + source)))
+                offered = _inline(", ".join(part.strip() for part in source.strip('"').split(","))) if source.startswith('"') else code_span("=" + source)
+                sheet.choices.setdefault(offered, []).extend(places)
 
 
 def code_span(text):
@@ -623,6 +627,18 @@ def _ranges(cells):
             now[first, last] = box
         before = now
     return ", ".join(_name(box[:2]) + ("" if box[:2] == box[2:] else ":" + _name(box[2:])) for box in sorted(boxes))
+
+
+def _validated(found):
+    """{text: areas} as "B2:B9, D4: text"; some programs repeat the rule for every single cell."""
+    output = []
+    for text, areas in found.items():
+        cells = [_place(area) for area in areas]
+        if len(cells) > 1 and all(cells):
+            output.append(f"{_ranges(cells)}: {text}")
+        else:
+            output.append(f"{_inline(', '.join(dict.fromkeys(areas)))}: {text}")
+    return output
 
 
 def _ready(text, link=None):
@@ -931,7 +947,8 @@ def _links(book, sheet, targets):
             links.update(dict.fromkeys(places, address))
         elif address or location:
             notes.append(_link_note(_name((top, left)), address or location))
-        if tip and tip not in (address, location):
+        tip = _without_folders(tip)
+        if tip and tip not in (_without_folders(address), location):
             tips.setdefault(tip, []).extend(places or [(top, left)])
     for text, cells, seen, _ in sheet.formulas.values():
         match = re.match(r'=HYPERLINK\("([^"]+)"\s*[,)]', text) if seen else None
@@ -940,8 +957,15 @@ def _links(book, sheet, targets):
     return links, notes + [f"{_ranges(cells)} (screen tip): {_inline(tip)}" for tip, cells in tips.items()]
 
 
+def _without_folders(address):
+    """An address; of a file on a computer only its name, as the folders and the server name their owner."""
+    plain = unquote(address).rstrip("\\/")
+    name = without_path(plain)
+    return address if name == plain else name
+
+
 def _link_note(place, address):
-    text = _inline(address)
+    text = _inline(_without_folders(address))
     return (f"{place}: " if place else "") + (_link(text, address) if link_target(address) else text)
 
 
@@ -977,9 +1001,19 @@ def _comments(book, related, sheet):
 
 def _chart(book, part, location, names, visible):
     """The line that names a chart, and its numbers when no visible sheet shows them."""
+    if part not in book.charts:  # a small file can show one chart in thousands of places
+        book.charts[part] = _chart_content(book, part, visible)
+    labels, ranges, rows = book.charts[part]
+    text = _chart_line(location, "; ".join(filter(None, (names, labels))), ranges) + rows
+    book.grow(text)
+    return text
+
+
+def _chart_content(book, part, visible):
+    """(labels from other cells, ranges, table of its numbers) of a chart."""
     from .docx_structure import chart_rows
     from .office_structure import newer_chart_rows
-    ranges, rows = [], []
+    labels, ranges, rows = "", [], ""
     try:
         root = etree.fromstring(book.archive.read(book.names[part.lower()]), etree.XMLParser(resolve_entities=False, no_network=True))
         ranges = list(dict.fromkeys(book.with_files(_clean((book.defined.get(node.text) if (node.text or "").startswith("_xlchart.") else node.text) or ""))
@@ -993,18 +1027,20 @@ def _chart(book, part, location, names, visible):
             ranges = [cells for cells in ranges if cells != NO_RANGE and not cells.startswith(STORED)]
         else:  # numbers that were typed into the chart have no range
             shown = bool(ranges) and all(reference.rpartition("!")[0].strip("'").replace("''", "'") in visible for reference in ranges) and not any(
-                root.find(f".//{{*}}{kind}/{{*}}pt") is not None for kind in ("numLit", "strLit"))
+                root.find(f".//{{*}}{place}/{{*}}{kind}/{{*}}pt") is not None for place in ("val", "yVal", "cat", "xVal") for kind in ("numLit", "strLit"))
         if not shown:
-            rows = chart_rows(root)[1] or newer_chart_rows(root)
-            if len(rows) > MAX_CHART_ROWS or rows and len(rows[0]) > MAX_CHART_COLUMNS:
+            lines = chart_rows(root)[1] or newer_chart_rows(root)
+            if len(lines) > MAX_CHART_ROWS or lines and len(lines[0]) > MAX_CHART_COLUMNS:
                 book.notes.append(f"Only the first {MAX_CHART_ROWS:,} rows and {MAX_CHART_COLUMNS} columns of the numbers of a chart are in the result.")
-                rows = [row[:MAX_CHART_COLUMNS] for row in rows[:MAX_CHART_ROWS]]
-            told = "\n".join(cell for row in rows for cell in row)
-            labels = dict.fromkeys(label.text or "" for label in islice(root.iterfind(".//{*}dlblRangeCache/{*}pt/{*}v"), MAX_CHART_ROWS))
-            names = "; ".join(filter(None, (names, *(label for label in labels if label not in told))))
+                lines = [line[:MAX_CHART_COLUMNS] for line in lines[:MAX_CHART_ROWS]]
+            told = "\n".join(str(value) for line in lines for value in line)
+            texts = dict.fromkeys(label.text or "" for label in islice(root.iterfind(".//{*}dlblRangeCache/{*}pt/{*}v"), MAX_CHART_ROWS))
+            labels = "; ".join(text for text in texts if text not in told)  # the others stand beside their numbers
+            if lines:
+                rows = "\n" + table([[str(value) for value in line] for line in lines])
     except Exception:  # a broken chart costs its numbers only
         pass
-    return _chart_line(location, names, ranges) + ("\n" + table([[str(value) for value in row] for row in rows]) if rows else "")
+    return labels, ranges, rows
 
 
 def _chart_line(location, names, ranges):
@@ -1032,7 +1068,7 @@ def _choice(sheet, source, chosen, items=()):
     if 0 < chosen <= len(items):
         text = items[chosen - 1]
     else:
-        place = (area[0] + chosen - 1, area[1]) if area else (0, 0)
+        place = (area[0] + chosen - 1, area[1]) if area and chosen <= area[2] - area[0] + 1 else (0, 0)
         cell = sheet.cells.get(place[0], {}).get(place[1]) or sheet.concealed.get(place)
         text = cell.text if cell else f"number {chosen}"
     return f"Choices: {offered}" + (f" (chosen: {text})" if chosen else "")
@@ -1060,7 +1096,7 @@ def _old_controls(book, sheet, related):
                 text = " ".join("".join(line.itertext()) for box in shape.iter("{urn:schemas-microsoft-com:vml}textbox") for line in box)
                 place = re.findall(r"\d+", control.findtext("{*}Anchor") or "")
                 if (state + text).strip():
-                    output.append(((int(place[2]), int(place[0])) if len(place) > 2 else (0, 0), state + text))
+                    output.append(((_number(place[2]), _number(place[0])) if len(place) > 2 else (0, 0), state + text))
         except Exception:
             sheet.damaged = True
     return [(_corner(*map(str, place)), text) for place, text in sorted(output)]
@@ -1083,13 +1119,17 @@ def _objects(book, sheet, related, images, visible):
     for relation in dict.fromkeys(sheet.drawings):
         name = book.names.get(parts.get(relation, "").lower())
         try:
-            found = drawing_objects(book.archive, name, states, equations) if name else []
+            found = drawing_objects(book.archive, name, states, equations, book.grow) if name else []
+        except UnsupportedSource:
+            raise
         except Exception:
             sheet.damaged = True
             continue
         for part, location, text, data in found:
             location = "" if location.startswith("absolute") else location
-            if data == "link" and part is None:
+            if data == "damaged" and part is None:
+                sheet.damaged = True
+            elif data == "link" and part is None:
                 links.append(_link_note(location, _clean(text)))
             elif part is None:
                 text = _inline(text)
@@ -1193,11 +1233,10 @@ def _sheet_markdown(book, sheet, related, images, visible, warnings, embedded):
     objects += _embedded(book, sheet, related, images, embedded)
     formulas = [f"{_ranges(cells)}: {code_span(text)}" for text, cells, _, listed in sheet.formulas.values() if listed]
     sparklines = [f"{_inline(place)}: {code_span(data)}" for place, data in sheet.sparklines]
-    messages = [f"{', '.join(places)}: {text}" for text, places in sheet.messages.items()]
     tables, slicers = _described(book, related)
     sections = layout.output
     notes = note_lists((("Formulas", formulas), ("Links", link_notes + clicks), ("Comments", _comments(book, related, sheet)),
-                        ("Choices", sheet.choices), ("Input messages", messages), ("Scenarios", sheet.scenarios), ("Table descriptions", tables),
+                        ("Choices", _validated(sheet.choices)), ("Input messages", _validated(sheet.messages)), ("Scenarios", sheet.scenarios), ("Table descriptions", tables),
                         ("Slicers", slicers), ("Sparklines", sparklines), ("Text boxes", boxes),
                         ("Header and footer", list(dict.fromkeys(sheet.page_texts)))))
     if notes:
