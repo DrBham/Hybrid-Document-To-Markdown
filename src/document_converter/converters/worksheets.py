@@ -1013,7 +1013,8 @@ def _chart_line(location, names, ranges):
 
 def _outlines(data):
     """The shapes of a VML drawing, which older versions of Excel read."""
-    root = etree.fromstring(data or b"<none/>", etree.XMLParser(recover=True, resolve_entities=False, no_network=True))
+    data = re.sub(rb"<br\s*>(?!\s*</br)", b"<br/>\n", data or b"<none/>")  # Excel does not close it
+    root = etree.fromstring(data, etree.XMLParser(recover=True, resolve_entities=False, no_network=True))
     return [] if root is None else list(root.iter("{urn:schemas-microsoft-com:vml}shape"))
 
 
@@ -1156,6 +1157,7 @@ def _embedded(book, sheet, related, images, objects):
         if found and found[1]:
             sections.append(f"*{found[0][:-1]}{where}:*\n\n{found[1]}\n")
         elif found or link:
+            link = book.outside.get(link[1:].partition("]")[0], link)  # "[1]!Item" is a number in the list of linked files
             sections.append(f"[{_inline(found[0][1:-1] if found else f'Linked file: {linked_name(link)}')}]{where}\n")
         else:
             sections.append(f"Object{where}: {_inline(program or 'unknown')}\n")

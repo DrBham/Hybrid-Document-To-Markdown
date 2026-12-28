@@ -176,7 +176,7 @@ def _write(book, path):
         for name, cells in zip_longest(names, [*ranges[:100], None]):  # the last one says that the numbers are not known
             series = {"values": cells or "=" + NO_RANGE, "values_data": [0]}
             drawn.add_series({"name": _CONTROL.sub("", name).lstrip("="), **series} if name else series)
-        for number, (name, categories, values) in enumerate(rows[:100]):  # XlsxWriter keeps one list of numbers for every range
+        for number, (name, categories, values) in enumerate(rows):  # XlsxWriter keeps one list of numbers for every range
             drawn.add_series({"name": _CONTROL.sub("", name).lstrip("="), "categories": f"={STORED}{2 * number + 1}", "values": f"={STORED}{2 * number + 2}",
                               "categories_data": [text and _CONTROL.sub("", text) for text in categories], "values_data": values})
         return drawn

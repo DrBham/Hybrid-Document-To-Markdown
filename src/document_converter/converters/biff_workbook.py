@@ -12,7 +12,7 @@ from .cell_format import number_text
 from .excel_formulas import ERRORS, Unreadable, formula_text, plain_name, sheet_prefix
 from .legacy_excel import BROKEN, FORMATS, VISIBLE, Book, Sheet, font_parts, rich_text
 from .office_package import DAMAGED, LOCKED
-from .worksheets import MAX_CHART_ROWS
+from .worksheets import MAX_CHART_COLUMNS, MAX_CHART_ROWS
 
 _BOF = {0x009, 0x209, 0x409, 0x809}
 _CODE_PAGES = {367: "ascii", 1200: "utf-16-le", 10000: "mac-roman", 32768: "mac-roman", 32769: "cp1252"}
@@ -351,6 +351,10 @@ class _ChartNames:
             values, categories = (self.stored.get((part, number), {}) for part in (1, 2))
             if any(type(value) is float for value in values.values()):
                 count, code = max((*values, *categories)) + 1, self.formats.get(number, "General")
+                self.book.count += count  # a few bytes can ask for a thousand rows
+                if len(found) > MAX_CHART_COLUMNS or self.book.count > self.book.options.max_sheet_cells:
+                    self.book.notes.append("This workbook has more numbers in its charts than the app allows; some are left out.")
+                    break
                 found.append((self.order[number], [number_text(value, code) if type(value) is float else value for value in map(categories.get, range(count))],
                               [value if type(value) is float else None for value in map(values.get, range(count))]))
         return found

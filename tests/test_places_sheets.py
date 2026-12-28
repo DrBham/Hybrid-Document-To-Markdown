@@ -183,6 +183,9 @@ PLACES = {
     "drop-down with choices from cells": ({**control('objectType="Drop" sel="1" fmlaRange="$A$1:$A$9">'), "rows": '<row r="1"><c r="A1" t="str"><v>KATA1</v></c></row>'},
                                           "- B4: Choices: $A$1:$A$9 (chosen: KATA1)"),
     "button of Excel 2007": (old_drawing("Button", "KATA1"), "- B4: KATA1"),
+    "lines of an old group box": (old_drawing("GBox", "KATA1<br>KATA2"), "- B4: KATA1 KATA2"),
+    "file of a linked object": ({**FILE, "after": '<oleObjects><oleObject progId="Word.Document.12" link="[1]!\'\'\'\'" shapeId="1025"/></oleObjects>'},
+                                "[Linked file: KATA 1.xlsx]"),
     "check box of Excel 2007": (old_drawing("Checkbox", "KATA1", "<x:Checked>1</x:Checked>"), "- B4: ☑ KATA1"),
     "label of a dialog sheet": ({**old_drawing("Label", "KATA1"), "kind": "dialogsheet"}, "- B4: KATA1"),
     "texts of a chart sheet": ({**drawing(anchor(shape(lines(["KATA1"]))), after="<headerFooter><oddFooter>&amp;CKATA2</oddFooter></headerFooter>"), "kind": "chartsheet"},
@@ -291,6 +294,13 @@ def test_the_header_of_an_old_chart_sheet(tmp_path):
     stream = old_workbook([("C", 0, rec(0x14, text("&CKATA1")) + rec(0x15, text("&LKATA2")))]).replace(bof(0x10), bof(0x20))
     markdown, _ = shown(save(tmp_path / "book.xls", stream))
     assert "KATA1" in markdown and "KATA2" in markdown
+
+
+def test_the_numbers_of_charts_have_a_limit(tmp_path):
+    records = (rec(0xEC, old_shape(4, 2)) + old_object(5) + bof(0x20) + SERIES * 150 + rec(0x1065, b"\1\0")
+               + b"".join(number(1000, column, 7.5) for column in range(150)) + rec(0x0A))
+    markdown, notes = shown(save(tmp_path / "book.xls", old_workbook([("S", 0, number(0, 0, 5.0) + records)])))
+    assert "than the app allows" in notes and "1,000 rows and 100 columns" in notes and markdown.count("\n| ") == 3  # empty rows are left out
 
 
 def test_names_and_choices_of_an_xml_spreadsheet(tmp_path):
