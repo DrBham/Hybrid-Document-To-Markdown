@@ -112,6 +112,23 @@ def test_the_package_brings_the_licence_of_every_library(tmp_path, monkeypatch):
         assert (tmp_path / "licenses" / name).stat().st_size > 1000
 
 
+@pytest.mark.skipif(os.name != "nt", reason="DLLs of Windows")
+def test_the_start_loads_no_dll_that_stops_the_app(tmp_path, monkeypatch):
+    import ctypes
+    import runpy
+
+    (tmp_path / "parts").mkdir()
+    for name in ("parts/Own.dll", "OWN.DLL", "Version.dll", "winspool.drv", "notes.txt", "EdgeAngle.dll", "ChxReadingStringIME.dll", "dpnet.dll"):
+        (tmp_path / name).touch()
+    loaded = {}
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path / "parts"), raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "App.exe"))
+    monkeypatch.setattr(os, "add_dll_directory", lambda folder: None)
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name, winmode: loaded.update({name: winmode}))
+    runpy.run_path(str(ROOT / "packaging" / "find_dlls.py"))
+    assert loaded == {str(tmp_path / "parts" / "Own.dll"): 0xD00, "version.dll": 0x800, "winspool.drv": 0x800}
+
+
 def test_sha256sum_can_check_the_zip(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(ROOT / "tools")
     import build_release

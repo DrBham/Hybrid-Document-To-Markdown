@@ -15,7 +15,11 @@ if ";" in sys._MEIPASS:  # Windows takes it for the end of the folder and finds 
             except ImportError:  # always: a DLL is no module, but it stays loaded
                 pass
 
-beside = [name for name in os.listdir(os.path.dirname(sys.executable)) if name.lower().endswith((".dll", ".drv"))]
+# The app needs none of these DLLs of Windows, and to load one stops it: it ends, hangs, or waits 10 s for DirectPlay.
+# shortcut: found by loading all 3,602 of Windows 11 26200, load only what the app asks for if another Windows adds more
+harmful = ("chxreadingstringime.", "dpn", "edgeangle.")
+beside = [name for name in map(str.lower, os.listdir(os.path.dirname(sys.executable)))
+          if name.endswith((".dll", ".drv")) and not name.startswith(harmful)]
 if beside:  # none is of this app, but Windows looks here first: load the right ones before something asks for them
     import ctypes
 
@@ -23,6 +27,6 @@ if beside:  # none is of this app, but Windows looks here first: load the right 
         os.add_dll_directory(folder)
     for name in beside:
         try:  # LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, _USER_DIRS and _SYSTEM32: everywhere except beside the program
-            ctypes.WinDLL(ours.get(name.lower(), name), winmode=0xD00 if name.lower() in ours else 0x800)
+            ctypes.WinDLL(ours.get(name, name), winmode=0xD00 if name in ours else 0x800)
         except OSError:
             pass
