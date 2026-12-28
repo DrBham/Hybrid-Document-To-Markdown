@@ -17,12 +17,21 @@ from ..core import progress
 from ..core.models import UnsupportedSource
 from ..embedded_media.converter import MIME_TYPES
 from ..embedded_media.pictures import as_png
-from .local_html_converter import PART, picture_link, url_scheme
+from .local_html_converter import HIDDEN_STYLE, PART, _title_to_alt, object_pictures, picture_link, url_scheme
+
+_NOTE = re.compile(r"\b(?:foot|end|rear)?notes?\b")
 
 
 def _parse(data):
     # lxml keeps entities unresolved, never touches the network, and caps amplification.
     return etree.fromstring(data, etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False, collect_ids=False))
+
+
+def _plain_text(chapter):
+    """The chapter with its CDATA sections as ordinary text, which the HTML parser would drop."""
+    end = chapter.rfind(b"]]>") + 3
+    return re.sub(rb"(?s)<!\[CDATA\[(.*?)\]\]>", lambda match: escape(match[1].decode("latin-1"), quote=False).encode("latin-1"),
+                  chapter[:end]) + chapter[end:] if b"<![CDATA[" in chapter[:end] else chapter
 
 
 def _page(title, blocks, folder, between=""):
@@ -80,15 +89,25 @@ def epub_to_html(source, folder, options):
             locked = {unquote(node.get("URI", "")) for node in _parse(archive.read("META-INF/encryption.xml")).iter("{*}CipherReference")}
             if locked & set(chapters):  # font obfuscation alone is harmless
                 raise UnsupportedSource("This book is protected by DRM and cannot be converted.")
+            names -= locked
+        pages = {resolve(base, item.get("href") or "") for item in items.values()
+                 if "html" in item.get("media-type", "") and "nav" not in item.get("properties", "").split()} & names
         media, blocks, warnings = _Media(archive, folder), [], []
         present = [part for part in dict.fromkeys(chapters) if part in names]
         if len(present) < len(set(chapters)):
             warnings.append(f"{len(set(chapters)) - len(present)} chapter(s) listed in the book are missing from the file.")
         for number, part in enumerate(present, 1):
-            soup = BeautifulSoup(archive.read(part), "lxml")  # twice as fast on long chapters
+            soup = BeautifulSoup(_plain_text(archive.read(part)), "lxml")  # twice as fast on long chapters
             owner = posixpath.dirname(part)
+            for node in soup(["aside", "section", "div", "ol", "li", "p"]):  # readers open a hidden note from its number
+                if _NOTE.search(f"{node.get('epub:type')} {node.get('role')}"):
+                    node.attrs.pop("hidden", None)
+                    if HIDDEN_STYLE.search(node.get("style", "")):
+                        del node["style"]
+            object_pictures(soup)
             for node in soup.find_all(["img", "image", "svg:image"]):
                 address = node.get("src") or node.get("xlink:href") or node.get("href") or ""
+                _title_to_alt(node)
                 if url_scheme(address):
                     node.name, node["src"] = "img", address
                     continue
@@ -97,12 +116,23 @@ def epub_to_html(source, folder, options):
                 if "noteref" in f"{link.get('epub:type')} {link.get('role')}" and link.find_parent("sup") is None and link.find("sup") is None:
                     link.wrap(soup.new_tag("sup"))  # often only the style sheet raises it: 1990 and note 1 would be 19901
                 if not url_scheme(link["href"]):
+                    page = resolve(owner, link["href"])
+                    if page in pages and page not in present:  # one that only a link opens
+                        present.append(page)
                     link.unwrap()  # chapter files no longer exist in the single output
             body = soup.body or soup
             blocks.append(body.decode_contents())
             progress.report(number, 2 * len(present))  # the other half is writing the Markdown
-        title = package.findtext(".//{*}metadata/{*}title") or ""
+        cover = next((item for item in items.values() if "cover-image" in item.get("properties", "").split()), None)
+        if cover is None:
+            cover = next((items.get(node.get("content")) for node in package.iterfind(".//{*}metadata/{*}meta") if node.get("name") == "cover"), None)
+        if cover is not None and cover.get("media-type", "").startswith("image/") and (part := resolve(base, cover.get("href") or "")) in names:
+            if part not in media.saved:  # no page shows it
+                blocks.insert(0, f"<p>{media.tag(part, 'Cover')}</p>")
+        titles = [" ".join(node.text.split()) for node in package.iterfind(".//{*}metadata/{*}title") if node.text and node.text.strip()]
+        title = titles[0] if titles else ""
         authors = [node.text.strip() for node in package.iterfind(".//{*}metadata/{*}creator") if node.text and node.text.strip()]
         if authors:
             blocks.insert(0, f"<p>{escape(', '.join(authors))}</p>")
+        blocks[:0] = [f"<p>{escape(more)}</p>" for more in dict.fromkeys(titles[1:]) if more not in title]
         return _page(title, blocks, folder, PART), warnings + media.warnings()

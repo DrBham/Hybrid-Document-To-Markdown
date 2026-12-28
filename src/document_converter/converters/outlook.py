@@ -7,13 +7,15 @@ import struct
 
 import olefile
 
-from .mail import _CONTROLS, MAX_NESTING, _File, _Mail, decode, header, message_from_bytes, read_mime, tidy_people
+from .local_html_converter import url_scheme
+from .mail import _CONTROLS, MAX_NESTING, _File, _Mail, decode, header, message_from_bytes, other_people, read_mime, tidy_people
 from .office_package import DAMAGED
 from ..core.models import UnsupportedSource
 
 UNICODE, STRING, BINARY, OBJECT, TIME = 0x1F, 0x1E, 0x102, 0x0D, 0x40
 _FIXED = {2: "<h", 3: "<i", 4: "<f", 5: "<d", 0x0B: "<H", 0x14: "<q", TIME: "<Q"}
 _NAMED = 0x10000  # added to the number of a named property
+_CATEGORIES = 2 * _NAMED  # this one is named by a text
 _STATUS = ("Not started", "In progress", "Completed", "Waiting on someone else", "Deferred")
 # What Outlook puts in front of the text it compresses (MS-OXRTFCP).
 _RTF_START = (rb"{\rtf1\ansi\mac\deff0\deftab720{\fonttbl;}{\f0\fnil \froman \fswiss \fmodern \fscript \fdecor MS Sans SerifSymbolArial"
@@ -96,11 +98,13 @@ def _names(storage):
     """{property number: number of the named property} (MS-OXMSG 2.2.3)."""
     if not isinstance(storage, dict):
         return {}
-    entries, names = storage.get("__substg1.0_00030102", b""), {}
+    entries, texts, names = storage.get("__substg1.0_00030102", b""), storage.get("__substg1.0_00040102", b""), {}
     for position in range(0, min(len(entries) - 7, 8 * 0x8000), 8):
         name, kind, index = struct.unpack_from("<IHH", entries, position)
         if not kind & 1:
             names[0x8000 + index] = _NAMED + name
+        elif texts[name:name + 20] == struct.pack("<I", 16) + "Keywords".encode("utf-16-le"):
+            names[0x8000 + index] = _CATEGORIES
     return names
 
 
@@ -118,6 +122,10 @@ def _properties(storage, skip, names, pages):
             number = names.get(number, number)
             if isinstance(value, dict) == (kind == OBJECT) and (kind != STRING or number not in found):
                 found[number] = kind, value
+        elif match := re.fullmatch(r"__substg1\.0_([0-9A-F]{4})10(1[EF])-[0-9A-F]{8}", name, re.I):  # one of several texts
+            number, kind = names.get(int(match[1], 16), int(match[1], 16)), int(match[2], 16)
+            before = found.get(number, (0, b""))[1] if found.get(number, (0,))[0] == kind else b""
+            found[number] = kind, before + (", " * bool(before)).encode("utf-16-le" if kind == UNICODE else "ascii") + value
     found.find_pages(pages)
     return found
 
@@ -148,7 +156,10 @@ def _message(storage, names, pages, depth):
             mail.files += inner.files
             mail.notes += inner.notes
             continue
-        item = _File(re.split(r"[\\/]", name)[-1], part.text(0x370E), value if kind == BINARY else None,
+        name, address = re.split(r"[\\/]", name)[-1], part.text(0x370D, 0x3708)
+        if kind != BINARY and url_scheme(address) in {"http", "https"}:
+            name = f"{name} ({address})"  # a file in the cloud
+        item = _File(name, part.text(0x370E), value if kind == BINARY else None,
                      part.text(0x3712), part.text(0x3713))
         if kind == BINARY or name:
             mail.files.append(item)
@@ -178,7 +189,12 @@ def mapi_mail(properties, people):
     else:
         sender = _person(properties.text(0x42, 0x0C1A), next(filter(lambda text: "@" in text, (
             properties.text(number) for number in (0x5D02, 0x65, 0x5D01, 0x0C1F))), ""))
-        mail.add_field("From", sender if "@" in sender or not header(sent, "From") else tidy_people(header(sent, "From")))
+        sender = sender if "@" in sender or not header(sent, "From") else tidy_people(header(sent, "From"))
+        mail.add_field("From", sender)
+        writer = _person(properties.text(0x0C1A), next(filter(lambda text: "@" in text, (properties.text(0x5D01), properties.text(0x0C1F))), ""))
+        if properties.text(0x42) and properties.text(0x0C1A) != properties.text(0x42):
+            mail.add_field("Sender", other_people(writer, sender))  # who wrote on behalf of somebody else
+        mail.add_field("Reply-To", other_people(tidy_people(header(sent, "Reply-To")) or properties.text(0x50), sender))
         listed = {1: [], 2: [], 3: []}
         for person in people:
             name = _person(person.text(0x3001, 0x5FF6), next(filter(lambda text: "@" in text, (
@@ -187,6 +203,9 @@ def mapi_mail(properties, people):
         for number, label, shown in ((1, "To", 0x0E04), (2, "Cc", 0x0E03), (3, "Bcc", 0x0E02)):
             mail.add_field(label, ", ".join(filter(None, listed[number])) or properties.text(shown) or tidy_people(header(sent, label)))
         mail.add_field("Date", header(sent, "Date") or properties.time(0x39, 0x0E06, 0x3007))
+        mail.add_field("Importance", {0: "Low", 2: "High"}.get(properties.number(0x17, 1)))
+        mail.add_field("Sensitivity", {1: "Personal", 2: "Private", 3: "Confidential"}.get(properties.number(0x36)))
+        mail.add_field("Categories", properties.text(_CATEGORIES))
     if kind.startswith(("ipm.appointment", "ipm.schedule")):
         mail.add_field("Start", properties.time(_NAMED + 0x820D, _NAMED + 0x8516, 0x60))
         mail.add_field("End", properties.time(_NAMED + 0x820E, _NAMED + 0x8517, 0x61))
@@ -208,13 +227,17 @@ def _contact(properties, mail):
     for label, *numbers in (
             ("Name", 0x3001), ("Company", 0x3A16), ("Department", 0x3A18), ("Job title", 0x3A17), ("Profession", 0x3A46),
             ("Business phone", 0x3A08), ("Business phone 2", 0x3A1B), ("Mobile phone", 0x3A1C), ("Home phone", 0x3A09),
-            ("Other phone", 0x3A1F), ("Business fax", 0x3A24), ("Home fax", 0x3A25), ("Business address", _NAMED + 0x801B, 0x3A15),
+            ("Home phone 2", 0x3A2F), ("Primary phone", 0x3A1A), ("Company phone", 0x3A57), ("Assistant's phone", 0x3A2E), ("Callback", 0x3A02),
+            ("Car phone", 0x3A1E), ("Radio phone", 0x3A1D), ("Pager", 0x3A21), ("ISDN", 0x3A2D), ("Telex", 0x3A2C), ("TTY", 0x3A4B),
+            ("Other phone", 0x3A1F), ("Business fax", 0x3A24), ("Home fax", 0x3A25), ("Other fax", 0x3A23), ("Office", 0x3A19), ("Business address", _NAMED + 0x801B, 0x3A15),
             ("Home address", _NAMED + 0x801A), ("Other address", _NAMED + 0x801C), ("Web page", 0x3A51, 0x3A50),
             ("Chat", _NAMED + 0x8062), ("Spouse", 0x3A48), ("Nickname", 0x3A4F), ("Manager", 0x3A4E), ("Assistant", 0x3A30)):
         mail.add_field(label, properties.text(*numbers))
     for label, number in (("E-mail", 0x8083), ("E-mail 2", 0x8093), ("E-mail 3", 0x80A3)):
         mail.add_field(label, properties.text(_NAMED + number, _NAMED + number + 1))
     mail.add_field("Birthday", properties.time(0x3A42)[:10])
+    mail.add_field("Anniversary", properties.time(0x3A41)[:10])
+    mail.add_field("Categories", properties.text(_CATEGORIES))
     if mail.subject == properties.text(0x3001).strip():
         mail.fields = [field for field in mail.fields if field[0] != "Name"]
 

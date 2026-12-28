@@ -1,10 +1,16 @@
 """Every place of a page, mail, book or data file that shows something to its reader has its words in the Markdown."""
+import io
 import re
+import struct
+import zipfile
 
 import pytest
 
+from compound_file import compound_file
+
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
+from test_mail import PNG, fixed, substance
 
 
 def convert(path, content):
@@ -96,3 +102,129 @@ def test_words_from_attributes_never_become_active(tmp_path, body):
     markdown = re.sub(r"```.*?```", "", convert(tmp_path / "page.html", body).markdown, flags=re.S)
     assert re.search(r"(?<!\\)<(?:img|svg|script)", markdown) is None
     assert re.search(r"(?<!\\)\]\(<?javascript", markdown) is None
+
+
+# Mail
+
+HEAD = "From: Ani <ani@e.org>\n{}Subject: S\n"
+
+
+def mixed(*parts, kind="mixed", mark="XX"):
+    return f"Content-Type: multipart/{kind}; boundary={mark}\n\n" + "".join(f"--{mark}\n{part}\n" for part in parts) + f"--{mark}--\n"
+
+
+@pytest.mark.parametrize("fields, shown", [
+    ("Sender: Budi <budi@e.org>\n", "**Sender:** Budi"),
+    ("Newsgroups: comp.text\n", "**Newsgroups:** comp.text"),
+    ("Importance: High\nSensitivity: Private\n", "**Importance:** High  \n**Sensitivity:** Private"),
+    ("Resent-From: Cici <c@e.org>\nResent-To: d@e.org\nResent-Date: Tue, 2 Jan 2024 10:00:00 +0700\n",
+     "**Resent-From:** Cici \\<c@e.org>  \n**Resent-To:** d@e.org  \n**Resent-Date:** Tue, 2 Jan 2024 10:00:00 +0700"),
+])
+def test_headers_that_mail_programs_show(tmp_path, fields, shown):
+    assert shown in convert(tmp_path / "a.eml", HEAD.format(fields) + "\nbody").markdown
+
+
+@pytest.mark.parametrize("fields", ["Sender: ani@e.org\n", "Sender: list-bounces@e.org\n", "Sender: l@e.org\nList-Id: <l.e.org>\n", "Importance: normal\n"])
+def test_headers_that_tell_a_reader_nothing_stay_away(tmp_path, fields):
+    assert convert(tmp_path / "a.eml", HEAD.format(fields) + "\nbody").markdown == "# S\n\n**From:** Ani \\<ani@e.org>\n\nbody"
+
+
+@pytest.mark.parametrize("body, shown", [
+    (mixed("Content-Type: message/disposition-notification\n\nFinal-Recipient: rfc822; b@e.org\nDisposition: manual; displayed\n", kind="report"),
+     "### Read receipt\n\nFinal-Recipient: rfc822; b@e.org  \nDisposition: manual; displayed"),
+    (mixed("Content-Type: message/news\n\nFrom: b@e.org\nSubject: KATA\n\ninside"), "### KATA\n\n**From:** b@e.org\n\ninside"),
+    (mixed('Content-Type: message/external-body; access-type=URL; URL="https://e.org/KATA"\n\nContent-Type: image/png\n\n'),
+     "- File kept elsewhere (https://e.org/KATA)"),
+    (mixed('Content-Type: message/external-body; access-type=anon-ftp; site=ftp.e.org; directory=pub; name="KATA.txt"\n\nContent-Type: text/plain\n\n'),
+     "- KATA.txt (ftp.e.org/pub/KATA.txt)"),
+    (mixed("Content-Type: application/x-a\nContent-Description: KATA\n\nx"), "- KATA (application/x-a, 1 bytes)"),
+    # The files of the version that is not shown.
+    (mixed(mixed("Content-Type: text/plain\n\nplain", "Content-Type: application/x-a; name=KATA.bin\nContent-Disposition: attachment\n\nx", mark="YY"),
+           "Content-Type: text/html\n\n<b>rich</b>", kind="alternative"), "**rich**\n\n## Attachments\n\n- KATA.bin"),
+])
+def test_parts_of_a_mail(tmp_path, body, shown):
+    assert shown in convert(tmp_path / "a.eml", HEAD.format("") + body).markdown
+
+
+def test_every_field_of_an_invitation(tmp_path):
+    event = """SUMMARY:S
+RDATE:20240109T030000Z,20240110
+RECURRENCE-ID:20240108T030000Z
+CONFERENCE;VALUE=URI:https://e.org/meet
+RESOURCES:Beamer
+CONTACT:Desk
+ATTENDEE;CN="Budi; IT";PARTSTAT=DECLINED:mailto:b@e.org
+ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:c@e.org
+CATEGORIES:Team
+ATTACH:https://e.org/a.pdf
+ATTACH;FILENAME=b.pdf;ENCODING=BASE64;VALUE=BINARY:AAAA
+COMMENT:Late
+X-ALT-DESC;FMTTYPE=text/html:<p>Bring <b>cake</b></p><script>x</script>"""
+    markdown = convert(tmp_path / "a.eml", HEAD.format("") + "Content-Type: text/calendar\n\nBEGIN:VEVENT\n" + event + "\nEND:VEVENT\n").markdown
+    assert markdown.partition("**Event:** ")[2] == (
+        "S  \n**Also on:** 2024-01-09 03:00 UTC, 2024-01-10  \n**Changed date:** 2024-01-08 03:00 UTC  \n**Conference:** <https://e.org/meet>  \n"
+        "**Resources:** Beamer  \n**Contact:** Desk  \n**Attendees:** Budi; IT \\<b@e.org> (declined), c@e.org  \n**Categories:** Team  \n"
+        "**Attached:** <https://e.org/a.pdf>, b.pdf  \n**Comment:** Late\n\nBring  \ncake")
+
+
+def test_properties_that_outlook_shows(tmp_path):
+    words = "Keywords".encode("utf-16-le")
+    cloud = "__attach_version1.0_#00000000/"
+    data = compound_file({
+        "__properties_version1.0": fixed((0x17, 3, 2), (0x36, 3, 3)),
+        "__nameid_version1.0/__substg1.0_00030102": struct.pack("<IHH", 0, 5, 0),
+        "__nameid_version1.0/__substg1.0_00040102": struct.pack("<I", len(words)) + words,
+        **substance(p001A001F="IPM.Note", p0042001F="Ani", p5D02001F="ani@e.org", p0C1A001F="Budi", p5D01001F="budi@e.org", p0050001F="Desk",
+                    p1000001F="body"),
+        "__substg1.0_8000101F-00000000": "Red\0".encode("utf-16-le"), "__substg1.0_8000101F-00000001": "Blue\0".encode("utf-16-le"),
+        cloud + "__properties_version1.0": fixed((0x3705, 3, 7), head=8), **substance(cloud, p3707001F="KATA.docx", p370D001F="https://e.org/KATA"),
+    })
+    assert convert(tmp_path / "a.msg", data).markdown == (
+        "**From:** Ani \\<ani@e.org>  \n**Sender:** Budi \\<budi@e.org>  \n**Reply-To:** Desk  \n**Importance:** High  \n**Sensitivity:** Confidential  \n"
+        "**Categories:** Red, Blue\n\nbody\n\n## Attachments\n\n- KATA.docx (https://e.org/KATA)")
+
+
+def test_every_phone_of_a_contact(tmp_path):
+    numbers = {0x3A02: "Callback", 0x3A19: "Office", 0x3A1A: "Primary phone", 0x3A1D: "Radio phone", 0x3A1E: "Car phone", 0x3A21: "Pager",
+               0x3A23: "Other fax", 0x3A2C: "Telex", 0x3A2D: "ISDN", 0x3A2E: "Assistant's phone", 0x3A2F: "Home phone 2", 0x3A4B: "TTY", 0x3A57: "Company phone"}
+    data = compound_file({"__properties_version1.0": fixed(), **substance(
+        p001A001F="IPM.Contact", **{f"p{number:04X}001F": f"KATA{number}" for number in numbers})})
+    markdown = convert(tmp_path / "a.msg", data).markdown
+    assert [label for number, label in numbers.items() if f"**{label}:** KATA{number}" not in markdown] == []
+
+
+# Books
+
+def book(pages, metadata="<dc:title>B</dc:title>", spine=("a",), more="", files=()):
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as package:
+        package.writestr("META-INF/container.xml", "<container><rootfiles><rootfile full-path='p.opf'/></rootfiles></container>")
+        package.writestr("p.opf", "<package xmlns:dc='d'><metadata>" + metadata + "</metadata><manifest>" + more + "".join(
+            f"<item id='{name}' href='{name}.xhtml' media-type='application/xhtml+xml'/>" for name in pages)
+            + "</manifest><spine>" + "".join(f"<itemref idref='{name}'/>" for name in spine) + "</spine></package>")
+        for name, body in pages.items():
+            package.writestr(name + ".xhtml", f"<html><body>{body}</body></html>")
+        for name, content in files:
+            package.writestr(name, content)
+    return data.getvalue()
+
+
+@pytest.mark.parametrize("pages, expected", [
+    ({"a": "<p>x</p><aside epub:type='footnote' hidden='hidden'>KATA</aside><li role='doc-endnote' style='display:none'>KATA2</li>"}, "x\n\nKATA\n\n- KATA2"),
+    ({"a": "<p>see <a href='n.xhtml#n1'>note</a></p>", "n": "<p>KATA</p>", "unused": "<p>draft</p>"}, "see note\n\nKATA"),
+    ({"a": "<pre><![CDATA[if a < b: <i>KATA</i>]]></pre>"}, "```\nif a < b: <i>KATA</i>\n```"),
+    ({"a": "<p>half <m:math><m:mfrac><m:mn>1</m:mn><m:mn>2</m:mn></m:mfrac></m:math></p>"}, "half 1/2"),
+    ({"a": "<p>one<span epub:type='pagebreak' role='doc-pagebreak' aria-label='13'/>word</p>"}, "oneword"),
+])
+def test_places_of_a_book(tmp_path, pages, expected):
+    assert convert(tmp_path / "a.epub", book(pages)).markdown == "# B\n\n" + expected
+
+
+def test_titles_cover_and_drawings_of_a_book(tmp_path):
+    cover = "<item id='c' href='c.png' media-type='image/png'/><item id='s' href='s.png' media-type='image/png'/>"
+    metadata = "<dc:title>B</dc:title><dc:title>KATA</dc:title><dc:creator>Ani</dc:creator><meta name='cover' content='c'/>"
+    files = [("c.png", PNG), ("s.png", PNG)]
+    markdown = convert(tmp_path / "a.epub", book({"a": "<object data='s.png' type='image/png'>drawing</object>"}, metadata, more=cover, files=files)).markdown
+    assert re.sub(r"\(data:.*?\)", "()", markdown).startswith("# B\n\nKATA\n\nAni\n\n![Cover]") and "![drawing]" in markdown
+    shown = convert(tmp_path / "b.epub", book({"a": "<img src='c.png' alt='front'/>"}, metadata, more=cover, files=files)).markdown
+    assert "Cover" not in shown

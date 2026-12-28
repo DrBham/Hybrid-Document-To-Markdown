@@ -507,7 +507,7 @@ def write_labels(soup):
         label = str(node.get("aria-label") or icon and node["title"] or "").strip()
         if node.name == "a" and not node.get("href") and node.get("xlink:href"):
             node["href"] = node["xlink:href"]
-        if label and (node.name != "div" or node.get("role") == "img") and _empty(node):
+        if label and (node.name != "div" or node.get("role") == "img") and node.get("role") != "doc-pagebreak" and _empty(node):
             node.append(label)
             if label == str(node.get("title", "")).strip():
                 del node["title"]

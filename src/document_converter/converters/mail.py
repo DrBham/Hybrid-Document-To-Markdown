@@ -39,7 +39,8 @@ _EXTENSIONS = {"text/plain": ".txt", "text/html": ".html", "text/csv": ".csv", "
                "application/pdf": ".pdf", "application/msword": ".doc", "application/vnd.ms-excel": ".xls",
                "application/vnd.ms-powerpoint": ".ppt", "application/json": ".json", "text/xml": ".xml", "application/xml": ".xml",
                "image/pjpeg": ".jpg", "image/jpg": ".jpg", **{kind: suffix for suffix, kind in reversed(MIME_TYPES.items())}}
-_REPORTS = {"message/delivery-status": "Delivery status", "text/rfc822-headers": "Message headers"}
+_REPORTS = {"message/delivery-status": "Delivery status", "text/rfc822-headers": "Message headers",
+            "message/disposition-notification": "Read receipt", "message/feedback-report": "Complaint"}
 _MAGIC = ((b"\x89PNG", ".png"), (b"\xff\xd8\xff", ".jpg"), (b"GIF8", ".gif"), (b"BM", ".bmp"))
 ENCRYPTED = "This message is encrypted. Open it in the mail program that has the key and save the text from there."
 
@@ -210,9 +211,12 @@ def read_mime(message, depth=0):
     mail = _Mail()
     charset = next((part.get_param("charset") for part in message.walk() if part.get_param("charset")), "")
     mail.subject = decode_header(next(iter(raw_headers(message, "Subject")), ""), charset)
-    for label in ("From", "Reply-To", "To", "Cc", "Bcc", "Date"):
-        if label == "Reply-To" and ((reply := header(message, label)) in {"", header(message, "From")}
-                                    or (people := _addresses(reply)) and people <= _addresses(header(message, "From"))):
+    for label in ("From", "Sender", "Reply-To", "To", "Cc", "Bcc", "Newsgroups", "Date", "Importance", "Sensitivity",
+                  "Resent-From", "Resent-To", "Resent-Date"):
+        value = header(message, label)
+        if label in {"Sender", "Reply-To"} and not other_people(value, header(message, "From")) \
+                or label == "Sender" and (_LIST_SENDER.search(value) or any(name.lower() in _LIST_HEADERS for name in message.keys())) \
+                or label in {"Importance", "Sensitivity"} and value.lower() == "normal":
             continue
         values = [decode_header(value, charset) for value in raw_headers(message, label)]
         mail.add_field(label, tidy_people(", ".join(filter(None, values))) if label != "Date" else values[0] if values else "")
@@ -222,8 +226,19 @@ def read_mime(message, depth=0):
     return mail
 
 
+# The program of a mailing list names itself as the sender.
+_LIST_HEADERS = {"list-id", "list-post", "list-unsubscribe", "list-help", "mailing-list", "precedence"}
+_LIST_SENDER = re.compile(r"bounce|\bowner-|-owner\b|-admin@|-request@|\bnobody@|\broot@|\bwww|\bapache@", re.I)
+
+
 def _addresses(value):
     return {word.strip('<>,;"').lower() for word in value.split() if "@" in word}
+
+
+def other_people(value, sender):
+    """The value, or "" when it names nobody but the sender."""
+    people = _addresses(value)
+    return "" if value == sender or (people <= _addresses(sender) if people else value.lower() in sender.lower()) else value
 
 
 def tidy_people(value):
@@ -245,16 +260,18 @@ def _shows(part):
 
 
 def _walk(part, mail, depth):
-    kind = part.get_content_type()
+    kind = part.get_content_type().replace("message/global-", "message/")
     parts = part.get_payload() if part.is_multipart() else []
     if kind == "message/rfc822" or kind == "message/global":
         _attached_message(part, mail, depth)
-    elif kind == "message/delivery-status":
+    elif kind in _REPORTS and parts:
         fields = "\n".join("".join(f"{key}: {decode_header(str(value))}\n" for key, value in block.raw_items())
                            + (block.get_payload() if isinstance(block.get_payload(), str) else "") for block in parts)
         mail.files.append(_File(_file(part).name or _REPORTS[kind], kind, fields.encode("utf-8", "replace")))
     elif kind == "message/external-body":
-        mail.files.append(_File(_parameter(part, "name") or "File kept elsewhere", kind, None))
+        name, site, folder = (_parameter(part, key) for key in ("name", "site", "directory"))
+        place = "".join(_parameter(part, "url").split()) or "/".join(filter(None, (site, folder.strip("/"), name))) * bool(site)
+        mail.files.append(_File((name or "File kept elsewhere") + f" ({place})" * bool(place), kind, None))
     elif kind == "multipart/encrypted":
         mail.bodies.append(("block", f"<p>[{ENCRYPTED}]</p>"))
         mail.notes.append(ENCRYPTED)
@@ -264,6 +281,12 @@ def _walk(part, mail, depth):
             if other is best or other.get_content_type() == "text/calendar" \
                     or other.get_content_maintype() not in {"text", "multipart"}:
                 _walk(other, mail, depth)
+            else:  # its text repeats that of the best one, but not the files between the text
+                for leaf in other.walk() if other.is_multipart() else ():
+                    if str(leaf.get("Content-Disposition", "")).strip().lower().startswith("attachment") and not leaf.is_multipart():
+                        _leaf(leaf, leaf.get_content_type(), mail)
+    elif kind.startswith("message/") and parts and parts[0].keys():
+        _attached_message(part, mail, depth)
     elif parts:
         for child in parts:
             _walk(child, mail, depth)
@@ -325,6 +348,7 @@ def _leaf(part, kind, mail):
         if text.strip():
             mail.bodies.append(("html" if kind == "text/html" else "text", text))
     elif item.data or item.name:
+        item.name = item.name or header(part, "Content-Description")[:200]
         mail.files.append(item)
         if item.kind.startswith("image/") and not disposition.startswith("attachment"):
             mail.bodies.append(("picture", item))
@@ -481,24 +505,33 @@ def _calendar(text):
             output.append(event)
             event = None
         elif not skip and value and len(event.setdefault(name, [])) < MAX_LISTED:
-            common = re.search(r';CN="?([^";:]*)', match[2], re.I)
-            if name == "EXDATE":
+            common = re.search(r';CN=(?:"([^"]*)"|([^;:]*))', match[2], re.I)
+            common = common and (common[1] or common[2])
+            if name in {"EXDATE", "RDATE"}:
                 zone = re.search(r';TZID="?([^";:]*)', match[2], re.I)
                 value = ", ".join(_calendar_time(day, zone) for day in value.split(",")[:MAX_LISTED])
-            elif name.startswith("DT") or name == "DUE":
+            elif name.startswith("DT") or name in {"DUE", "COMPLETED", "RECURRENCE-ID"}:
                 value = _calendar_time(value, re.search(r';TZID="?([^";:]*)', match[2], re.I))
             elif name in {"ORGANIZER", "ATTENDEE"}:
                 address = re.sub("(?i)^mailto:", "", value)
-                value = f"{common[1]} <{address}>" if common and common[1] and common[1] != address else address
+                value = f"{common} <{address}>" if common and common != address else address
+                if values.get("PARTSTAT", "NEEDS-ACTION") != "NEEDS-ACTION":
+                    value += f" ({values['PARTSTAT'].lower()})"
+            elif name == "ATTACH":
+                file = re.search(r';(?:X-)?FILENAME=(?:"([^"]*)"|([^;:]*))', match[2], re.I)
+                value = value if url_scheme(value) in {"http", "https"} else file and (file[1] or file[2]) or "file"
             elif name != "RRULE":
                 value = re.sub(r"\\(.)", lambda match: "\n" if match[1] in "nN" else match[1], value)
             event[name].append(value)
     blocks = []
     for event in output[:MAX_LISTED]:
         fields = [(label, ", ".join(event[name])) for label, name in (
-            ("Event", "SUMMARY"), ("Start", "DTSTART"), ("End", "DTEND"), ("Duration", "DURATION"), ("Due", "DUE"), ("Repeats", "RRULE"), ("Except", "EXDATE"), ("Link", "URL"), ("Place", "LOCATION"),
-            ("Organizer", "ORGANIZER"), ("Attendees", "ATTENDEE"), ("Status", "STATUS")) if name in event]
-        blocks.append(fields_html(fields) + "".join(map(text_html, event.get("DESCRIPTION", []))))
+            ("Event", "SUMMARY"), ("Start", "DTSTART"), ("End", "DTEND"), ("Duration", "DURATION"), ("Due", "DUE"), ("Repeats", "RRULE"), ("Also on", "RDATE"), ("Except", "EXDATE"),
+            ("Changed date", "RECURRENCE-ID"), ("Link", "URL"), ("Conference", "CONFERENCE"), ("Place", "LOCATION"), ("Resources", "RESOURCES"),
+            ("Organizer", "ORGANIZER"), ("Contact", "CONTACT"), ("Attendees", "ATTENDEE"), ("Status", "STATUS"), ("Completed", "COMPLETED"),
+            ("Categories", "CATEGORIES"), ("Attached", "ATTACH"), ("Comment", "COMMENT")) if name in event]
+        texts = event.get("DESCRIPTION") or [HtmlSoup(page, "html.parser").get_text("\n") for page in event.get("X-ALT-DESC", [])]
+        blocks.append(fields_html(fields) + "".join(map(text_html, texts)))
     if len(output) > MAX_LISTED:
         blocks.append(f"<p>[{len(output) - MAX_LISTED} more events]</p>")
     return "".join(blocks)
