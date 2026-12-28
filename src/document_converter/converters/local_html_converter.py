@@ -77,14 +77,48 @@ class HtmlSoup(BeautifulSoup):
     def handle_endtag(self, name, *args):
         if name == "p" and not self.open_tag_counter.get("p"):
             self.endData()
-            before = next((node for node in reversed(self.currentTag.contents) if node.name or node.strip()), None)
+            near = self.currentTag.contents[:-10:-1]  # not all of them: a page may consist of such tags
+            before = next((node for node in near if node.name or node.strip()), None)
             if before is not None and before.name not in BLOCKS:  # an empty paragraph for browsers, which parts the text around it
                 super().handle_starttag("p", None, None, {})
         super().handle_endtag(name, *args)
 
 
+_ENTITIES = re.compile(r"""<!ENTITY\s+([\w.:-]{1,50})\s+(?:"((?:[^"<&%]|&\#\w{1,7};){0,200})"|'((?:[^'<&%]|&\#\w{1,7};){0,200})')\s*>""")
+
+
+def own_entities(text):
+    """The page with the words that its own DOCTYPE has names for: <!ENTITY firm "PT Maju">. No other kind is looked up."""
+    start = text.find("<!DOCTYPE", 0, 0x4000)
+    head = start >= 0 and re.match(r"""<!DOCTYPE[^\[>]*\[((?:<!--(?s:.*?)-->|[^\]"']|"[^"]*"|'[^']*')*+)\]\s*>""", text[start:start + 0x4000])
+    if not head:
+        return text
+    words = {name: (one or other).replace('"', "&quot;").replace("'", "&#39;") for name, one, other in _ENTITIES.findall(head[1])}
+    left = 0x10000  # a few letters could ask for a very long page
+
+    def word(match):
+        nonlocal left
+        value = words.get(match[1])
+        if value is None or len(value) > left:
+            return match[0]
+        left -= len(value)
+        return value
+
+    return text[:start] + "<!DOCTYPE html>" + re.sub(r"&([\w.:-]{1,50});", word, text[start + head.end():])
+
+
+def old_tags(text):
+    """The page with tags that browsers read in a way of their own: </br> is a line break, and <xmp> shows its tags."""
+    end = max((match.end() for match in re.finditer(r"</xmp\s*>", text, re.I)), default=0)
+    if end:
+        text = re.sub(r"<xmp\b[^<>]*>(.*?)</xmp\s*>", lambda match: f"<pre>{html.escape(match[1])}</pre>", text[:end], flags=re.I | re.S) + text[end:]
+    text = re.sub(r"<(/?)listing\b", r"<\1pre", text, flags=re.I)
+    return re.sub(r"(?:<br\s*/?>\s*)?</br\s*/?>", "<br>", text, flags=re.I)
+
+
 def closed_markup(text):
     """The page with markup that nothing ends as text; html.parser would look for the end again at every "<"."""
+    text = old_tags(text)
     text = re.sub(r"<(?=!\[(?!(?:cdata|if|else|endif)(?![\w.-])))", "&lt;", text, flags=re.I)  # the parser refuses these
     text = text.replace("--!>", "-->")  # this ends a comment too
     for start, end in ((r"<(?=!--)", r"--\s*>"), (r"<(?=!\[cdata)", r"\]\s*\]\s*>"), (r"<(?=!\[)", r"\]\s*>")):
@@ -113,6 +147,16 @@ def url_scheme(address):
         return urlsplit(address).scheme.lower()
     except ValueError:
         return "invalid"  # e.g. "http://[x"
+
+
+def linked_file(address):
+    """The name of the file on a computer that a link leads to, without its folders and server; "" for other links."""
+    if url_scheme(address) != "file" and not re.match(r"\s*[A-Za-z]:[\\/]", address):
+        return ""
+    path = re.sub(r"(?i)^\s*file:", "", unquote(re.split("[?#]", address)[0]))
+    *folders, name = re.split(r"[\\/]+", path)
+    alone = path[:1] in {"\\", "/"} and not any(folders)  # the name of a server
+    return " ".join(name.split()) if re.search(r"\.\w{1,5}\s*$", name) and not alone else ""
 
 
 @lru_cache(maxsize=256)
@@ -357,7 +401,7 @@ def protect_scripts(soup, preserved):
     for node in soup.find_all(["sup", "sub"]):
         code = node.find_parent("pre")
         if code is not None:
-            if code.find_parent("table") is None:  # one in a table stays HTML
+            if code.find_parent("table") is None and node.get_text(strip=True):  # one in a table stays HTML
                 node.insert(0, "^" if node.name == "sup" else "_")  # 10⁵ must not become 105
             continue
         if node.find_parent(["sup", "sub"]) is not None or node.find(["a", "img", "br"] + BLOCKS):
@@ -485,6 +529,9 @@ def object_pictures(soup):
         address = str(node.get("data") or node.get("src") or node.get("href") or node.get("xlink:href") or "")
         if node.name != "image" and Path(address.partition("?")[0]).suffix.lower() not in MIME_TYPES:
             continue
+        if node.name == "object" and node.find("img") is not None:  # the same picture for older browsers
+            node.unwrap()
+            continue
         if node.name == "object":  # its text stands in for the picture
             node["alt"] = " ".join(node.get_text().split()) or node.get("title", "")
             node.clear()
@@ -502,7 +549,10 @@ def write_labels(soup):
     areas = set()
     for node in soup("area"):
         address = str(node.get("href") or "")
-        label = " ".join(str(node.get("alt") or node.get("title") or "").split()) or not re.search("[?#]", address) and address
+        label = " ".join(without_path(str(node.get("alt") or node.get("title") or "")).split())
+        if not label:
+            web = url_scheme(address) in {"", "http", "https"} and not re.search("[?#]", address)
+            label = address if web else linked_file(address)
         if address and label and (address, label) not in areas:
             areas.add((address, label))
             node.name, node.attrs, node.string = "a", {"href": address}, label
@@ -529,13 +579,19 @@ def write_labels(soup):
         elif node.find_parent("svg") is not None and (node.name != "tspan" or {"x", "y", "dy"} & node.attrs.keys()):
             node.insert_before(" ")  # each has a place of its own in the drawing
             node.insert_after(" ")
+    beside = {}
     for node in soup(["svg", "button", "a", "span", "i", "div"]):
+        if node.name == "a" and str(node.get("href", "")).startswith("#"):
+            continue  # an icon that only marks the place of a heading
         # A link with neither text nor icon shows nothing, whatever its title says.
         icon = node.name == "a" and node.get("title") and (node.get("class") or node.find(True) is not None)
         label = str(node.get("aria-label") or icon and node["title"] or "").strip()
         if node.name == "a" and not node.get("href") and node.get("xlink:href"):
             node["href"] = node["xlink:href"]
         if label and (node.name != "div" or node.get("role") == "img") and node.get("role") != "doc-pagebreak" and _empty(node):
+            owner = node.find_parent(["a", "button"])
+            if owner is not None and label.lower() in beside.setdefault(id(owner), owner.get_text().lower()):
+                continue  # the words stand beside the icon
             node.append(label)
             if label == str(node.get("title", "")).strip():
                 del node["title"]
@@ -580,7 +636,7 @@ def sanitize_html(soup):
             value = str(node.get("alt", "")).strip() or value
         if kind in {"checkbox", "radio"}:
             node.replace_with(" ☑ " if node.has_attr("checked") else " ☐ ")
-        elif not value and hint:
+        elif not value and hint and kind != "hidden":
             node.replace_with(f" [{hint}] ")
         elif value and kind not in {"hidden", "password"}:  # never copy secrets out of a form
             node.replace_with(f" {value} ")
@@ -607,6 +663,8 @@ def sanitize_html(soup):
                 scheme = url_scheme(value)
                 if name == "href" and scheme in TOLD_SCHEMES and value.partition(":")[2].strip("/").lower() not in node.get_text().lower():
                     node.append(f" ({value})")
+                elif name == "href" and "#_" not in value and (file := linked_file(value)) and file.lower() not in node.get_text().lower():
+                    node.append(f" ({file})")
             if (name.lower().startswith("on") or name.lower() in {"action", "formaction", "srcdoc"}
                     or (scheme and scheme not in SAFE_SCHEMES
                         and not (scheme == "data" and value.lower().startswith("data:image/")))):
@@ -651,7 +709,8 @@ def escape_targets(soup):
             node["title"] = escape_inline(node["title"])
         if node.name == "img":
             node["alt"] = escape_inline(node.get("alt", ""))
-            node["src"] = re.sub(ENTITY, "&amp;", node.get("src", ""))
+            # An address with "![x](https:...)" in it would load that picture in simple viewers.
+            node["src"] = re.sub(ENTITY, "&amp;", node.get("src", "")).replace("[", "%5B").replace("]", "%5D")
         elif not re.fullmatch(r"(?:[^\[\]!]|!(?!\[)|\[[^\[\]]*\])*", node.get_text()):
             # "[" and "![" of the text would pair with the end of the link.
             for text in node.find_all(string=re.compile(r"[\[\]]")):
@@ -682,7 +741,8 @@ def tidy_text(soup):
                 other = node.next_sibling.extract()
                 node.extend(list(other.contents))
             for place, put in ((-1, node.insert_after), (0, node.insert_before)):  # the writer drops a line break at the edge
-                while len(node.contents) > 1 and (not node.contents[place] or node.contents[place].name == "br"):
+                while len(node.contents) > 1 and (not node.contents[place] or node.contents[place].name == "br"
+                                                  or node.contents[place].name == "p" and _empty(node.contents[place])):
                     put(node.contents[place].extract())
             _free_marks(node)
     bracketed = {id(node.parent) for node in soup("rp")}
@@ -833,7 +893,7 @@ def name_remote_media(soup):
     for node in soup(["video", "audio"]):
         source = node if node.get("src") else node.find("source", src=True) or node
         link = soup.new_tag("a", href=source.get("src", ""))
-        name = str(node.get("title") or node.get("aria-label") or "").strip()
+        name = without_path(str(node.get("title") or node.get("aria-label") or "")).strip()
         link.string = f"{node.name.title()}: {name}" if name else node.name.title()
         node.insert_after(" ", link)
         node.unwrap()
@@ -901,7 +961,7 @@ def join_code(soup):
 
 def protect_code(soup, preserved):
     """Hold code as it is, with its links and pictures behind it; whether pictures were left out."""
-    left_out = False
+    left_out, listed = False, set()
     for node in soup(["code", "kbd", "samp"]):
         if node.find_parent("pre") is not None:
             continue
@@ -926,9 +986,10 @@ def protect_code(soup, preserved):
         links = {}
         for link in node("a"):  # code cannot hold them
             address = str(link.get("href", ""))
-            if url_scheme(address) in SAFE_SCHEMES and address.partition(":")[2].strip("/") not in text:
+            if url_scheme(address) in SAFE_SCHEMES and address not in listed and address.partition(":")[2].strip("/") not in text:
                 links.setdefault(address, " ".join(link.get_text().split()) or address)
         if links:
+            listed.update(links)
             shown = soup.new_tag("ul")
             for address, label in links.items():
                 link = soup.new_tag("a", href=address)
@@ -1057,7 +1118,7 @@ class LocalHtmlConverter:
         text, decode_warning = decode_text(data, self.options.encoding, declared_encoding(data, META_CHARSET) or declared_encoding(data, XML_ENCODING))
         warnings, sections, self._media, title, heading = [decode_warning] if decode_warning else [], [], 0, "", None
         self._pictures, self._mark = {}, "HYBRIDPICTURE" + uuid4().hex  # a page must not know the name of its picture
-        parts = text.split(PART)
+        parts = own_entities(text).split(PART)
         del data, text
         for number, part in enumerate(parts):
             parts[number] = ""  # the memory of a long book
@@ -1136,7 +1197,7 @@ class LocalHtmlConverter:
         tidy_text(soup)
         progress.alive()
         marks = [node for node in soup.find_all("a", href=re.compile("^#"))
-                 if node.get_text(strip=True) in {"¶", "#", "§"} and node.find_parent(HEADINGS + ["dt", "caption", "figcaption"])]
+                 if node.get_text(strip=True) in {"¶", "#", "§", "\u200b"} and node.find_parent(HEADINGS + ["dt", "caption", "figcaption"])]
         for node in marks:
             node.decompose()
         if marks:

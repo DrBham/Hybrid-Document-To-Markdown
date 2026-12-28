@@ -15,12 +15,13 @@ from bs4.element import Declaration, PreformattedString
 
 from . import embedded
 from .embedded import part_markdown, part_token
-from .local_html_converter import HIDDEN_STYLE, META_CHARSET, HtmlSoup, url_scheme
+from .local_html_converter import HIDDEN_STYLE, META_CHARSET, HtmlSoup, linked_file, old_tags, own_entities, url_scheme
 from .office_package import DAMAGED
 from .plain_text import _RULE, _is_code, _join, _layouts, _unquoted, _wrap_width
 from ..core import progress
 from ..core.encoding import declared_encoding, decode_text
 from ..core.models import UnsupportedSource
+from ..core.serialization import without_path
 from ..core.validator import SUPPORTED_FORMATS
 from ..embedded_media.converter import MIME_TYPES
 from ..embedded_media.pictures import as_png
@@ -215,7 +216,7 @@ def read_mime(message, depth=0):
                   "Resent-From", "Resent-To", "Resent-Date"):
         value = header(message, label)
         if label in {"Sender", "Reply-To"} and not other_people(value, header(message, "From")) \
-                or label == "Sender" and (_LIST_SENDER.search(value) or any(name.lower() in _LIST_HEADERS for name in message.keys())) \
+                or label == "Sender" and by_list(message, value) \
                 or label in {"Importance", "Sensitivity"} and value.lower() == "normal":
             continue
         values = [decode_header(value, charset) for value in raw_headers(message, label)]
@@ -226,9 +227,13 @@ def read_mime(message, depth=0):
     return mail
 
 
-# The program of a mailing list names itself as the sender.
 _LIST_HEADERS = {"list-id", "list-post", "list-unsubscribe", "list-help", "mailing-list", "precedence"}
-_LIST_SENDER = re.compile(r"bounce|\bowner-|-owner\b|-admin@|-request@|\bnobody@|\broot@|\bwww|\bapache@", re.I)
+_LIST_SENDER = re.compile(r"bounce|\bowner-|-owner\b|-admin@|-request@|\bnobody@|\broot@|\bwww|\bapache@|@lists?\.", re.I)
+
+
+def by_list(message, sender):
+    """Whether the program of a mailing list names itself as the sender."""
+    return bool(_LIST_SENDER.search(sender)) or any(name.lower() in _LIST_HEADERS for name in message.keys())
 
 
 def _addresses(value):
@@ -271,6 +276,7 @@ def _walk(part, mail, depth):
     elif kind == "message/external-body":
         name, site, folder = (_parameter(part, key) for key in ("name", "site", "directory"))
         place = "".join(_parameter(part, "url").split()) or "/".join(filter(None, (site, folder.strip("/"), name))) * bool(site)
+        name, place = without_path(name) or linked_file(place), "" if linked_file(place) or url_scheme(place) == "file" else place
         mail.files.append(_File((name or "File kept elsewhere") + f" ({place})" * bool(place), kind, None))
     elif kind == "multipart/encrypted":
         mail.bodies.append(("block", f"<p>[{ENCRYPTED}]</p>"))
@@ -348,7 +354,7 @@ def _leaf(part, kind, mail):
         if text.strip():
             mail.bodies.append(("html" if kind == "text/html" else "text", text))
     elif item.data or item.name:
-        item.name = item.name or header(part, "Content-Description")[:200]
+        item.name = item.name or without_path(header(part, "Content-Description"))[:200]
         mail.files.append(item)
         if item.kind.startswith("image/") and not disposition.startswith("attachment"):
             mail.bodies.append(("picture", item))
@@ -519,7 +525,7 @@ def _calendar(text):
                     value += f" ({values['PARTSTAT'].lower()})"
             elif name == "ATTACH":
                 file = re.search(r';(?:X-)?FILENAME=(?:"([^"]*)"|([^;:]*))', match[2], re.I)
-                value = value if url_scheme(value) in {"http", "https"} else file and (file[1] or file[2]) or "file"
+                value = value if url_scheme(value) in {"http", "https"} else without_path(file and (file[1] or file[2]) or "") or linked_file(value) or "file"
             elif name != "RRULE":
                 value = re.sub(r"\\(.)", lambda match: "\n" if match[1] in "nN" else match[1], value)
             event[name].append(value)
@@ -568,6 +574,7 @@ class _Page:
         self.folder, self.options = folder, options
         self.parts, self.warnings, self.head = {}, [], ""
         self.converted = self.pictures = self.size = 0
+        self.framed = set()  # the pages of an archive that a frame asks for, shown or not
 
     def mail(self, mail):
         body = self.message(mail, 1)
@@ -681,7 +688,7 @@ class _Page:
         return f"<div>{soup.decode()}</div>"
 
     def soup(self, text):
-        soup = HtmlSoup(text, "html.parser")
+        soup = HtmlSoup(old_tags(own_entities(text)), "html.parser")
         for node in soup.find_all(string=lambda text: type(text) is Declaration):
             node.replace_with(_Marked(node))
         return soup
@@ -748,6 +755,8 @@ class _Page:
             for node in soup("title"):
                 node.decompose()
             blocks.append(soup.decode())
+            if unread := sum(not item.used and id(item) not in self.framed for item in pages):
+                self.warnings.append(f"{unread} page(s) of this web archive that no frame shows were left out.")
         return f"<html><head><title>{escape(title)}</title>{self.head}</head><body>{''.join(blocks)}</body></html>"
 
     def page(self, item, files, places, base, depth=0):
@@ -759,6 +768,7 @@ class _Page:
             if node.decomposed:  # it stood in the <noframes> of another one
                 continue
             child = _lookup(places, base, str(node.get("src") or ""))
+            self.framed.add(id(child))
             shown = child is not None and child.kind in {"text/html", "application/xhtml+xml", "text/plain"}
             if not shown or child.used or depth > 10 or node.name == "iframe" and (
                     _is_dot(node) or HIDDEN_STYLE.search(str(node.get("style", "")))):

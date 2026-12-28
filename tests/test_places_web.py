@@ -2,6 +2,7 @@
 import io
 import re
 import struct
+import time
 import zipfile
 
 import pytest
@@ -77,6 +78,26 @@ def convert(path, content):
     ("<math><mtable><mlabeledtr><mtd>(1)</mtd><mtd><mi>x</mi></mtd></mlabeledtr></mtable></math>", "(1), x"),
     ("<math alttext='KATA'></math>", "KATA"),
     ("<m:math><m:mfrac><m:mn>1</m:mn><m:mn>2</m:mn></m:mfrac></m:math>", "1/2"),
+    # What browsers show beside other words, or not at all.
+    ("<div><h2>KATA</h2><a class=anchor aria-label='Permalink: KATA' href='#kata'><svg><path/></svg></a></div>", "## KATA"),
+    ("<h2>KATA<a href='#a' title='Direct link'>&#8203;</a></h2>", "## KATA"),
+    ("<a href='https://e.org'><svg aria-label='KATA'><path/></svg> Kata</a>", "[Kata](https://e.org)"),
+    ("<map><area href='javascript:x(1)'><area href='//e.org/a'></map>", "[//e.org/a](https://e.org/a)"),
+    ("<object data='a.svg'><img src='https://e.org/a.png' alt='KATA'></object>", "[Picture: KATA](https://e.org/a.png)"),
+    ("<pre>10<sup></sup> a<sub> </sub><sup>2</sup></pre>", "```\n10 a ^2\n```"),
+    ("<pre><a href='https://e.org/s'>a</a></pre><pre><a href='https://e.org/s'>a</a></pre>", "```\na\n```\n\n- [a](https://e.org/s)\n\n```\na\n```"),
+    ("<p>a <input type=hidden placeholder=KATA></p>", "a"),
+    ("<img src='![a](https://e.org/p.png)' alt=K>", "![K](!%5Ba%5D(https://e.org/p.png))"),
+    # Old tags.
+    ("<p>KATA1</br>KATA2<br>KATA3</br >KATA4<br></br>KATA5</p>", "KATA1  \nKATA2  \nKATA3  \nKATA4  \nKATA5"),
+    ("<b>KATA1<p></b>KATA2", "**KATA1**\n\nKATA2"),
+    ("<xmp><b>KATA1</b> &amp;</xmp><listing>KATA2\n  x</listing><xmp>a", "```\n<b>KATA1</b> &amp;\n```\n\n```\nKATA2\n  x\n```\n\na"),
+    # The name of a linked file, never its folder or server.
+    ("<p><a href='file:///C:/Users/Rina/KATA%201.doc#x'>a</a> <a href='\\\\srv\\share\\KATA2.xls'>b</a> <a href='C:\\Rina\\KATA3.txt'>c</a></p>",
+     "a (KATA 1.doc) b (KATA2.xls) c (KATA3.txt)"),
+    ("<p><a href='file:///C:/x/KATA.htm#_Toc1'>Chapter</a></p>", "Chapter"),  # Word writes this for its own contents
+    ("<p><a href='file://srv.org/'>a</a> <a href='\\\\srv.org'>b</a> <a href='file:///C:/Users/Rina'>c</a> <a href='C:/b.doc'>B.doc</a></p>", "a b c B.doc"),
+    ("<map><area href='file://srv/x/KATA.html'><area href='/b' alt='C:\\Rina\\KATA.html'></map>", "KATA.html [KATA.html](/b)"),
     # Comments end where browsers end them.
     ("<p>a</p><!--> <p>KATA1</p> <!-- b --!> <p>KATA2</p> <!--[if !IE]><!--><p>KATA3</p><!--<![endif]-->", "a\n\nKATA1\n\nKATA2\n\nKATA3"),
 ])
@@ -87,6 +108,29 @@ def test_places_of_a_page(tmp_path, body, expected):
 def test_a_page_is_read_in_the_encoding_of_its_xml_declaration(tmp_path):
     page = '<?xml version="1.0" encoding="iso-8859-2"?><html><body><p>zażółć gęślą</p></body></html>'
     assert convert(tmp_path / "page.xhtml", page.encode("iso-8859-2")).markdown == "zażółć gęślą"
+
+
+DTD = """<!DOCTYPE html [<!-- isn't --><!ENTITY firm "PT Maju's"><!ENTITY dash '&#8212;'><!ENTITY far SYSTEM "file:///C:/a.txt">
+<!ENTITY tag "<img src=x onerror=x>"><!ENTITY two "&firm;&firm;">]>"""
+
+
+@pytest.mark.parametrize("name", ["a.xhtml", "a.epub"])
+def test_only_plain_words_of_the_doctype_are_filled_in(tmp_path, name):
+    page = DTD + "<html><body><p>&firm; &dash; KATA</p><p>&far; &tag; &two;</p></body></html>"
+    data = io.BytesIO(book({"a": ""}))
+    with zipfile.ZipFile(data, "a") as package, pytest.warns(UserWarning):  # the same name again: readers take the last one
+        package.writestr("a.xhtml", page)
+    markdown = convert(tmp_path / name, page if name == "a.xhtml" else data.getvalue()).markdown
+    assert "PT Maju's — KATA" in markdown and "]>" not in markdown
+    assert "PT Maju" not in markdown.partition("KATA")[2] and "a.txt" not in markdown and "<img" not in markdown
+
+
+def test_entities_and_stray_tags_cost_no_time_or_memory(tmp_path):
+    page = f'<!DOCTYPE html [<!ENTITY a "{"x" * 200}">]><p>' + "&a;" * 100_000
+    assert len(convert(tmp_path / "a.xhtml", page).markdown) < 1_000_000
+    started = time.perf_counter()
+    convert(tmp_path / "a.html", "</p> " * 30_000 + "<xmp " * 50_000 + "</xmp>")
+    assert time.perf_counter() - started < 8
 
 
 @pytest.mark.parametrize("pictures", ["<img src='bar.gif'>" * 9, "<img src='file.gif' alt='[TXT]'>" * 2, "".join(f"<img src='{n}.gif'>" for n in range(4))])
@@ -129,7 +173,7 @@ def test_headers_that_mail_programs_show(tmp_path, fields, shown):
     assert shown in convert(tmp_path / "a.eml", HEAD.format(fields) + "\nbody").markdown
 
 
-@pytest.mark.parametrize("fields", ["Sender: ani@e.org\n", "Sender: list-bounces@e.org\n", "Sender: l@e.org\nList-Id: <l.e.org>\n", "Importance: normal\n"])
+@pytest.mark.parametrize("fields", ["Sender: ani@e.org\n", "Sender: list-bounces@e.org\n", "Sender: l@e.org\nList-Id: <l.e.org>\n", "Sender: A-L@LIST.E.ORG\n", "Importance: normal\n"])
 def test_headers_that_tell_a_reader_nothing_stay_away(tmp_path, fields):
     assert convert(tmp_path / "a.eml", HEAD.format(fields) + "\nbody").markdown == "# S\n\n**From:** Ani \\<ani@e.org>\n\nbody"
 
@@ -142,6 +186,11 @@ def test_headers_that_tell_a_reader_nothing_stay_away(tmp_path, fields):
      "- File kept elsewhere (https://e.org/KATA)"),
     (mixed('Content-Type: message/external-body; access-type=anon-ftp; site=ftp.e.org; directory=pub; name="KATA.txt"\n\nContent-Type: text/plain\n\n'),
      "- KATA.txt (ftp.e.org/pub/KATA.txt)"),
+    (mixed('Content-Type: message/external-body; access-type=local-file; name="C:\\\\Users\\\\KATA.txt"\n\nContent-Type: text/plain\n\n'), "- KATA.txt (message"),
+    (mixed('Content-Type: message/external-body; access-type=x; URL="file://srv/a/KATA.txt"\n\nContent-Type: text/plain\n\n'), "- KATA.txt (message"),
+    (mixed("Content-Type: application/x-a\nContent-Description: C:\\Users\\KATA.x\n\nx"), "- KATA.x (application/x-a, 1 bytes)"),
+    (mixed("Content-Type: text/html\n\nKATA1</br>KATA2"), "KATA1  \nKATA2"),
+    (mixed("Content-Type: text/calendar\n\nBEGIN:VEVENT\nATTACH:file:///C:/Users/KATA.pdf\nATTACH;FILENAME=\"C:\\Users\\b.pdf\":x\nEND:VEVENT\n"), "**Attached:** KATA.pdf, b.pdf"),
     (mixed("Content-Type: application/x-a\nContent-Description: KATA\n\nx"), "- KATA (application/x-a, 1 bytes)"),
     # The files of the version that is not shown.
     (mixed(mixed("Content-Type: text/plain\n\nplain", "Content-Type: application/x-a; name=KATA.bin\nContent-Disposition: attachment\n\nx", mark="YY"),
@@ -189,6 +238,12 @@ def test_properties_that_outlook_shows(tmp_path):
         "**Categories:** Red, Blue\n\nbody\n\n## Attachments\n\n- KATA.docx (https://e.org/KATA)")
 
 
+def test_what_stands_behind_the_end_of_a_name_is_no_name(tmp_path):
+    data = compound_file({"__properties_version1.0": fixed(), **substance(
+        p001A001F="IPM.Note", p0042001F="Ani\0\0\u4d53", p5D02001F="ani@e.org", p0C1A001F="\0\u8100\u1f2b\u4100", p1000001F="body\0more")})
+    assert convert(tmp_path / "a.msg", data).markdown == "**From:** Ani \\<ani@e.org>\n\nbodymore"
+
+
 def test_every_phone_of_a_contact(tmp_path):
     numbers = {0x3A02: "Callback", 0x3A19: "Office", 0x3A1A: "Primary phone", 0x3A1D: "Radio phone", 0x3A1E: "Car phone", 0x3A21: "Pager",
                0x3A23: "Other fax", 0x3A2C: "Telex", 0x3A2D: "ISDN", 0x3A2E: "Assistant's phone", 0x3A2F: "Home phone 2", 0x3A4B: "TTY", 0x3A57: "Company phone"}
@@ -205,6 +260,13 @@ def test_every_kind_of_frame_in_a_web_archive(tmp_path):
     result = convert(tmp_path / "a.mht", "From: <Saved by Blink>\nSubject: S\n" + mixed(*parts, kind="related"))
     assert result.markdown == "# S\n\nKATA1\n\nKATA2 \\<b>"
     assert result.warnings == ("A frame of this page is not in the file, or it shows no page.",)
+
+
+def test_a_page_that_no_frame_of_a_web_archive_shows_is_told(tmp_path):
+    parts = [f"Content-Type: text/html\nContent-Location: http://e.org/{name}\n\n{text}" for name, text in (
+        ("", "<p>a</p><iframe src='dot.html' width=1 height=1></iframe>"), ("dot.html", "x"), ("slide2.html", "<p>b</p>"))]
+    result = convert(tmp_path / "a.mht", "From: <Saved by Blink>\nSubject: S\n" + mixed(*parts, kind="related"))
+    assert "1 page(s) of this web archive that no frame shows were left out." in result.warnings
 
 
 # Books
@@ -232,6 +294,11 @@ def book(pages, metadata="<dc:title>B</dc:title>", spine=("a",), more="", files=
 ])
 def test_places_of_a_book(tmp_path, pages, expected):
     assert convert(tmp_path / "a.epub", book(pages)).markdown == "# B\n\n" + expected
+
+
+def test_a_page_that_nothing_in_a_book_leads_to_is_told(tmp_path):
+    pages = {"a": "<p>see <a href='n.xhtml'>n</a></p>", "n": "<p>b</p>", "unused": "<p>draft</p>"}
+    assert "1 page(s) of this book that neither its reading order nor a link leads to were left out." in convert(tmp_path / "a.epub", book(pages)).warnings
 
 
 def test_titles_cover_and_drawings_of_a_book(tmp_path):

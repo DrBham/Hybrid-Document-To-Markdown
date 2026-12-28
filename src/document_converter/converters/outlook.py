@@ -8,7 +8,7 @@ import struct
 import olefile
 
 from .local_html_converter import url_scheme
-from .mail import _CONTROLS, MAX_NESTING, _File, _Mail, decode, header, message_from_bytes, other_people, read_mime, tidy_people
+from .mail import _CONTROLS, MAX_NESTING, _File, _Mail, by_list, decode, header, message_from_bytes, other_people, read_mime, tidy_people
 from .office_package import DAMAGED
 from ..core.models import UnsupportedSource
 
@@ -34,6 +34,8 @@ class _Properties(dict):
                 value = value.decode("utf-16-le", "replace")
             elif kind == STRING:
                 value = decode(value.rstrip(b"\0"), self.pages[0])[0]
+            if isinstance(value, str) and number >> 8 != 0x10:  # a name ends at its first zero; a damaged file has signs of others behind it
+                value = value.replace("\0, ", ", ").partition("\0")[0]
             if isinstance(value, str) and value.strip("\0 \r\n\t"):
                 return value.rstrip("\0")
         return ""
@@ -192,7 +194,7 @@ def mapi_mail(properties, people):
         sender = sender if "@" in sender or not header(sent, "From") else tidy_people(header(sent, "From"))
         mail.add_field("From", sender)
         writer = _person(properties.text(0x0C1A), next(filter(lambda text: "@" in text, (properties.text(0x5D01), properties.text(0x0C1F))), ""))
-        if properties.text(0x42) and properties.text(0x0C1A) != properties.text(0x42):
+        if properties.text(0x42) and properties.text(0x0C1A) != properties.text(0x42) and not by_list(sent, writer):
             mail.add_field("Sender", other_people(writer, sender))  # who wrote on behalf of somebody else
         mail.add_field("Reply-To", other_people(tidy_people(header(sent, "Reply-To")) or properties.text(0x50), sender))
         listed = {1: [], 2: [], 3: []}

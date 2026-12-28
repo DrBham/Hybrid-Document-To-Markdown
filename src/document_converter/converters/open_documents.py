@@ -17,7 +17,7 @@ from ..core import progress
 from ..core.models import UnsupportedSource
 from ..embedded_media.converter import MIME_TYPES
 from ..embedded_media.pictures import as_png
-from .local_html_converter import HIDDEN_STYLE, PART, _title_to_alt, object_pictures, picture_link, url_scheme
+from .local_html_converter import HIDDEN_STYLE, PART, _title_to_alt, object_pictures, own_entities, picture_link, url_scheme
 
 _NOTE = re.compile(r"\b(?:foot|end|rear)?notes?\b")
 
@@ -28,7 +28,9 @@ def _parse(data):
 
 
 def _plain_text(chapter):
-    """The chapter with its CDATA sections as ordinary text, which the HTML parser would drop."""
+    """The chapter with its CDATA sections and its own entities as ordinary text, which the HTML parser would drop."""
+    if b"<!ENTITY" in chapter[:0x10000]:
+        chapter = own_entities(chapter.decode("latin-1")).encode("latin-1")
     end = chapter.rfind(b"]]>") + 3
     return re.sub(rb"(?s)<!\[CDATA\[(.*?)\]\]>", lambda match: escape(match[1].decode("latin-1"), quote=False).encode("latin-1"),
                   chapter[:end]) + chapter[end:] if b"<![CDATA[" in chapter[:end] else chapter
@@ -125,6 +127,8 @@ def epub_to_html(source, folder, options):
             body = soup.body or soup
             blocks.append(body.decode_contents())
             progress.report(number, 2 * len(present))  # the other half is writing the Markdown
+        if unread := len(pages - known):
+            warnings.append(f"{unread} page(s) of this book that neither its reading order nor a link leads to were left out.")
         cover = next((item for item in items.values() if "cover-image" in item.get("properties", "").split()), None)
         if cover is None:
             cover = next((items.get(node.get("content")) for node in package.iterfind(".//{*}metadata/{*}meta") if node.get("name") == "cover"), None)
