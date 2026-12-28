@@ -14,7 +14,7 @@ import olefile
 from ..core import progress
 from ..core.models import UnsupportedSource
 from .docx_structure import CODE_STYLE, _format, _Level, _Numbering, equation_markdown, m as math
-from .embedded import part_token
+from .embedded import NOT_CONVERTED, PICTURES, part_token
 from .legacy_word import (_CHARSETS, _CONTROLS, _DELETED, _EDGE, _FORMATS, _HIDDEN, _MAX_FIELDS, _Document, _Field, _filled, _Objects,
                           _Paragraph, _paragraphs, _placeable, _Table)
 from .office_package import DAMAGED
@@ -43,7 +43,7 @@ _TOGGLES = {"b": "bold", "i": "italic", "strike": "strike", "striked": "strike",
 _PLACES = {"outside", "math", "math depth", "nested", "paired"}  # kept with the formats, but not formats: \plain leaves them
 _PARAGRAPH = {"s": 0, "ls": 0, "ilvl": 0, "outlinelevel": 9, "intbl": 1, "itap": 1, "dropcapli": 0, "qc": 1}
 _SKIPPED = ("list listoverride colortbl filetbl rxe xe tc tcn txe ixe bxe pntxta pntxtb ftnsep ftnsepc ftncn aftnsep aftnsepc "
-            "aftncn template private nonesttables shprslt background nextfile info themedata datastore latentstyles revtbl "
+            "aftncn template private nonesttables background nextfile info themedata datastore latentstyles revtbl "
             "rsidtbl generator objname atndate atntime atnicn atnparent objalias objsect falt panose mmathPr").split()
 _OLD_FORMATS = {"pndec": "decimal", "pnucrm": "upperRoman", "pnlcrm": "lowerRoman", "pnucltr": "upperLetter", "pnlcltr": "lowerLetter",
                 "pnord": "ordinal", "pncard": "decimal", "pnordt": "ordinal"}
@@ -165,7 +165,7 @@ class _RichText(_Document):
         self.rows, self.merge, self.paragraph_count = {}, [0, 0], 0
         self.note_texts, self.edges, self.remarks, self.names = {}, [], [], []
         self.ranges, self.quotes, self.author, self.reference = {}, {}, "", None
-        self.shape, self.shown, self.program, self.embedded = {}, False, "", False
+        self.shape, self.told, self.shown, self.program, self.embedded = {}, False, False, "", False
         self.page = None  # the parts of a web page, when that is what is read
 
     # Groups and words -----------------------------------------------------------------------------------------
@@ -507,7 +507,19 @@ class _RichText(_Document):
 
     def text_box(self, *_):
         self.shape = {**self.shape, "text": True}
-        self.open_story(lambda _, blocks: self.current().after.extend(blocks), self.place or "box")
+        self.open_story(lambda _, blocks: self.current().after.extend(blocks + self.shape_link()), self.place or "box")
+
+    def shape_link(self):
+        """A line with the address that a click on the shape opens."""
+        found = re.search(rb"\\hlsrc ([^{}]*)\}", self.shape.pop("pihlShape", b""))
+        address = _plain(found[1], self.codec).strip() if found else ""
+        if self.full_look()["gone"] or not re.match("(?:https?|mailto):", address, re.I):
+            return []
+        line, fields = _Paragraph(), self.fields
+        self.fields = [_Field(True, link=self.link(f'HYPERLINK "{address}"'), result=True)]
+        self.put(line, self.full_look(), address)
+        self.fields = fields
+        return [line]
 
     def edge(self, footer, _):
         self.open_story(lambda _, blocks: self.edges.append((footer, blocks)), "edge", _EDGE)
@@ -660,7 +672,7 @@ class _RichText(_Document):
 
     def shape_property(self, *_):
         name, value = self.property(self.leave())
-        if name in {"pib", "pibName", "wzDescription", "gtextUNICODE"}:
+        if name in {"pib", "pibName", "wzDescription", "gtextUNICODE", "pihlShape"}:
             self.shape[name] = value
 
     def drawing(self, *_):
@@ -668,7 +680,8 @@ class _RichText(_Document):
         outer = self.shape
 
         def end():
-            shape, self.shape = self.shape, outer
+            link, shape, self.shape = self.shape_link(), self.shape, outer
+            self.told = bool(shape.keys() & {"text", "gtextUNICODE", "pib", "pibName"})
             if shape.get("gtextUNICODE"):  # WordArt, also as a watermark
                 self.show(" ".join(_plain(shape["gtextUNICODE"], self.codec).split()))
             if self.quiet not in {False, _EDGE}:
@@ -680,8 +693,14 @@ class _RichText(_Document):
                 self.show("", self.image("", self.alternative(shape)))
             elif not shape.keys() & {"text", "gtextUNICODE"}:
                 self.show(self.described(self.alternative(shape)))
+            self.current().after.extend(link)
         if self.at_end(end):
             self.shape = {}
+
+    def shape_result(self, *_):
+        """The copy of a shape for old readers; its words count where the shape itself has none."""
+        if self.told or b"\\dptxbxtext" not in self.data[self.position:_close(self.data, self.position)]:
+            self.leave()
 
     def new_picture(self, *_):
         """\\shppict: a copy for old readers follows in \\nonshppict."""
@@ -717,6 +736,8 @@ class _RichText(_Document):
         self.place = place
         if self.embedded:
             self.program = ""
+        elif not PICTURES.search(self.program):
+            self.warnings.append(NOT_CONVERTED)
 
     def object(self, data, look):
         data = data.translate(None, _NOT_HEX)
@@ -729,7 +750,16 @@ class _RichText(_Document):
     def object_result(self, *_):
         if self.embedded:
             self.leave()
-        self.program = ""
+            return
+        self.flush()
+        program, self.program, line = self.program, "", self.current()
+        count = len(line.spans)
+
+        def end():
+            self.flush()
+            if self.story.paragraph is line and len(line.spans) == count and not line.after:  # an empty copy
+                self.program = program
+        self.at_end(end)
 
     # Equations: the words are the element names of Office's XML with an m in front ---------------------------------------------
 
@@ -902,7 +932,7 @@ _WORDS = {
     "bkmkend": (_R.skipped, None), "field": (_R.field_group, None), "fldinst": (_R.field_code, None),
     "fldrslt": (_R.field_result, None), "formfield": (_R.form_field, None), "datafield": (_R.skipped, None),
     "pict": (_R.picture_group, None), "shppict": (_R.new_picture, None), "nonshppict": (_R.old_picture, None),
-    "shpinst": (_R.drawing, None), "sp": (_R.shape_property, None), "object": (_R.object_group, None),
+    "shpinst": (_R.drawing, None), "shprslt": (_R.shape_result, None), "sp": (_R.shape_property, None), "object": (_R.object_group, None),
     "objclass": (_R.object_class, None), "objdata": (_R.object_data, None), "result": (_R.object_result, None),
     "fonttbl": (_R.font_table, None), "stylesheet": (_R.style_sheet, None), "listtable": (_R.list_table, None),
     "listoverridetable": (_R.list_overrides, None), "pn": (_R.old_list, None), "upr": (_R.both, None), "ud": (_R.inside, None),

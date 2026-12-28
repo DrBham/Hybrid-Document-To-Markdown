@@ -947,6 +947,8 @@ class _Document:
                 entry.object = (entry.code.split() + [""])[1]
                 if look.get("location") is not None and "chart" not in entry.object.lower():
                     entry.silent = self.optional(lambda: self.embed(paragraph, look, look["location"]), False)
+                if not entry.silent and not entry.shown and not embedded.PICTURES.search(entry.object):
+                    self.warnings.append(embedded.NOT_CONVERTED)
         elif self.fields:
             entry = self.fields.pop()
             name = (entry.code.split() or [""])[0].upper()

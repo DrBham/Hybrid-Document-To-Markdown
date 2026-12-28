@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from functools import cache
 from io import BytesIO
 from itertools import islice
+from urllib.parse import quote
 from uuid import uuid4
 from xml.etree import ElementTree as ET
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile
@@ -24,6 +25,7 @@ from mammoth.docx.dingbats import dingbats
 
 from ..core.models import UnsupportedSource
 from ..core.serialization import escape_inline, escape_text, without_path
+from ..embedded_media.converter import MIME_TYPES
 from .embedded import NOT_CONVERTED, linked_name
 from .local_html_converter import REMOTE_PICTURE, url_scheme
 from .office_package import DAMAGED
@@ -987,15 +989,17 @@ def _drop_dangling_notes(parts):
     """Take out references to notes that are not there; mammoth stops at them."""
     for kind in ("footnote", "endnote"):
         notes = parts.get(f"word/{kind}s.xml")
-        known = {} if notes is None else {note.get(w("id")): note for note in notes.iter(w(kind))}
+        known, told = {} if notes is None else {note.get(w("id")): note for note in notes.iter(w(kind))}, set()
         for name, part in parts.items():
             for node in list(part.iter(w(kind + "Reference"))):
                 note = known.get(node.get(w("id")))
                 if note is not None and name == "word/document.xml":
                     continue
-                if note is not None and part is not notes:  # an endnote in a footnote: mammoth would lose it
+                if note is not None and part is not notes and note not in told:  # an endnote in a footnote: mammoth would lose it
+                    told.add(note)
                     text = " ".join(filter(None, map(_paragraph_text, note.iter(w("p")))))
-                    node.addprevious(_run(f" [Note: {text}]")[0])
+                    if text:
+                        node.addprevious(_run(f" [Note: {text}]")[0])
                 node.getparent().remove(node)
 
 
@@ -1018,7 +1022,7 @@ def _mark_page_numbers(root):
     for node in list(root.iter(w("fldSimple"))):
         if PAGE_FIELD.match(node.get(w("instr")) or ""):
             _splice(node, [_run(PAGE)])
-    fields = []  # [code, whether its result follows]
+    fields = []  # [code, whether its result follows, whether that is a page number or stands in one]
     for node in list(root.iter(w("fldChar"), w("instrText"), w("t"), w("pgNum"))):
         kind = node.get(w("fldCharType"))
         if node.tag == w("pgNum"):
@@ -1027,14 +1031,15 @@ def _mark_page_numbers(root):
             if fields:
                 fields[-1][0] += node.text or ""
         elif kind == "begin":
-            fields.append(["", False])
+            fields.append(["", False, bool(fields) and fields[-1][2]])
         elif node.tag == w("t"):
-            if any(shown and PAGE_FIELD.match(code) for code, shown in fields):
+            if fields and fields[-1][2]:
                 node.text = ""
         elif fields:
-            code, shown = fields[-1]
+            code, shown, _ = fields[-1]
             if not shown and PAGE_FIELD.match(code):
                 node.addprevious(_run(PAGE)[0])
+                fields[-1][2] = True
             fields[-1][1] = True
             if kind == "end":
                 fields.pop()
@@ -1092,19 +1097,48 @@ def _run(text):
     return run
 
 
-def _resolve_alternates(root):
-    """Keep one copy of each drawing and expose text boxes that mammoth would not read."""
+def _link_shapes(root, relations, listed):
+    """The address of a link on a text box or another shape stands after its words; mammoth reads only those of pictures."""
+    links = {key: target for key, _, target, inside in relations if not inside}
+    for node in reversed(list(root.iter(w("drawing"), w("pict")))):  # what stands in a box first
+        found = [part.attrib.pop("href") for part in node.iter() if isinstance(part.tag, str) and part.tag.startswith(V) and part.get("href")]
+        if listed or node.find(f".//{a('graphicData')}/{PIC}pic") is None:
+            for link in list(node.iter(a("hlinkClick"))):
+                found.append(links.get(link.get(f"{{{RELATION}}}id")) or "")
+                link.getparent().remove(link)
+        run, box = next(node.iterancestors(w("r")), None), next(node.iter(w("txbxContent")), None)
+        for address in dict.fromkeys(quote(address.strip(), safe=":/?#@!$&*+,;=%~'()") for address in found):
+            if run is None or url_scheme(address) not in {"http", "https", "mailto"}:
+                continue
+            line = etree.Element(w("p"))
+            for kind in ("begin", "", "separate", None, "end"):
+                line.append(_run(address if kind is None else ""))
+                if kind:
+                    line[-1][0].tag = w("fldChar")
+                    line[-1][0].set(w("fldCharType"), kind)
+                elif kind == "":
+                    line[-1][0].tag, line[-1][0].text = w("instrText"), f' HYPERLINK "{address}" '
+            if box is not None:
+                box.append(line)
+            else:
+                for part in (_run(" "), *reversed(line), _run(" ")):  # apart from its neighbours
+                    run.addnext(part)
+
+
+def _resolve_alternates(root, relations, listed=False):
+    """Keep one copy of each drawing and expose text boxes that mammoth would not read, or a plain list."""
     for node in list(root.iter(f"{{{MC}}}AlternateContent")):
         # Mammoth reads the legacy fallback; without one, or without the words, the modern copy is all there is.
         fallback, choice = node.find(f"{{{MC}}}Fallback"), node.find(f"{{{MC}}}Choice")
         kept = [] if fallback is None else list(fallback)
-        if choice is not None and (not kept or next(choice.iter(w("txbxContent")), None) is not None
-                                   and next(fallback.iter(w("txbxContent")), None) is None):
+        if choice is not None and (not kept or next(fallback.iter(w("txbxContent")), None) is None and any(
+                next(fallback.iter(V + "imagedata"), None) is None or "".join(box.itertext(w("t"))).strip() for box in choice.iter(w("txbxContent")))):
             kept = list(choice)
         elif choice is not None and next(choice.iter(CHART_EX), None) is not None:  # beside its picture, for its numbers
             kept += list(choice)
         if node.getparent() is not None:
             _splice(node, kept)
+    _link_shapes(root, relations, listed)
     for path in list(root.iter(V + "textpath")):  # WordArt of older files
         run = next((parent for parent in path.iterancestors() if parent.tag == w("r")), None)
         if run is not None and (path.get("string") or "").strip():
@@ -1169,7 +1203,7 @@ def with_address(words, address):
 
 
 def _write_addresses(part, relations):
-    links = {key: target for key, kind, target, inside in relations if kind == "hyperlink" and not inside}
+    links = {key: target for key, _, target, inside in relations if not inside}
     for link in part.iter(w("hyperlink")):
         words = "".join(node.text or "" for node in link.iter(w("t")))
         link.append(_run(with_address(words, links.get(link.get(f"{{{RELATION}}}id")) or "")[len(words):]))
@@ -1210,14 +1244,16 @@ def _show_drawn_fields(root, include_hidden):
             if stack:
                 stack[-1][0] += node.text or ""
         elif node.tag != w("fldChar"):
-            for entry in stack:
-                entry[2] = entry[2] or entry[1]
+            if stack:
+                stack[-1][2] = stack[-1][2] or stack[-1][1]
         elif kind == "begin":
             stack.append(["", False, False])
         elif stack and kind == "separate":
             stack[-1][1] = True
         elif stack and kind == "end":
             code, _, stored = stack.pop()
+            if stored and stack:  # what a field shows, the field around it shows
+                stack[-1][2] = stack[-1][2] or stack[-1][1]
             words = [quoted or word for quoted, word in FIELD_ARGUMENT.findall(code)]
             name, text = words[0].upper() if words else "", ""
             if stored or not name:
@@ -1600,36 +1636,41 @@ def diagram_items(root):
     """(level, text) for each SmartArt node, in the order its outline shows them."""
     texts, order, arrows = {}, [], {}
     for point in root.iter(dgm("pt")):
-        if point.get("type", "node") in {"node", "asst"}:
-            texts[point.get("modelId")] = _point_text(point)
+        kind, text = point.get("type", "node"), _point_text(point)
+        if kind in {"node", "asst"}:
+            texts[point.get("modelId")] = text
             order.append(point.get("modelId"))
-        elif point.get("type") == "sibTrans" and not _point_text(point).isdecimal():
-            arrows[point.get("modelId")] = _point_text(point)
-    children = {}
+        elif kind in {"parTrans", "sibTrans"} and text and not text.isdecimal():
+            arrows[point.get("modelId")] = text
+    children, lines = {}, {}
     for link in root.iter(dgm("cxn")):
         if link.get("type", "parOf") == "parOf":
             children.setdefault(link.get("srcId"), []).append((_int(link.get("srcOrd")), link.get("destId")))
-            arrows[link.get("destId")] = arrows.get(link.get("sibTransId"))
+            lines[link.get("destId")] = link.get("parTransId"), link.get("sibTransId")
     items, seen = [], set()
 
-    def visit(node, level):
-        if node in seen or node not in texts:
-            return
-        seen.add(node)
-        if texts[node]:
-            items.append((level, texts[node]))
-        for _, child in sorted(children.get(node, []), key=lambda entry: entry[0]):
-            visit(child, level + bool(texts[node]))
-        if arrows.get(node):  # what stands at the arrow to the next one
-            items.append((level, arrows[node]))
+    def visit(todo):  # [(level, node or None, arrow)], the next one last
+        while todo:
+            level, node, arrow = todo.pop()
+            if arrow in arrows:
+                items.append((level, arrows.pop(arrow)))
+            if node in seen or node not in texts:
+                continue
+            seen.add(node)
+            if texts[node]:
+                items.append((level, texts[node]))
+            todo.append((level, None, lines.get(node, (None, None))[1]))  # what stands at the arrow to the next one
+            todo += below(node, min(level + bool(texts[node]), 20))
+
+    def below(node, level):
+        return [(level, child, lines[child][0]) for _, child in sorted(children.get(node, []), key=lambda entry: entry[0], reverse=True)]
 
     for point in root.iter(dgm("pt")):
         if point.get("type") == "doc":
-            for _, child in sorted(children.get(point.get("modelId"), []), key=lambda entry: entry[0]):
-                visit(child, 0)
+            visit(below(point.get("modelId"), 0))
     for node in order:
-        visit(node, 0)
-    return items
+        visit([(0, node, None)])
+    return items + [(0, text) for text in arrows.values()]
 
 
 def _place_graphics(root, name, archive, names, result, damaged):
@@ -1696,9 +1737,7 @@ def _name_linked_pictures(part, name, archive, names):
         run = next((parent for parent in node.iterancestors() if parent.tag == w("r")), None)
         if key not in addresses or run is None or run.getparent() is None:
             continue
-        drawing = next((parent for parent in node.iterancestors() if parent.tag in {w("drawing"), w("pict")}), node)
-        described = next(drawing.iter(f"{{{WP}}}docPr"), None)
-        alt = " ".join(without_path((node.getparent().get("alt") if described is None else described.get("descr")) or "").split())
+        alt = _description(node)
         if url_scheme(addresses[key]) in {"http", "https"}:
             shown = etree.Element(w("hyperlink"))
             shown.set(f"{{{RELATION}}}id", key)
@@ -1709,6 +1748,30 @@ def _name_linked_pictures(part, name, archive, names):
         run.addnext(shown)
         node.getparent().remove(node)
     return found
+
+
+def _description(picture):
+    drawing = next((parent for parent in picture.iterancestors() if parent.tag in {w("drawing"), w("pict")}), picture)
+    described = next(drawing.iter(f"{{{WP}}}docPr"), None)
+    alt = " ".join(without_path((picture.getparent().get("alt") if described is None else described.get("descr")) or "").split())
+    return alt if _meaningful_alt(alt) else ""
+
+
+def _place_side_pictures(part, relations, archive, images, known):
+    """A logo stands in the line of the header that shows it, with its description."""
+    targets = {key: target for key, _, target, inside in relations if inside}
+    for node in list(part.iter(a("blip"), V + "imagedata")):
+        key = node.get(f"{{{RELATION}}}embed") or node.get(f"{{{RELATION}}}id")
+        run, target, alt = next(node.iterancestors(w("r")), None), targets.get(key, ""), _description(node)
+        if not key or run is None:
+            continue
+        if (target, alt) not in known:
+            suffix = posixpath.splitext(target)[1].lower()
+            try:
+                known[target, alt] = images.add(archive.read(target), MIME_TYPES.get(suffix, "image/x-" + suffix[1:]), alt or "Word document image")
+            except (*DAMAGE, KeyError):
+                known[target, alt] = "[Image unavailable in source]"
+        run.append(_run(known[target, alt])[0])
 
 
 def _place_objects(parts, labels, archive, names, objects):
@@ -1741,6 +1804,8 @@ def _place_objects(parts, labels, archive, names, objects):
                 key = node.get(f"{{{RELATION}}}id")
                 name = posixpath.basename(targets.get(key, ("",))[0])
                 token = objects.chunk(read(key), name) if name else ""
+                if not name:
+                    objects.warn(NOT_CONVERTED)
                 if token:
                     content = etree.Element(w("p"))
                     content.append(_run(token))
@@ -1782,14 +1847,18 @@ def _place_objects(parts, labels, archive, names, objects):
             shape.getparent().remove(shape)
 
 
-def _side_parts(archive, names, root, styles, include_hidden, damaged, numbering, result):
+def _side_parts(archive, names, root, styles, include_hidden, damaged, numbering, result, images):
     """Headers, footers and comments live outside document.xml; list them after the body."""
     def prepare(part, name):
+        relations = _relations(archive, name, names, damaged)
         etree.strip_elements(part, w("del"), w("moveFrom"), with_tail=False)
-        _resolve_alternates(part)
+        _resolve_alternates(part, relations, listed=True)
         _describe_drawings(part)
         _remove_hidden_text(part, styles, include_hidden)
-        _write_addresses(part, _relations(archive, name, names, damaged))
+        warnings.extend(_name_linked_pictures(part, name, archive, names))
+        if images is not None:
+            _place_side_pictures(part, relations, archive, images, pictures)
+        _write_addresses(part, relations)
         for box in list(part.iter(w("checkBox"))):
             state, run = box.find(w("checked")), next(box.iterancestors(w("r")), None)
             state = box.find(w("default")) if state is None else state
@@ -1805,7 +1874,7 @@ def _side_parts(archive, names, root, styles, include_hidden, damaged, numbering
     def shown(text):
         return TOKEN.sub(lambda match: result.label(match[0], match.string[match.end():]), escape_inline(text))
 
-    sections, warnings = [], []
+    sections, warnings, pictures = [], [], {}
     edges, fell_back = [], False
     for name in sorted((n for n in names if re.fullmatch(r"word/(header|footer)\d*\.xml", n)), key=lambda n: ("footer" in n, n)):
         part = _part(archive, name, damaged)
@@ -1868,9 +1937,9 @@ def _fill_bound_controls(root, archive, names):
     stores = None
     for binding in list(root.iter(w("dataBinding"))):
         properties, path = binding.getparent(), (binding.get(w("xpath")) or "").strip()
-        content = properties.getnext()
+        content = properties.getparent().find(w("sdtContent"))
         placeholder = properties.find(w("showingPlcHdr"))
-        if content is None or content.tag != w("sdtContent") or not BOUND_PATH.fullmatch(path) or \
+        if content is None or not BOUND_PATH.fullmatch(path) or properties.find(w("picture")) is not None or \
                 placeholder is None and properties.find(w("text")) is None:
             continue
         if stores is None:  # the custom XML parts by their id
@@ -1893,6 +1962,8 @@ def _fill_bound_controls(root, archive, names):
         except etree.XPathError:  # a prefix without its address
             continue
         value = "" if not found else found[0] if isinstance(found[0], str) else "".join(found[0].itertext())
+        if properties.find(w("date")) is not None:
+            value = value.partition("T")[0]
         texts = list(content.iter(w("t")))
         if not value.strip() or "".join(value.split()) == "".join("".join(node.text or "" for node in texts).split()):
             continue
@@ -1911,11 +1982,11 @@ def _fill_bound_controls(root, archive, names):
 def _show_references(root, relations, archive, names):
     """Parts that Word shows in place and mammoth passes over: form controls and the documents of a master document."""
     targets = {key: (target, inside) for key, _, target, inside in relations}
-    for node in list(root.iter(w("hyperlink"), a("blip"), V + "imagedata")):
+    for node in list(root.iter(w("hyperlink"), a("hlinkClick"), a("blip"), V + "imagedata")):
         broken = [key for key, value in node.attrib.items() if key.startswith(f"{{{RELATION}}}") and value not in targets]
         for key in broken:
             del node.attrib[key]  # it leads nowhere, and mammoth would refuse the whole document
-        run = next(node.iterancestors(w("r")), None) if broken and node.tag != w("hyperlink") else None
+        run = next(node.iterancestors(w("r")), None) if broken and node.tag in {a("blip"), V + "imagedata"} else None
         if run is not None and not any(key.startswith(f"{{{RELATION}}}") for key in node.attrib):
             run.addnext(_run("[Image unavailable in source]"))
             node.getparent().remove(node)
@@ -1937,7 +2008,7 @@ def _show_references(root, relations, archive, names):
         node.getparent().replace(node, line)
 
 
-def analyze_docx(data, include_hidden=False, objects=None):
+def analyze_docx(data, include_hidden=False, objects=None, images=None):
     """Return a rewritten DOCX package that exposes the Word structure mammoth drops."""
     data = _usual_names(data)
     with ZipFile(BytesIO(data)) as archive:
@@ -1961,17 +2032,18 @@ def analyze_docx(data, include_hidden=False, objects=None):
         _join_bodies(root)
         _drop_dangling_notes(parts)
         result = DocxStructure()
-        result.appendix, warnings, fell_back = _side_parts(archive, names, root, styles, include_hidden, damaged, lists, result)
+        result.appendix, warnings, fell_back = _side_parts(archive, names, root, styles, include_hidden, damaged, lists, result, images)
 
         hidden, linked = False, ()
         for name, part in parts.items():
             if name == "word/styles.xml":
                 continue
-            _resolve_alternates(part)
+            relations = _relations(archive, name, names, damaged)
+            _resolve_alternates(part, relations)
             _fill_bound_controls(part, archive, names)
             hidden = _remove_hidden_text(part, styles, include_hidden) or hidden
             _describe_drawings(part)
-            _show_references(part, _relations(archive, name, names, damaged), archive, names)
+            _show_references(part, relations, archive, names)
             _join_paragraphs(part, include_hidden)
             fell_back = _replace_equations(part, result) or fell_back
             _simplify_link_fields(part)

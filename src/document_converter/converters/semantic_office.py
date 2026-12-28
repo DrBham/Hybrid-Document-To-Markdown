@@ -427,7 +427,7 @@ class SemanticOfficeConverter:
             return {"src": images.add(data, image.content_type, image.alt_text or "Word document image")}
 
         objects = Objects(self.options)
-        structure = analyze_docx(source.read_bytes(), include_hidden=self.options.include_hidden, objects=objects)
+        structure = analyze_docx(source.read_bytes(), include_hidden=self.options.include_hidden, objects=objects, images=images)
         progress.alive()
         with (BytesIO(structure.package) if structure.package else source.open("rb")) as stream:
             try:

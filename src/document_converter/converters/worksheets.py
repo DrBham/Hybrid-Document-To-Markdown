@@ -3,6 +3,7 @@ from bisect import bisect_left
 from collections import Counter, namedtuple
 from functools import lru_cache
 import html
+from itertools import islice
 import json
 from pathlib import Path
 import posixpath
@@ -994,12 +995,13 @@ def _chart(book, part, location, names, visible):
             shown = bool(ranges) and all(reference.rpartition("!")[0].strip("'").replace("''", "'") in visible for reference in ranges) and not any(
                 root.find(f".//{{*}}{kind}/{{*}}pt") is not None for kind in ("numLit", "strLit"))
         if not shown:
-            labels = [label.text or "" for label in root.iterfind(".//{*}dlblRangeCache/{*}pt/{*}v")]
-            names = "; ".join(filter(None, (names, *dict.fromkeys(labels[:MAX_CHART_ROWS]))))
             rows = chart_rows(root)[1] or newer_chart_rows(root)
             if len(rows) > MAX_CHART_ROWS or rows and len(rows[0]) > MAX_CHART_COLUMNS:
                 book.notes.append(f"Only the first {MAX_CHART_ROWS:,} rows and {MAX_CHART_COLUMNS} columns of the numbers of a chart are in the result.")
                 rows = [row[:MAX_CHART_COLUMNS] for row in rows[:MAX_CHART_ROWS]]
+            told = "\n".join(cell for row in rows for cell in row)
+            labels = dict.fromkeys(label.text or "" for label in islice(root.iterfind(".//{*}dlblRangeCache/{*}pt/{*}v"), MAX_CHART_ROWS))
+            names = "; ".join(filter(None, (names, *(label for label in labels if label not in told))))
     except Exception:  # a broken chart costs its numbers only
         pass
     return _chart_line(location, names, ranges) + ("\n" + table([[str(value) for value in row] for row in rows]) if rows else "")

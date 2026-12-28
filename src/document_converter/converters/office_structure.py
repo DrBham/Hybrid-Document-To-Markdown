@@ -73,13 +73,11 @@ def _chart_names(archive, part, root):
 
 
 def _diagram_texts(data):
-    """The texts of a SmartArt graphic in the order of its outline, then those on its arrows."""
+    """The texts of a SmartArt graphic in the order of its outline."""
     from .docx_structure import diagram_items
     from lxml import etree
     parse_xml(data)  # it refuses entities
-    texts = [text for _, text in diagram_items(etree.fromstring(data, etree.XMLParser(resolve_entities=False, no_network=True)))]
-    others = [" ".join(_words(point).split()) for point in parse_xml(data).iter(_DIAGRAM + "pt") if point.get("type") in {"parTrans", "sibTrans"}]
-    return texts + list(filter(None, others))
+    return [text for _, text in diagram_items(etree.fromstring(data, etree.XMLParser(resolve_entities=False, no_network=True)))]
 
 
 def _set_equations(anchor, equations):

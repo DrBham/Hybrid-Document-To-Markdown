@@ -7,6 +7,7 @@ from zipfile import ZipFile
 from PIL import Image
 import pytest
 
+import test_places_sheets as sheets
 from test_legacy_powerpoint import record, shape as art
 from test_legacy_word import SPECIAL, convert as convert_doc, location, plc, word
 from test_rich_text import convert as convert_rtf
@@ -135,6 +136,13 @@ BOUND = ('<w:sdt><w:sdtPr><w:dataBinding w:prefixMappings="xmlns:n=\'urn:x\'" w:
 STORE = {"customXml__item1": '<n:form xmlns:n="urn:x"><n:name>KATA</n:name></n:form>', "customXml__itemProps1": '<ds:datastoreItem ds:itemID="{1a}"/>'}
 
 
+OUT = {"links": [("to", "hyperlink", "https://a.org/x")]}
+
+
+def linked(content, describe=""):
+    return inline(content, describe=describe).replace('"/><a:graphic>', '"><a:hlinkClick r:id="to"/></wp:docPr><a:graphic>')
+
+
 def alternate(choice, fallback):
     return f'<mc:AlternateContent><mc:Choice Requires="wps">{choice}</mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>'
 
@@ -190,6 +198,29 @@ PLACES = {
     "picture that leads nowhere": (p(r("KATA "), inline(PICTURE.replace("img", "gone"))), {}, "KATA [Image unavailable in source]"),
     "picture of an old file that leads nowhere": (
         p(r("KATA "), '<w:r><w:pict><v:shape><v:imagedata r:id="gone"/></v:shape></w:pict></w:r>'), {}, "KATA [Image unavailable in source]"),
+    "text box with a link": (p(r("a"), linked(BOX)), OUT, "a\n\nKATA\n\n<https://a.org/x>"),
+    "arrow with a link": (p(r("a"), linked("<wps:wsp/>"), r("b")), OUT, "a <https://a.org/x> b"),
+    "text box of an old file with a link": (
+        p(r("a"), '<w:r><w:pict><v:shape href="https://a.org/&quot;&gt;&lt;img&gt;"><v:textbox><w:txbxContent>', p(r("KATA")), "</w:txbxContent></v:textbox></v:shape></w:pict></w:r>"),
+        {}, "a\n\nKATA\n\n<https://a.org/%22%3E%3Cimg%3E>"),
+    "picture whose link leads nowhere": (p(r("KATA "), linked(PICTURE)), {}, "KATA ![Word document image]["),
+    "picture beside an empty box": (
+        p(alternate(inline("<wps:wsp><wps:txbx><w:txbxContent><w:p/></w:txbxContent></wps:txbx></wps:wsp>"),
+                    '<w:r><w:pict><v:shape alt="KATA map"><v:imagedata r:id="img"/></v:shape></w:pict></w:r>')), {}, "![KATA map]["),
+    "logo and links in a header": (p(r("a")), {**OUT, "word__header1": f"<w:hdr>{p(linked(PICTURE, 'KATA logo'), r(' shop'))}{p(linked(BOX))}</w:hdr>"},
+                                   "- ![KATA logo]["),
+    "picture in a comment": (p(r("a")), {
+        "word__comments": '<w:comments><w:comment w:id="0" w:author="Ann">' + p(r("see "), inline(PICTURE, describe="KATA map")) + "</w:comment></w:comments>"},
+        "(Ann): see ![KATA map]["),
+    "bound control with a mark of its own at the end": (
+        p(BOUND.format("<w:showingPlcHdr/>", r("Click here")).replace("</w:sdtPr>", "</w:sdtPr><w:sdtEndPr/>")), STORE, "KATA"),
+    "words at the lines of a diagram": (p(DIAGRAM), {
+        "links": [("diagram", "diagramData", "diagrams/data1.xml")],
+        "word__diagrams__data1": '<dgm:dataModel><dgm:ptLst><dgm:pt modelId="1" type="doc"/>' + "".join(
+            f'<dgm:pt modelId="{number}" type="{kind}"><dgm:t>{words(text)}</dgm:t></dgm:pt>' for number, kind, text in [
+                (2, "node", "Boss"), (3, "node", "KATA"), (4, "sibTrans", "then"), (5, "parTrans", "pays"), (6, "sibTrans", "1")])
+        + '</dgm:ptLst><dgm:cxnLst><dgm:cxn srcId="1" destId="2" sibTransId="4"/><dgm:cxn srcId="2" destId="3" parTransId="5" sibTransId="6"/>'
+        "</dgm:cxnLst></dgm:dataModel>"}, "- Boss\n  - pays\n  - KATA\n- then"),
     "part of a master document": ('<w:subDoc r:id="sub"/>', {"links": [("sub", "subDocument", "file:///C:/me/KATA.docx")]}, "[Linked file: KATA.docx]"),
 }
 
@@ -217,6 +248,54 @@ def test_what_a_header_cannot_show_as_text_is_noted(tmp_path):
 def test_a_box_with_words_does_not_repeat_its_description(tmp_path):
     result = convert(tmp_path, p(r("a"), inline(BOX, describe="A box about it")) + p(BOUND.format("", r("typed"))))
     assert result.markdown.strip() == "a\n\nKATA\n\ntyped"  # and a control without its custom XML stays as it is
+
+
+def test_the_picture_of_a_bound_control_is_not_written_as_text(tmp_path):
+    body = p(BOUND.format("<w:showingPlcHdr/>", inline(PICTURE)).replace("<w:text/>", "<w:picture/>"))
+    assert "KATA" not in convert(tmp_path, body, **STORE).markdown
+
+
+def test_a_note_that_many_notes_name_is_told_once(tmp_path):
+    result = convert(tmp_path, p(r("a"), note("footnote")), word__footnotes=notes("footnote", p(r("b"), note("endnote") * 300, note("endnote", 2))),
+                     word__endnotes=notes("endnote", p(r("KATA")), p()))
+    assert result.markdown.count("[Note:") == 1 and "[Note: KATA]" in result.markdown
+
+
+def test_the_lines_of_a_header_name_a_link_once_and_load_no_picture(tmp_path):
+    header = (f"<w:hdr>{p(linked(PICTURE, 'logo'), r('shop'))}{p(linked(BOX))}{p(inline(PICTURE.replace('img', 'gone')))}"
+              f"{p(inline(PICTURE.replace('img', 'web'), describe='KATA far'))}</w:hdr>")
+    result = convert(tmp_path, p(r("a")), links=[("to", "hyperlink", "https://a.org/x"), ("web", "image", "https://t.example/p.png")], word__header1=header,
+                     word__header2=header)
+    lines = result.markdown.partition("## Headers and footers\n\n")[2].partition("\n\n")[0].split("\n")
+    assert re.fullmatch(r"- !\[logo\]\[hybrid-media-\w+\] https://a\.org/x shop", lines[0])
+    assert lines[1:] == ["- KATA", "- https://a.org/x", r"- \[Image unavailable in source\]", "- Picture: KATA far (https://t.example/p.png)"]
+    assert not any("no clear place" in warning for warning in result.warnings)
+
+
+def test_a_file_that_the_text_should_hold_but_does_not_is_noted(tmp_path):
+    result = convert(tmp_path, p(r("a")) + '<w:altChunk r:id="gone"/>')
+    assert result.warnings == ("Embedded objects such as Excel sheets were not converted.",)
+
+
+def test_a_long_chain_of_diagram_points_ends(tmp_path):
+    points = "".join(f'<dgm:pt modelId="{number}"><dgm:t>{words(f"K{number}")}</dgm:t></dgm:pt>' for number in range(1, 2001))
+    data = ('<dgm:dataModel><dgm:ptLst><dgm:pt modelId="0" type="doc"/>' + points + "</dgm:ptLst><dgm:cxnLst>"
+            + "".join(f'<dgm:cxn srcId="{number - 1}" destId="{number}"/>' for number in range(1, 2001)) + "</dgm:cxnLst></dgm:dataModel>")
+    result = convert(tmp_path, p(DIAGRAM), links=[("diagram", "diagramData", "diagrams/data1.xml")], word__diagrams__data1=data)
+    assert result.markdown.rstrip().endswith("- K2000")
+
+
+def test_words_of_charts_and_diagrams_in_a_workbook_are_told_once(tmp_path):
+    label = ('<c:extLst><c:ext><c15:showDataLabelsRange val="1"/><c15:datalabelsRange><c15:f>H!A1</c15:f><c15:dlblRangeCache>'
+             '<c:pt idx="0"><c:v>KATA</c:v></c:pt></c15:dlblRangeCache></c15:datalabelsRange></c:ext></c:extLst>')
+    markdown, _ = sheets.book(tmp_path, **sheets.chart(sheets.series(label)))
+    assert "5 (KATA)" in markdown and markdown.count("KATA") == 1
+    diagram = ('<dgm:ptLst><dgm:pt modelId="1" type="doc"/>' + "".join(
+        f'<dgm:pt modelId="{number}" type="{kind}"><dgm:t>{words(text)}</dgm:t></dgm:pt>' for number, kind, text in [(2, "node", "Boss"), (3, "sibTrans", "KATA")])
+        + '</dgm:ptLst><dgm:cxnLst><dgm:cxn srcId="1" destId="2" sibTransId="3"/></dgm:cxnLst>')
+    markdown, _ = sheets.book(tmp_path, **sheets.drawing(sheets.frame('<dgm:relIds r:dm="g1"/>'), ("g1", "diagramData", "../diagrams/data1.xml"), parts={
+        "xl/diagrams/data1.xml": f"<dgm:dataModel {sheets.SPACES}>{diagram}</dgm:dataModel>"}))
+    assert "Diagram: Boss; KATA\n" in markdown
 
 
 def container(tag, text):
@@ -273,6 +352,26 @@ RTF_PICTURE = r"{\pict{\*\picprop{\sp{\sn wzDescription}{\sv KATA logo}}}\pngbli
 def test_content_of_every_place_of_an_rtf_file_is_kept(tmp_path, body, shown):
     markdown = convert_rtf(tmp_path, body).markdown
     assert shown in markdown and markdown.count("KATA") == 1
+
+
+OLD_BOX = r"{\*\do\dptxbx{\dptxbxtext\pard KATA\par}}"
+OBJECT = r"{\object\objemb{\*\objclass Word.Document.8}{\*\objdata 0105}{\result PLACE}}"
+
+
+@pytest.mark.parametrize(("body", "expected", "noted"), [
+    (r"a {\shp{\*\shpinst{\sp{\sn shapeType}{\sv 202}}}{\shprslt" + OLD_BOX + r"}}\par", "a\n\nKATA", False),
+    (r"a {\shp{\*\shpinst{\shptxt\pard KATA\par}}{\shprslt" + OLD_BOX + r"}}\par", "a\n\nKATA", False),
+    ("a " + shape(r"{\shptxt\pard KATA\par}", pihlShape=r"{\*\hl{\hlloc }{\hlsrc https://a.org/x}{\hlfr tip}}") + r"\par", "a\n\nKATA\n\n<https://a.org/x>", False),
+    ("a " + shape(pihlShape=r"{\*\hl{\hlsrc javascript:KATA}}") + r"\par", "a", False),
+    ("a " + OBJECT.replace("PLACE", "KATA") + r"\par", "a KATA", True),
+    ("a " + OBJECT.replace("PLACE", "") + r"\par", "a [Embedded object: Word.Document.8]", True),
+    ("a " + OBJECT.replace("PLACE", "KATA").replace("Word.Document.8", "Equation.3") + r"\par", "a KATA", False),
+], ids=["words only in the copy for old programs", "words in both copies", "link of a box", "unsafe link", "object with its look", "object without a look",
+        "formula with its look"])
+def test_shapes_and_objects_of_an_rtf_file(tmp_path, body, expected, noted):
+    result = convert_rtf(tmp_path, body)
+    assert result.markdown == expected
+    assert ("Embedded objects such as Excel sheets were not converted." in result.warnings) == noted
 
 
 def test_a_logo_and_an_empty_field_of_a_doc_file_are_kept(tmp_path):
