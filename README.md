@@ -6,7 +6,7 @@
 
 A Windows desktop app that turns Word, PDF, Excel, PowerPoint, mail, scans, and other files into Markdown text, on your own computer.
 
-[![Tests](https://img.shields.io/badge/tests-1532%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
+[![Tests](https://img.shields.io/badge/tests-1479%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
 [![Python](https://img.shields.io/badge/python-3.13-3776AB?style=flat-square&logo=python&logoColor=white)](#-run-from-source)
 [![PySide6](https://img.shields.io/badge/PySide6-6.12-41CD52?style=flat-square&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Release](https://img.shields.io/github/v/release/DrBham/Hybrid-Document-To-Markdown?include_prereleases&style=flat-square&color=B59A68)](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases)
@@ -25,7 +25,7 @@ The app turns a document, such as a Word report or a scanned letter, into a Mark
 
 ## ✨ Features
 
-- Reads files with 38 different extensions, from Word, PDF, Excel, and PowerPoint to e-mail, e-books, and Office files from the 1990s. Microsoft Office is not needed.
+- Reads files with 35 different extensions, from Word, PDF, Excel, and PowerPoint to e-mail, e-books, and Office files from the 1990s. Microsoft Office is not needed.
 - Reads printed text in scans and pictures offline. The picture stays in the result, so you can check the text against it.
 - Keeps headings, numbered lists, tables, footnotes, links, comments, and Word equations.
 - Converts files inside files, such as a sheet in a Word document or an attachment of a mail, up to 50 for each document.
@@ -147,7 +147,6 @@ To start over, click **Clear all**. Saved files stay in the output folder until 
 | PDF | `.pdf` | Text in reading order, tables, links, form values, comments, pictures, printed text of scanned pages |
 | PowerPoint | `.pptx` `.pptm` `.ppsx` `.ppsm` `.ppt` `.pps` | Slide text, nested lists, tables, speaker notes, chart data, pictures |
 | Excel | `.xlsx` `.xlsm` `.xls` | Cells as Excel shows them, formulas, links, comments, pictures |
-| OpenDocument | `.odt` `.ods` `.odp` | The same as Word, Excel, and PowerPoint |
 | Rich text | `.rtf` | Text, headings, lists, tables, notes, pictures |
 | Web pages | `.html` `.htm` `.xhtml` `.mht` `.mhtml` | Text, headings, lists, tables, links, code |
 | E-mail | `.eml` `.msg` | Subject, sender, recipients, date, text, and attachments of the kinds in this table |
@@ -196,7 +195,7 @@ gh attestation verify .\HybridDocToMarkdown-0.1.0-beta.9-windows-x64.zip --repo 
 
 - Text recognition knows Latin and Greek letters, Chinese, and Japanese. Other scripts, such as Arabic and Cyrillic, are not read. It needs a processor with SSE4.1; without it, scans keep their picture and get a note.
 - Compare the tables of a PDF with the original. On 188 benchmark pages, 697 of 1,020 table checks passed.
-- Locked Word, Excel, PowerPoint, and OpenDocument files, and e-books with copy protection (DRM), cannot be opened.
+- Locked Word, Excel, and PowerPoint files, and e-books with copy protection (DRM), cannot be opened.
 - Files attached to a PDF are named in the result, not converted.
 - A file that makes no progress for 120 seconds is stopped; a slow computer gets more time.
 - Files over 100 MB, PDF files over 500 pages, and workbooks over 1,000,000 cells are refused. Split them first.
@@ -288,7 +287,7 @@ flowchart LR
 
 Files convert in separate processes with a time limit and a memory limit, so a crash affects only the file being converted. Up to four files run side by side, depending on the processor and the free memory.
 
-Related formats share a path: `.doc`, `.rtf`, and `.odt` become a page like `.docx`, and `.xls` and `.ods` become a plain `.xlsx` first. Word files use Mammoth and direct reading of the Word XML, slides use python-pptx, and PDF pages use pdfplumber and PDFium with separate code for columns and tables. ONNX Runtime runs two small PP-OCR models for text recognition.
+Related formats share a path: `.doc` and `.rtf` become a page like `.docx`, and `.xls` becomes a plain `.xlsx` first. Word files use Mammoth and direct reading of the Word XML, slides use python-pptx, and PDF pages use pdfplumber and PDFium with separate code for columns and tables. ONNX Runtime runs two small PP-OCR models for text recognition.
 
 <details>
 <summary>Project structure</summary>
@@ -320,7 +319,7 @@ python -m pytest -q
 Expected last line, with the time your computer needs:
 
 ```text
-1532 passed
+1479 passed
 ```
 
 The benchmark converts a generated set of files in fresh processes and exits with an error if any check fails:
@@ -391,7 +390,6 @@ Bug reports, ideas, and code are welcome.
 |---|---|
 | Markdown (`.md`) | A plain-text format that marks headings, lists, and tables with simple signs such as `#` and `-`. |
 | Text recognition (OCR) | Reading the letters in a picture of a page and writing them as text. |
-| OpenDocument | The file formats of LibreOffice and OpenOffice. |
 | CSV | A table saved as plain text, with a comma or another sign between the columns. |
 | LaTeX | A way to write formulas as text, such as `\frac{a}{b}` for a fraction. The app writes Word equations this way. |
 | Zip | One file that holds a whole folder. Windows opens it with a right-click and **Extract All**. |

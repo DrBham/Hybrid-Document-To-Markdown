@@ -22,15 +22,13 @@ _VARIANT_TYPE = re.compile(
 # Strict Open XML (ISO 29500) is the same schema under other namespace names.
 _STRICT = re.compile(rb"http://purl\.oclc\.org/ooxml/(\w+)/")
 _OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
-ZIPPED = frozenset({*VARIANTS, ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".epub"})
+ZIPPED = frozenset({*VARIANTS, ".docx", ".xlsx", ".pptx", ".epub"})
 _SAME_KIND = {**VARIANTS, ".pps": ".ppt", ".mhtml": ".mht"}
-_SHEETS = frozenset({".xls", ".xlsx", ".xlsm", ".ods"})
-_WORDS = frozenset({".doc", ".docx", ".docm", ".rtf", ".odt"})
+_SHEETS = frozenset({".xls", ".xlsx", ".xlsm"})
+_WORDS = frozenset({".doc", ".docx", ".docm", ".rtf"})
 _STREAMS = (("EncryptedPackage", None), ("WordDocument", ".doc"), ("Workbook", ".xls"), ("Book", ".xls"),
             ("PowerPoint Document", ".ppt"), ("__properties_version1.0", ".msg"))
 _PARTS = (("word/", ".docx"), ("ppt/", ".pptx"), ("xl/", ".xlsx"))
-_MIMETYPES = {b"application/vnd.oasis.opendocument.text": ".odt", b"application/vnd.oasis.opendocument.spreadsheet": ".ods",
-              b"application/vnd.oasis.opendocument.presentation": ".odp", b"application/epub+zip": ".epub"}
 _PAGE_START = re.compile(r"(?:<\?xml[^>]*>|<!--.*?-->|\s)*+<(?:!doctype\s+html|html|head|meta|title|style|body|table|div|p|font|center|h[1-6])\b",
                          re.I | re.S)
 MAX_REPAIRED_XML = 32 * 1024 * 1024  # a larger part is more likely an attack than an accident
@@ -60,7 +58,7 @@ def _package_format(source):
         with ZipFile(source) as archive:
             names = archive.namelist()
             if "mimetype" in names and archive.getinfo("mimetype").file_size < 100:
-                return _MIMETYPES.get(_salvaged(archive, "mimetype").strip().removesuffix(b"-template"))
+                return ".epub" if _salvaged(archive, "mimetype").strip() == b"application/epub+zip" else None
     except Exception as exc:  # zipfile and zlib fail in many ways on damaged packages
         raise UnsupportedSource(DAMAGED) from exc
     return next((kind for prefix, kind in _PARTS if any(name.startswith(prefix) for name in names)), None)
@@ -97,7 +95,7 @@ def real_format(source: Path, extension: str) -> str:
         kind = _compound_format(source)
     elif extension == ".xml":
         kind = _text_format(head, extension)
-    elif extension not in _SHEETS | _WORDS | {*_SAME_KIND, ".ppt", ".pptx", ".odp", ".epub"}:
+    elif extension not in _SHEETS | _WORDS | {*_SAME_KIND, ".ppt", ".pptx", ".epub"}:
         kind = None
     elif head.startswith(b"PK\3\4"):
         kind = _package_format(source)

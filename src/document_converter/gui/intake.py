@@ -23,9 +23,6 @@ _KINDS = (
     ("txt", "Text", (".txt",)),
     ("rtf", "Rich text", (".rtf",)),
     ("csv", "CSV table", (".csv", ".tsv")),
-    ("odt", "OpenDocument text", (".odt",)),
-    ("ods", "OpenDocument sheet", (".ods",)),
-    ("odp", "OpenDocument slides", (".odp",)),
     ("json", "JSON", (".json",)),
     ("xml", "XML", (".xml",)),
 )

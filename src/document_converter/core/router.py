@@ -23,10 +23,6 @@ def _reader(kind):
     """
     if kind == ".epub":
         from ..converters.open_documents import epub_to_html as read
-    elif kind in {".odt", ".odp"}:
-        from ..converters.open_text import odf_to_html as read
-    elif kind == ".ods":
-        from ..converters.open_sheets import ods_to_xlsx as read
     elif kind == ".doc":
         from ..converters.legacy_word import doc_to_html as read
     elif kind in {".ppt", ".pps"}:
@@ -159,12 +155,7 @@ class _LazyConverter:
         elif kind in ZIPPED:
             source = plain_package(source, folder)
         result = self._parse(source, source.suffix.lower(), options)
-        if kind.startswith(".od"):  # the sheets and texts inside an OpenDocument file nest like in Word
-            from ..converters.embedded import put_parts
-            markdown = put_parts(result.markdown, parts)
-        else:
-            markdown = put_back(result.markdown, parts)
-        return replace(result, markdown=markdown, warnings=(*notes, *result.warnings))
+        return replace(result, markdown=put_back(result.markdown, parts), warnings=(*notes, *result.warnings))
 
     @staticmethod
     def _parse(path, extension, options):

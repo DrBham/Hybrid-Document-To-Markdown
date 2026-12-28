@@ -12,8 +12,6 @@ from .parts import Key, Panel, Well
 from .rows import FileList
 from .wording import middle
 
-_SHORT = {"odt": "ODT text", "ods": "ODS sheet", "odp": "ODP slides"}
-
 
 class Line(QWidget):
     """One line of text that loses its middle when the room gets tight."""
@@ -175,7 +173,7 @@ class Invitation(QWidget):
         keys.addWidget(self.files_key)
         keys.addWidget(self.folder_key)
         keys.addStretch()
-        self._kinds = [KindButton(f"kind_{picture}", _SHORT.get(picture, name)) for picture, name, _extensions in KINDS]
+        self._kinds = [KindButton(f"kind_{picture}", name) for picture, name, _extensions in KINDS]
         for number, (button, (_picture, name, extensions)) in enumerate(zip(self._kinds, KINDS), 1):
             button.setAccessibleName(f"Add {name} files")
             button.setToolTip(f"Add {name} files only: {', '.join(extensions)}")

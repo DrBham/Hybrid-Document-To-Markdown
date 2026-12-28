@@ -32,7 +32,7 @@ def _on(value):
 
 def prepare_pptx(data: bytes, include_hidden: bool):
     """Unwrap compatibility copies and empty hidden slides (slide numbers stay)."""
-    from pptx import Presentation  # here: Word, OpenDocument and old PowerPoint files use this module without it
+    from pptx import Presentation  # here: Word and old PowerPoint files use this module without it
 
     deck = Presentation(BytesIO(data))
     hidden, hidden_shapes = [], False

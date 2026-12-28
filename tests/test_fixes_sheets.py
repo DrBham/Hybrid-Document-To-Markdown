@@ -19,9 +19,6 @@ OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 NEWER_CHART = "http://schemas.microsoft.com/office/drawing/2014/chartex"
 DRAWING = ('xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" '
            f'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="{OFFICE}"')
-OPEN = " ".join(f'xmlns:{prefix}="urn:oasis:names:tc:opendocument:xmlns:{path}:1.0"' for prefix, path in {
-    "office": "office", "style": "style", "text": "text", "table": "table", "number": "datastyle"}.items()) + (
-    ' xmlns:xlink="http://www.w3.org/1999/xlink"')
 
 
 def convert(path, **options):
@@ -39,16 +36,6 @@ def workbook(path, fill, change=None):
         with ZipFile(path, "w", ZIP_DEFLATED) as archive:
             for name, data in parts.items():
                 archive.writestr(name, data)
-    return path
-
-
-def open_sheet(path, cells, styles="", pages="", copies=1):
-    """An OpenDocument sheet with one row, or several copies of it."""
-    sheet = f'<table:table table:name="Data"><table:table-row>{cells}</table:table-row></table:table>'
-    with ZipFile(path, "w", ZIP_DEFLATED) as archive:
-        archive.writestr("content.xml", f"<office:document-content {OPEN}><office:automatic-styles>{styles}</office:automatic-styles>"
-                         f"<office:body><office:spreadsheet>{sheet * copies}</office:spreadsheet></office:body></office:document-content>")
-        archive.writestr("styles.xml", f"<office:document-styles {OPEN}><office:master-styles>{pages}</office:master-styles></office:document-styles>")
     return path
 
 
@@ -321,52 +308,13 @@ def test_a_doubled_ampersand_in_a_page_header_is_one_character(tmp_path):
     assert re.findall(r"^- (?:Header|Footer): .*\b", markdown, re.M) == ["- Header: R&D report"]
 
 
-def test_page_header_and_footer_of_an_open_document_sheet(tmp_path):
-    pages = ('<style:master-page style:name="Default"><style:header><text:p>Research &amp; Design</text:p>'
-             '<text:p><text:sheet-name>???</text:sheet-name></text:p></style:header><style:header-left style:display="false"><text:p>unseen</text:p>'
-             "</style:header-left><style:footer><text:p>Printed by the office, <text:date>2024-02-01</text:date></text:p></style:footer></style:master-page>"
-             '<style:master-page style:name="Other"><style:header><text:p>another page</text:p></style:header></style:master-page>')
-    cells = '<table:table-cell office:value-type="string"><text:p>x</text:p></table:table-cell>'
-    markdown = convert(open_sheet(tmp_path / "a.ods", cells, pages=pages)).markdown
-    assert "- Header: Research & Design\n- Footer: Printed by the office," in markdown
-    assert not re.search(r"\?\?\?|2024|unseen|another", markdown)
-    plain = ('<style:master-page style:name="Default"><style:footer><text:p>Page <text:page-number>1</text:page-number></text:p>'
-             "</style:footer></style:master-page>")
-    assert "Footer" not in convert(open_sheet(tmp_path / "b.ods", cells, pages=plain)).markdown
-
-
 @pytest.mark.parametrize("word", ["Página", "页面", "Страница", "Strona"])
 def test_the_default_footer_of_other_languages_is_left_out(tmp_path, word):
-    pages = (f'<style:master-page style:name="Default"><style:footer><text:p>{word} <text:page-number>1</text:page-number></text:p></style:footer>'
-             "</style:master-page>")
-    cells = '<table:table-cell office:value-type="string"><text:p>x</text:p></table:table-cell>'
-    assert "Footer" not in convert(open_sheet(tmp_path / "a.ods", cells, pages=pages)).markdown
+    def fill(sheet, _):
+        sheet.write("A1", "x")
+        sheet.set_footer(f"&C{word} &P")
 
-
-def test_a_very_long_page_header_is_not_repeated_in_full_for_every_sheet(tmp_path):
-    pages = f'<style:master-page style:name="Default"><style:header><text:p>{"word " * 20_000}</text:p></style:header></style:master-page>'
-    cells = '<table:table-cell office:value-type="string"><text:p>x</text:p></table:table-cell>'
-    markdown = convert(open_sheet(tmp_path / "a.ods", cells, pages=pages, copies=10)).markdown
-    assert markdown.count("- Header: word word") == 10 and len(markdown) < 100_000
-
-
-def test_all_links_of_an_open_document_cell_are_kept(tmp_path):
-    link = '<text:a xlink:href="{0}">{1}</text:a>'.format
-    several = link("https://a.example/", "one") + " and " + link("https://b.example/", "https://b.example/") + " or " + link("../c.pdf", "three")
-    cells = "".join(f'<table:table-cell office:value-type="string"><text:p>{text}</text:p></table:table-cell>'
-                    for text in (several, link("https://d.example/", "alone"), link("https://e.example/", "sp") + link("https://e.example/", "lit")))
-    markdown = convert(open_sheet(tmp_path / "a.ods", cells)).markdown
-    assert "one (https://a.example/) and https://b.example/ or three (c.pdf)" in markdown
-    assert "[alone](<https://d.example/>)" in markdown and "[split](<https://e.example/>)" in markdown
-
-
-def test_dates_of_an_open_document_sheet_name_their_months_in_indonesian(tmp_path):
-    styles = "".join(
-        f'<number:date-style style:name="N{language}" number:language="{language}"><number:day/><number:text> </number:text>'
-        '<number:month number:style="long" number:textual="true"/><number:text> </number:text><number:year number:style="long"/></number:date-style>'
-        f'<style:style style:name="{language}" style:family="table-cell" style:data-style-name="N{language}"/>' for language in ("id", "en"))
-    cells = "".join(f'<table:table-cell table:style-name="{language}" office:value-type="date" office:date-value="2024-02-01"/>' for language in ("id", "en"))
-    assert "1 Februari 2024 | 1 February 2024" in convert(open_sheet(tmp_path / "a.ods", cells, styles)).markdown
+    assert "Footer" not in convert(workbook(tmp_path / "a.xlsx", fill)).markdown
 
 
 def test_an_empty_page_header_of_an_old_workbook_is_no_damage(tmp_path):
@@ -489,20 +437,3 @@ def test_struck_text_and_page_headers_of_an_xml_spreadsheet(tmp_path):
     result = convert(path)
     assert [line for line in lines(result) if "gone" in line] == OLD_LOOKS
     assert "- Header: Secret" in result.markdown and "Footer" not in result.markdown
-
-
-def test_struck_and_raised_text_of_an_ods(tmp_path):
-    def style(name, family, properties):
-        return f'<style:style style:name="{name}" style:family="{family}"><style:text-properties {properties}/></style:style>'
-
-    line = 'style:text-line-through-style="{}"'
-    styles = (style("s", "table-cell", line.format("solid")) + style("S", "text", line.format("solid")) + style("N", "text", line.format("none"))
-              + style("U", "text", 'style:text-position="super 58%"'))
-    cells = ('<table:table-cell table:style-name="s" office:value-type="string"><text:p>gone</text:p></table:table-cell>'
-             '<table:table-cell table:style-name="s" office:value-type="string"><text:p>old<text:span text:style-name="N"> 5</text:span></text:p></table:table-cell>'
-             '<table:table-cell office:value-type="string"><text:p>m<text:span text:style-name="U">2</text:span></text:p></table:table-cell>'
-             '<table:table-cell table:style-name="s" office:value-type="float" office:value="7"><text:p>7</text:p></table:table-cell>')
-    shown = lines(convert(open_sheet(tmp_path / "a.ods", cells, styles)))
-    assert [line for line in shown if "gone" in line] == OLD_LOOKS
-    cells = '<table:table-cell office:value-type="string"><text:p>a <text:span text:style-name="S">one</text:span></text:p><text:p>two</text:p></table:table-cell>'
-    assert "a <s>one</s>" in convert(open_sheet(tmp_path / "b.ods", cells, styles)).markdown

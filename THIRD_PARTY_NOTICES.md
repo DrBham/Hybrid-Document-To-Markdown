@@ -37,7 +37,7 @@ These packages are direct dependencies listed in `requirements.in`. Versions ref
 | [pypdfium2](https://github.com/pypdfium2-team/pypdfium2) | 5.14.0 | PDF rendering and text (PDFium) | BSD-3-Clause / Apache-2.0 | Retain notices, including PDFium's |
 | [olefile](https://github.com/decalage2/olefile) | 0.47 | Container of Word, Excel and PowerPoint 97-2003 files and Outlook messages | BSD-2-Clause | Retain copyright, conditions, and disclaimer |
 | [ONNX Runtime](https://github.com/microsoft/onnxruntime) | 1.31.1 | Runs the text recognition (OCR) models; only `onnxruntime.dll` is shipped | MIT | Retain copyright, license notice, and its ThirdPartyNotices (`licenses/onnxruntime-third-party.txt` in the release) |
-| [XlsxWriter](https://github.com/jmcnamara/XlsxWriter) | 3.3.1 | Rewrites XLS and ODS workbooks as XLSX | BSD-2-Clause | Retain copyright, conditions, and disclaimer |
+| [XlsxWriter](https://github.com/jmcnamara/XlsxWriter) | 3.3.1 | Rewrites XLS workbooks as XLSX | BSD-2-Clause | Retain copyright, conditions, and disclaimer |
 
 These come with the packages above or with Python and are in the release too:
 

@@ -262,7 +262,7 @@ class Objects:
             return (f"[Embedded file: {name}]", "", False) if attached else None
         if others:
             self.warn(f"{name}: only the sheet shown in the document was converted; other sheets: {', '.join(others)}.")
-        if suffix in {".ppt", ".pptx", ".odp"} and not attached:
+        if suffix in {".ppt", ".pptx"} and not attached:
             markdown = re.sub(r"^<!-- Slide number: \d+ -->\n*", "", markdown, flags=re.M)
         token = part_token()
         self.parts[token] = markdown
@@ -295,7 +295,7 @@ class Objects:
         return put_parts(markdown, self.parts, self.chunks)
 
 
-def put_parts(markdown, parts, chunks=()):
+def put_parts(markdown, parts, chunks):
     """Put the parts where their tokens stand, with headings below the one they stand under."""
     output, end, level = [], 0, 0
     for match in TOKEN.finditer(markdown):

@@ -36,22 +36,6 @@ TEXTS = [IMAGE, "\\" + IMAGE, "\\\\" + IMAGE, LINK, "\\[a\\](javascript:alert(1)
 WORD = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
         'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"')
 
-NS = {
-    "office": "urn:oasis:names:tc:opendocument:xmlns:office:1.0",
-    "style": "urn:oasis:names:tc:opendocument:xmlns:style:1.0",
-    "text": "urn:oasis:names:tc:opendocument:xmlns:text:1.0",
-    "table": "urn:oasis:names:tc:opendocument:xmlns:table:1.0",
-    "draw": "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0",
-    "presentation": "urn:oasis:names:tc:opendocument:xmlns:presentation:1.0",
-    "fo": "urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0",
-    "svg": "urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0",
-    "chart": "urn:oasis:names:tc:opendocument:xmlns:chart:1.0",
-    "manifest": "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0",
-    "math": "http://www.w3.org/1998/Math/MathML",
-    "xlink": "http://www.w3.org/1999/xlink",
-    "dc": "http://purl.org/dc/elements/1.1/",
-}
-
 
 def unsafe(address):
     return re.match(r"(?!https?:|mailto:|data:image/)[a-z][a-z0-9+.-]*:|\\\\|/\\|//", address, re.I)
@@ -103,12 +87,6 @@ def package(tmp_path, name, parts):
         for part, data in parts.items():
             archive.writestr(part, data)
     return tmp_path / name
-
-
-def opened(tmp_path, name, kind, body, **parts):
-    spaces = " ".join(f'xmlns:{prefix}="{uri}"' for prefix, uri in NS.items())
-    return package(tmp_path, name, {"content.xml": f"<office:document-content {spaces}><office:body><office:{kind}>{body}</office:{kind}>"
-                                                   "</office:body></office:document-content>", **parts})
 
 
 def png():
@@ -180,9 +158,6 @@ def test_pictures_on_the_web_are_links_in_every_format(tmp_path):
     assert page.markdown == f"{wanted} [Shop](https://e.org/) ([Picture]({remote}))"
     assert any("not loaded" in warning for warning in page.warnings)
 
-    frame = f'<text:p><draw:frame><draw:image xlink:href="{remote}"/><svg:title>Logo</svg:title></draw:frame></text:p>'
-    assert wanted in convert(opened(tmp_path, "a.odt", "text", frame)).markdown
-
     relation = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
     for target, shown in ((remote, wanted), ("file:///C:/Users/rina/Logo.png", "[Picture not included: Logo")):
         document = docx.Document()
@@ -221,7 +196,7 @@ def test_unsafe_and_malformed_addresses():
     assert markdown_link("a", "https://e.org/?a&copy;") == "[a](<https://e.org/?a&amp;copy;>)"
 
 
-# Office and OpenDocument --------------------------------------------------------------
+# Office ---------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("text", TEXTS)
@@ -250,16 +225,6 @@ def test_word_text(tmp_path, text):
     assert not active(convert(tmp_path / "a.docx").markdown)
 
 
-@pytest.mark.parametrize("text", TEXTS)
-def test_open_document_text(tmp_path, text):
-    shown = html.escape(text)
-    body = (f'<text:h text:outline-level="1">{shown}</text:h><text:p>a<text:note><text:note-body><text:p>{shown}</text:p></text:note-body>'
-            f"</text:note>{html.escape(text[:1])}<text:span></text:span>{html.escape(text[1:])}<office:annotation><dc:creator>{shown}</dc:creator>"
-            f"<text:p>{shown}</text:p></office:annotation></text:p>")
-    markdown = convert(opened(tmp_path, "a.odt", "text", body)).markdown
-    assert not active(markdown) and 'id="footnote-ref-1"' in markdown and 'href="#footnote-ref-1"' in markdown
-
-
 def test_sheet_and_part_names(tmp_path):
     book = openpyxl.Workbook()
     book.active.title = IMAGE
@@ -271,8 +236,7 @@ def test_sheet_and_part_names(tmp_path):
 
 
 def test_a_malformed_address_costs_only_the_link(tmp_path):
-    body = '<text:p>Isi <text:a xlink:href="http://[x">tautan</text:a></text:p>'
-    assert "Isi tautan" in convert(opened(tmp_path, "a.odt", "text", body)).markdown
+    assert "Isi tautan" in convert(write(tmp_path, "a.html", '<p>Isi <a href="http://[x">tautan</a></p>')).markdown
     page = "MIME-Version: 1.0\nContent-Type: text/html\nContent-Location: http://[x\n\n<p>Isi <a href=b.html>tautan</a></p>"
     assert "Isi" in convert(write(tmp_path, "a.mht", page)).markdown
 
@@ -452,16 +416,22 @@ def test_external_entities_and_includes_are_not_read(tmp_path):
     secret = write(tmp_path, "secret.txt", "KENARI").as_uri()
     head = f'<!DOCTYPE a [<!ENTITY x SYSTEM "{secret}"><!ENTITY % p SYSTEM "{secret}"> %p;]>'
     include = f'<xi:include xmlns:xi="http://www.w3.org/2001/XInclude" href="{secret}" parse="text"/>'
-    odt = opened(tmp_path, "a.odt", "text", f"<text:p>Isi &x;{include}</text:p>")
-    with zipfile.ZipFile(odt) as archive:
-        content = archive.read("content.xml").decode()
-    odt = package(tmp_path, "a.odt", {"content.xml": head + content})
+    document = docx.Document()
+    document.add_paragraph("Isi")
+    document.save(tmp_path / "a.docx")
+    with zipfile.ZipFile(tmp_path / "a.docx") as archive:
+        parts = {name: archive.read(name) for name in archive.namelist()}
+    content = parts["word/document.xml"].decode()
+    declaration, _, rest = content.partition("?>")
+    parts["word/document.xml"] = declaration + "?>" + head + rest.replace("Isi</w:t>", f"Isi &x;</w:t>{include}")
+    with pytest.raises(ValueError, match="DTD"):
+        convert(package(tmp_path, "b.docx", parts))
     book = package(tmp_path, "a.epub", {
         "META-INF/container.xml": "<container><rootfiles><rootfile full-path='o.opf'/></rootfiles></container>",
         "o.opf": head + "<package><metadata><title>T &x;</title></metadata><manifest><item id='a' href='a.xhtml'/></manifest>"
                         "<spine><itemref idref='a'/></spine></package>",
         "a.xhtml": head + f"<html><body>Isi &x;{include}</body></html>"})
-    for source in (odt, book, write(tmp_path, "a.xhtml", head + f"<html><body>Isi &x;{include}</body></html>")):
+    for source in (book, write(tmp_path, "a.xhtml", head + f"<html><body>Isi &x;{include}</body></html>")):
         markdown = convert(source).markdown
         assert "Isi" in markdown and "KENARI" not in markdown
 

@@ -23,7 +23,7 @@ EXPECTED_FORMATS = {
     ".docm",
     ".xlsm",
     ".pptm", ".ppsx", ".ppsm",
-    ".odt", ".ods", ".odp", ".epub", ".tsv", ".xhtml",
+    ".epub", ".tsv", ".xhtml",
     ".doc", ".xls", ".ppt", ".pps",
     ".rtf", ".eml", ".msg", ".mht", ".mhtml",
     ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".gif",

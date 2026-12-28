@@ -20,11 +20,10 @@ KINDS = {
     "Text": (".txt",),
     "Rich text": (".rtf",),
     "Tables (CSV)": (".csv", ".tsv"),
-    "OpenDocument": (".odt", ".ods", ".odp"),
     "Data": (".json", ".xml"),
 }
 _KIND = {ending: kind for kind, endings in KINDS.items() for ending in endings}
-_UNIT = {"PDF": "page", "PowerPoint": "slide", "Excel": "sheet"} | {".odp": "slide", ".ods": "sheet"}
+_UNIT = {"PDF": "page", "PowerPoint": "slide", "Excel": "sheet"}
 
 
 # ---- small helpers
@@ -67,7 +66,7 @@ def middle(text: str, letters: int) -> str:
 def unit(name: str) -> str:
     """What the progress of this file counts: page, slide, sheet, or part."""
     ending = Path(name).suffix.lower()
-    return _UNIT.get(ending) or _UNIT.get(_KIND.get(ending, ""), "part")
+    return _UNIT.get(_KIND.get(ending, ""), "part")
 
 
 def step(name: str, done: int, total: int) -> str:
@@ -218,16 +217,12 @@ _FAILURES: tuple[tuple[str, Failure], ...] = (  # a part of the error text, in l
         "Split it, or delete the rows and columns that are not used.", "Add that copy."))),
     ("picture is too large", Failure("This picture is too large.", "This picture is too large", (
         "Save a smaller copy in a picture program.", "Add that copy."))),
-    ("holds no spreadsheet", Failure("Not a spreadsheet. Check what it is.", "This file is not a spreadsheet", (
-        "Open it in its own program and save a copy with the right type.", "Add that copy."))),
     ("powerpoint 4 or older", Failure("Saved by PowerPoint 4 or older.", "This presentation is too old", (
         "Open it in a newer PowerPoint and save it as .pptx.", "Add that copy."))),
     ("pre-release excel", Failure("Saved in an early test format of Excel.", "This workbook has an old format", (
         "Open it in Excel and save it as Excel Workbook (.xlsx).", "Add that copy."))),
     ("text in pictures", Failure("A picture. This version does not read it.", "This file is a picture", (
         "This version of the app does not read the text in pictures. Remove it from the list.",))),
-    ("opendocument type", Failure("The app does not read this kind of file.", "The app does not read this kind", (
-        "Open it in LibreOffice and save it as a text document, spreadsheet or presentation.", "Add that copy."))),
 )
 _LIMIT = re.compile(r"has more than ([\d,]+) (table cells|cells|pages)")
 _BLOCKED = re.compile(r"cannot be opened\. Close it|PermissionError|Permission denied|WinError (?:5|32|33)\b", re.I)

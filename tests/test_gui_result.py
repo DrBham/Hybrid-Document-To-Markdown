@@ -111,7 +111,6 @@ def test_lines_of_the_strip_fit_and_keep_the_ending():
     ("This workbook has too many cells. Split it, or delete unused rows and columns.", "This file is too large", False),
     (TOO_LARGE, "This file is too large", False),
     (LARGE_PICTURE, "This picture is too large", False),
-    ("This file holds no spreadsheet; give it the extension of its real type", "This file is not a spreadsheet", False),
     (LOCKED, "This file needs a password", True),
     (DAMAGED, "This file could not be read", False),
     (DISK_FULL, "The disk is full", False),

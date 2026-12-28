@@ -2,9 +2,10 @@
 
 ## Unreleased
 
-- The app now reads the 38 file types that people use most. It no longer reads Jupyter notebooks (`.ipynb`), FictionBook
-  (`.fb2`), binary Excel workbooks (`.xlsb`), and Office templates (`.dot`, `.dotx`, `.dotm`, `.xlt`, `.xltx`, `.xltm`,
-  `.pot`, `.potx`, `.potm`). Save a workbook or template as `.docx`, `.xlsx`, or `.pptx` to convert it.
+- The app now reads the 35 file types that people use most. It no longer reads OpenDocument files (`.odt`, `.ods`, `.odp`),
+  Jupyter notebooks (`.ipynb`), FictionBook (`.fb2`), binary Excel workbooks (`.xlsb`), and Office templates (`.dot`,
+  `.dotx`, `.dotm`, `.xlt`, `.xltx`, `.xltm`, `.pot`, `.potx`, `.potm`). LibreOffice and Office can save the documents,
+  workbooks, slides, and templates among them as `.docx`, `.xlsx`, or `.pptx`, which the app reads.
 - Word and PowerPoint equations keep every part. Scripts before a letter (as in carbon-14), boxed formulas, phantoms,
   brackets with more than one part, such as P(A|B), and tracked changes inside an equation were lost without a note.
 - An equation that cannot be written as LaTeX in full is now written as plain text, with a note.

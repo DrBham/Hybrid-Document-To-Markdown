@@ -178,36 +178,6 @@ def test_objects_on_a_worksheet(tmp_path):
         "[Linked file: Plan.docx] anchored at B5\n\n## Embedded files\n\n### Word document 2\n\n#### Terms")
 
 
-def test_objects_in_opendocument(tmp_path):
-    uri = "urn:oasis:names:tc:opendocument:xmlns:"
-    names = " ".join(f'xmlns:{prefix}="{uri}{name}:1.0"' for prefix, name in
-                     (("office", "office"), ("text", "text"), ("table", "table"), ("draw", "drawing")))
-
-    def content(kind, body):
-        return (f'<office:document-content {names} xmlns:xlink="http://www.w3.org/1999/xlink"><office:body><office:{kind}>{body}'
-                f'</office:{kind}></office:body></office:document-content>')
-
-    def frame(tag, address):
-        return f'<draw:frame><draw:{tag} xlink:href="{address}"/></draw:frame>'
-
-    path = tmp_path / "a.odt"
-    with ZipFile(path, "w") as package:
-        package.writestr("mimetype", "application/vnd.oasis.opendocument.text")
-        package.writestr("content.xml", content("text", (
-            f'<text:h text:outline-level="2">Costs</text:h><text:p>{frame("object-ole", "./Object 1")}</text:p>'
-            f'<text:p>{frame("object", "./Object 2")}</text:p><text:p>{frame("object", "../x/My%20Plan.ods")}</text:p>'
-            f'<text:list><text:list-item><text:p>Item {frame("object-ole", "Object 1")}</text:p></text:list-item></text:list>')))
-        package.writestr("Object 1", workbook("Data"))
-        package.writestr("Object 2/content.xml", content("spreadsheet", (
-            '<table:table table:name="Small"><table:table-row><table:table-cell><text:p>one</text:p></table:table-cell>'
-            '<table:table-cell><text:p>two</text:p></table:table-cell></table:table-row></table:table>')))
-    result = ConverterRouter(options=ConversionOptions(metadata_mode="omit")).convert(path)
-    table = "| Item | Price |\n| --- | --- |\n| Pen Data | 2500 |"
-    assert result.markdown == (
-        f"## Costs\n\n*Embedded Excel sheet:*\n\n### Data\n\n{table}\n\n*Embedded spreadsheet:*\n\n### Small\n\n| one | two |\n| --- | --- |\n\n"
-        f"[Linked file: My Plan.ods]\n\n- Item\n\n*Embedded Excel sheet:*\n\n### Data\n\n{table}")
-
-
 def test_damaged_xml_is_reported(tmp_path):
     source, path = BytesIO(), tmp_path / "a.docx"
     Document().save(source)

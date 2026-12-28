@@ -1,5 +1,4 @@
 """Layouts of Indonesian laws, decrees, letters, forms and theses."""
-from zipfile import ZipFile
 
 import docx
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -187,20 +186,10 @@ def test_centred_section_names_are_headings_in_every_word_format(tmp_path):
     document.save(tmp_path / "law.docx")
     (tmp_path / "law.rtf").write_text(
         r"{\rtf1\ansi{\stylesheet{\s1 heading 1;}}\pard\s1\par\pard\qc BAB I\line KETENTUAN UMUM\par Bagian Kesatu\par Pasal 1\par\pard Pasal 5\par}", "ascii")
-    names = " ".join(f'xmlns:{key}="urn:oasis:names:tc:opendocument:xmlns:{value}:1.0"' for key, value in (
-        ("office", "office"), ("text", "text"), ("style", "style"), ("fo", "xsl-fo-compatible")))
-    centred = "".join(f'<text:p text:style-name="C">{text}</text:p>' for text in (
-        "BAB I<text:line-break/>KETENTUAN UMUM", "Bagian Kesatu", "Pasal 1"))
-    with ZipFile(tmp_path / "law.odt", "w") as package:
-        package.writestr("mimetype", "application/vnd.oasis.opendocument.text")
-        package.writestr("content.xml", (
-            f'<office:document-content {names}><office:automatic-styles><style:style style:name="C" style:family="paragraph">'
-            '<style:paragraph-properties fo:text-align="center"/></style:style></office:automatic-styles>'
-            f"<office:body><office:text>{centred}<text:p>Pasal 5</text:p></office:text></office:body></office:document-content>"))
     centre = (0, b"\x61\x24\1")
     (tmp_path / "law.doc").write_bytes(word(
         ["BAB I\vKETENTUAN UMUM\r", "Bagian Kesatu\r", "Pasal 1\r", "Pasal 5\r"], paragraphs=(centre, centre, centre, (0, b""))))
-    for name in ("law.docx", "law.rtf", "law.odt", "law.doc"):
+    for name in ("law.docx", "law.rtf", "law.doc"):
         assert convert(tmp_path / name).strip() == "## BAB I KETENTUAN UMUM\n\n## Bagian Kesatu\n\n## Pasal 1\n\nPasal 5", name
 
 

@@ -18,7 +18,6 @@ SUPPORTED_FORMATS = frozenset({
     ".docm",
     ".xlsm",
     ".pptm", ".ppsx", ".ppsm",
-    ".odt", ".ods", ".odp",
     ".epub",
     ".tsv",
     ".xhtml",

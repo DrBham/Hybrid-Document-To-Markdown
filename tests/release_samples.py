@@ -32,7 +32,7 @@ def build(folder):
     from test_legacy_powerpoint import deck, page, shape, text
     from test_legacy_word import word
     from test_mail import fixed, substance
-    from test_new_formats import rewrite, write_odf
+    from test_new_formats import rewrite
 
     samples = {}
 
@@ -68,11 +68,6 @@ def build(folder):
         add("a." + extension)
     save(add("a.xls"), workbook([("Data", 0, label(0, 0, 0))], [WORDS]))
 
-    write_odf(add("a.odt"), f"<office:text><text:p>{WORDS}</text:p></office:text>")
-    write_odf(add("a.ods"), '<office:spreadsheet><table:table table:name="Data"><table:table-row><table:table-cell '
-              f'office:value-type="string"><text:p>{WORDS}</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet>')
-    write_odf(add("a.odp"), '<office:presentation><draw:page draw:name="p"><draw:frame><draw:text-box>'
-              f"<text:p>{WORDS}</text:p></draw:text-box></draw:frame></draw:page></office:presentation>")
     with ZipFile(add("a.epub"), "w") as book:
         book.writestr("mimetype", "application/epub+zip")
         book.writestr("META-INF/container.xml", '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'
