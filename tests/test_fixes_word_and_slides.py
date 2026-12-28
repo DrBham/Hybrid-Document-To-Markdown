@@ -338,7 +338,7 @@ SLIDE, RELATIONS = "ppt/slides/slide2.xml", "ppt/slides/_rels/slide2.xml.rels"
 
 @pytest.mark.parametrize("part, old, new, kept", [
     (SLIDE, b"<p:cSld>", b"<k:cSld>", "023"),
-    (SLIDE, b"presentationml/2006/main", b"presentationml/2006/maio", "023"),
+    (SLIDE, b"presentationml/2006/main", b"presentationml/2006/maio", "0123"),
     (RELATIONS, b"package/2006/relationships", b"package/2006/relationshipr", "0123"),
     (RELATIONS, b" Target=", b" Tarfet=", "0123"),
 ])

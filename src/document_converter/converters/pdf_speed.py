@@ -453,8 +453,12 @@ _DINGBAT_NAMES = {"a" + name: _DINGBATS[code] for code, name in enumerate((
     "41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 203 75 204 76 77 78 79 81 82 "
     "83 84 97 98 99 100").split(), 0x21)} | {f"a{number}": _DINGBATS[number + 52] for number in range(120, 161)}
 # The same signs, but every computer can show them.
-_PLAINER = str.maketrans("\U0001f5f6\U0001f5f4\U0001f5d9\U0001f5f8\U0001f5f7\U0001f5f5\U0001f5f9\U0001f78e\U0001f78f\U0001f868\U0001f869\U0001f86a\U0001f86b",
-                         "\u2717\u2717\u2717\u2713\u2612\u2612\u2611\u2610\u2610\u2190\u2191\u2192\u2193")
+_PLAINER = str.maketrans("\U0001f5f6\U0001f5f4\U0001f5d9\U0001f5f8\U0001f5f7\U0001f5f5\U0001f5f9\U0001f78e\U0001f78f\U0001f868\U0001f869\U0001f86a\U0001f86b\U0001f87a\u2b9a\u25fc\u26ab\U0001f53e",
+                         "\u2717\u2717\u2717\u2713\u2612\u2612\u2611\u2610\u2610\u2190\u2191\u2192\u2193\u2794\u27a2\u25a0\u25cf\u274d")
+# {number of a glyph in the font file of Wingdings: its code}: a two-byte font counts the glyphs, and few tell their signs.
+_WINGDINGS = tuple(zip((0x20, 0x55, 0x6C, 0x6D, 0x6E, 0x6F, 0x71, 0x72, 0x73, 0x75, 0x76, 0x77, 0x78, 0x7B, 0x7D, 0x80, 0x96, 0x9E, 0xA0, 0xA1, 0xA7, 0xA8, 0xA9, 0xB4, 0xFB, 0xFF),
+                       (-29, -25, 14, 20, 22, 23, 24, 22, 25, 22, 35, 19, -25, -38, -42, -30, -63, -38, -30, -38, -36, -35, -27, -26, -195, -30)))
+_WINGDINGS = {code + shift: code for code in range(0x20, 0x100) if code != 0x7F for shift in (next(shift for start, shift in reversed(_WINGDINGS) if start <= code),)}
 _read_font = PDFSimpleFont.__init__
 
 
@@ -462,8 +466,8 @@ def _read_named_signs(self, descriptor, widths, spec):
     _read_font(self, descriptor, widths, spec)
     found, encoding = _SIGN_FONT.match(str(getattr(self, "basefont", ""))), resolve1(spec.get("Encoding"))
     if found and not found[1] and not found[2] and isinstance(encoding, dict):
-        code = 0
-        for item in resolve1(encoding.get("Differences")) or ():
+        code, names = 0, resolve1(encoding.get("Differences"))
+        for item in names if isinstance(names, list) else ():
             if isinstance(item, int):
                 code = item
                 continue
@@ -483,6 +487,9 @@ def _sign(font, cid, text):
     if isinstance(font, PDFSimpleFont) and (text.startswith("(cid:") or cid not in getattr(font.unicode_map, "cid2unichr", ()) and any(
             font.cid2unicode is letters for letters in EncodingDB.encodings.values())):
         code = cid
+    elif not isinstance(font, PDFSimpleFont) and (found[2] or "").lower() == "wingdings" and not found[3] and (
+            text.startswith("(cid:") or cid > 0x7F and text == chr(cid)):  # a table that only repeats the number of the glyph
+        code = _WINGDINGS.get(cid)
     elif len(text) == 1 and ("\uf020" <= text <= "\uf0ff" or text < "\x80" and text.isalpha()
                              or not found[1] and (text < "\x80" or "\xa0" <= text <= "\xff")):
         code = ord(text) & 0xFF

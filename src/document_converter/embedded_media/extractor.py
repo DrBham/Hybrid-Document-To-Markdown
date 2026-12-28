@@ -17,6 +17,7 @@ from zipfile import BadZipFile, ZipFile
 from ..converters.office_structure import parse_xml
 from ..core import progress
 from ..core.options import ConversionOptions
+from ..core.serialization import without_path
 
 
 SUPPORTED_IMAGE_FORMATS = frozenset(
@@ -86,7 +87,7 @@ def _descriptions(page, raw):
             if 2 < size < 4000:
                 buffer = create_string_buffer(size)
                 raw.FPDF_StructElement_GetAltText(element, buffer, size)
-                text = " ".join(buffer.raw.decode("utf-16-le", "ignore").replace("\0", " ").split()) or text
+                text = " ".join(without_path(buffer.raw.decode("utf-16-le", "ignore").replace("\0", " ")).split()) or text
             if text:
                 for index in range(min(raw.FPDF_StructElement_GetMarkedContentIdCount(element), 2000)):
                     found[raw.FPDF_StructElement_GetMarkedContentIdAtIndex(element, index)] = text

@@ -2,6 +2,7 @@
 from io import BytesIO
 import re
 import struct
+import time
 
 import pytest
 from PIL import Image, ImageDraw, ImageFont
@@ -282,6 +283,21 @@ def test_signs_of_symbol_fonts_in_a_pdf(tmp_path, font, value, expected):
     assert expected in pdf(tmp_path / "signs.pdf", words(b"Dose", top=380) + b"BT /X 11 Tf 1 0 0 1 90 380 Tm (" + value + b") Tj ET\n", font).markdown
 
 
+def two_bytes(name):
+    return {**NAMELESS, 10: NAMELESS[10].replace(b"Foo", name), 11: NAMELESS[11].replace(b"Foo", name)}
+
+
+def test_a_two_byte_font_of_signs_names_its_glyphs(tmp_path):
+    """Acrobat keeps only the numbers of the glyphs in the font file of Wingdings."""
+    content = words(b"Dose", top=380) + words(b"<003900c600830089>", b"X", 380).replace(b" 60 ", b" 90 ")
+    assert "\u2713\u2192\u25aa\u2751" in pdf(tmp_path / "glyphs.pdf", content, two_bytes(b"ABCDEF+Wingdings-Regular")).markdown
+
+
+def test_square_bullets_make_a_list(tmp_path):
+    content = b"".join(words(b"n", b"X", 400 - 14 * line) + words(b"Item %d" % line, top=400 - 14 * line).replace(b" 60 ", b" 75 ") for line in range(3))
+    assert "- Item 0\n- Item 1\n- Item 2" in pdf(tmp_path / "bullets.pdf", content, simple_font(b"Wingdings")).markdown
+
+
 @pytest.mark.parametrize("value, expected", [
     (b"m = 5", "μ = 5"), (b"\xfd x", "⎬ ξ"), (b"\xb7 a", "- α")], ids=["Greek letter", "bracket", "bullet"])
 def test_a_line_that_starts_with_a_sign_keeps_it(tmp_path, value, expected):
@@ -322,6 +338,9 @@ PDF_PLACES = {
     "words struck out": ({**note(b"StrikeOut", b"/T (Ann) /Contents (why) /QuadPoints [60 410 90 410 60 398 90 398]"),
                           "content": words(b"KATA stays here")}, "Ann: struck out: KATA; why"),
     "place in another file": (note(b"Link", b"/A << /S /GoToR /F (C:/x/KATA.pdf) /D [0 /Fit] >>"), "Links:\n- \\[Linked file: KATA.pdf\\]"),
+    "address of a file": (note(b"Link", b"/A << /S /URI /URI (file:///C:/bob/my%20KATA.pdf) >>"), "Links:\n- \\[Linked file: my KATA.pdf\\]"),
+    "slide in another file": (note(b"Link", b"/A << /S /GoToR /F (KATA.ppt#264,9,Slide 9) >>"), "Links:\n- \\[Linked file: KATA.ppt\\]"),
+    "path as the text about a file": (note(b"FileAttachment", b"/Contents (C:\\\\bob\\\\a.txt) /FS << /F (KATA.txt) >>"), "converted: KATA.txt (a.txt)"),
     "file that a link opens": (note(b"Link", b"/A << /S /Launch /F << /F (KATA.doc) >> >>"), "Links:\n- \\[Linked file: KATA.doc\\]"),
     "address behind a button": (note(b"Widget", b"/FT /Btn /Ff 65536 /T (b) /A << /S /URI /URI (https://example.com/KATA) >>"),
                                 "[https://example.com/KATA](<https://example.com/KATA>)"),
@@ -344,6 +363,30 @@ def test_places_of_a_pdf(tmp_path, parts, expected):
     assert markdown.count("KATA") == expected.count("KATA") + (expected.startswith("Ann: struck"))
 
 
+@pytest.mark.parametrize("parts", [
+    note(b"StrikeOut", b"/T (A) /QuadPoints 5"),
+    {"objects": simple_font(b"ZapfDingbats", b"/Encoding << /Differences 5 >>"), "content": words(b"A", b"X")},
+], ids=["corners", "names of signs"])
+def test_a_damaged_value_does_not_cost_the_layout_of_a_pdf(tmp_path, parts):
+    assert not [warning for warning in pdf(tmp_path / "damaged.pdf", **parts).warnings if "analysis failed" in warning]
+
+
+SHARED = b"[" + b"".join(b"[(k%d) (v%d)]" % (at, at) for at in range(4000)) + b"]"
+
+
+@pytest.mark.parametrize("parts, expected", [
+    ({"page": b"/Annots [" + b"20 0 R " * 1000 + b"]", "catalog": b"/AcroForm << /Fields [20 0 R] >>", "objects": {
+        20: b"<< /Type /Annot /Subtype /Widget /Rect [60 300 200 330] /FT /Ch /T (a) /V (k5) /Opt 21 0 R >>", 21: SHARED}}, "- a: v5"),
+    (note(b"Text", b"/RC (" + b"<" * 200_000 + b")"), "<<<"),
+    ({"page": b"/Annots [" + b"20 0 R " * 40 + b"]", "content": b"".join(words(b"KATA stays here and there", top=600 - 3 * line) for line in range(150)), "objects": {
+        20: b"<< /Type /Annot /Subtype /StrikeOut /Rect [60 300 200 330] /T (A) /QuadPoints [" + b"60 410 90 410 60 398 90 398 " * 20_000 + b"] >>"}}, "wrote in 1900"),
+], ids=["choices", "tags without an end", "corners"])
+def test_a_small_pdf_cannot_ask_for_minutes(tmp_path, parts, expected):
+    started = time.perf_counter()
+    assert expected in pdf(tmp_path / "slow.pdf", **parts).markdown.replace("\\", "")
+    assert time.perf_counter() - started < 6
+
+
 def test_vertical_writing_is_read_down_its_columns(tmp_path):
     """Japanese and Chinese books: the lines run from top to bottom and follow each other from right to left."""
     lines = ["この文書は縦書きです。", "次の行は左にあります。"]
@@ -359,7 +402,7 @@ def test_vertical_writing_is_read_down_its_columns(tmp_path):
 
 
 def test_description_of_a_figure_stands_at_its_picture(tmp_path):
-    figure = b"<< /Type /StructElem /S /Figure /P 22 0 R /Pg 6 0 R /K 0 /Alt (KATA ]\\(x) >>"
+    figure = b"<< /Type /StructElem /S /Figure /P 22 0 R /Pg 6 0 R /K 0 /Alt (C:\\\\bob\\\\KATA ]\\(x) >>"
     markdown = pdf(
         tmp_path / "figure.pdf", b"/Figure << /MCID 0 >> BDC q 80 0 0 80 60 400 cm /I Do Q EMC q 80 0 0 80 60 200 cm /J Do Q",
         resources=b"/XObject << /I 21 0 R /J 24 0 R >>", page=b"/StructParents 0", catalog=b"/MarkInfo << /Marked true >> /StructTreeRoot 22 0 R",

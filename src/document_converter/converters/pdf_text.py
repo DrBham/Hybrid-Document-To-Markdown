@@ -3,8 +3,9 @@ from functools import lru_cache
 import re
 import statistics
 import unicodedata
+from urllib.parse import unquote
 
-from ..core.serialization import escape_inline, escape_text, markdown_link, note_lists
+from ..core.serialization import escape_inline, escape_text, markdown_link, note_lists, without_path
 
 # Word gap relative to font size; pdfplumber's fixed 3 pt glues LaTeX words together.
 WORD_GAP = {"x_tolerance_ratio": 0.15}
@@ -206,7 +207,8 @@ def _light_annotations(page):
             page.hidden_comment = True  # no reader shows it; an answer to a comment has the flag too, but stands in the list
         if kind in ("Movie", "Screen", "RichMedia", "Sound", "3D"):
             page.media = True
-        kept = {key: annot[key] for key in ("Rect", "Subtype", "T", "TU", "V", "Contents", "RC", "Parent", "Opt", "QuadPoints") if key in annot}
+        kept = {key: annot[key] for key in ("Rect", "Subtype", "T", "TU", "V", "Contents", "RC", "QuadPoints") if key in annot}
+        kept["Parent"] = annot  # its other values, such as a long list of choices that many fields share
         action = resolve1(annot.get("A"))
         if isinstance(action, dict) and "URI" in action:
             kept["A"] = {"URI": action["URI"]}
@@ -250,16 +252,24 @@ def _annotation_markdown(annots, page):
             field = resolve1(field.get("Parent"))
         return resolve1(field.get(key)) if isinstance(field, dict) else None
 
+    told = {}
+
     def shown(field):
-        """What a reader sees of the value of a form field."""
-        value = inherited(field, "V")
+        """What a reader sees of the value of a form field; many fields can share one list."""
+        value, choices = inherited(field, "V"), inherited(field, "Opt")
+        key = id(value), id(choices)
+        if key not in told:
+            told[key] = value, choices, meaning(value, choices)
+        return told[key][2]
+
+    def meaning(value, choices):
         if isinstance(value, dict):  # a signature
             day = re.match(r"D:(\d{4})(\d\d)(\d\d)", text(value.get("M")))
             name = text(value.get("Name"))
             return ", ".join(filter(None, ("signed" + (f" by {name}" if name else ""), text(value.get("Reason")), day and "-".join(day.groups()))))
         texts = [text(part) for part in (value if isinstance(value, list) else [value])]
-        choices, names = inherited(field, "Opt") if any(texts) else None, {}
-        for number, choice in enumerate(choices if isinstance(choices, list) else ()):
+        names = {}
+        for number, choice in enumerate(choices if any(texts) and isinstance(choices, list) else ()):
             choice = resolve1(choice)
             pair = choice if isinstance(choice, list) and len(choice) == 2 else None
             names[text(pair[0]) if pair else str(number)] = text(pair[1] if pair else choice)
@@ -272,7 +282,7 @@ def _annotation_markdown(annots, page):
                                         for x0, x1, top, bottom in boxes)]
 
     escape = escape_inline
-    words = None
+    words, written, room = None, "".join("".join(c["text"] for c in page.chars).split()), 2000
     links, fields, notes = [], [], []
     for annot in annots:
         data = resolve1(annot.get("data")) or {}
@@ -283,15 +293,19 @@ def _annotation_markdown(annots, page):
         uri = annot.get("uri")
         file = resolve1(data.get("FS"))
         name = text(file.get("UF") or file.get("F")) if isinstance(file, dict) else ""
-        name = re.split(r"[\\/]", name)[-1]
+        if uri and without_path(str(uri)) != str(uri):
+            name = unquote(str(uri))
+        name = re.sub(r"(\.\w{2,5})#.*", r"\1", re.split(r"[\\/]", name)[-1])  # "a.ppt#264,9,Slide 9"
         if uri and markdown_link("", str(uri)) or kind == "Link" and name or kind == "StrikeOut":
             if words is None:
                 words = [w for w in text_words(page.chars) if w["upright"]]
                 sideways = [c for c in page.chars if not c.get("upright", True)]
             boxes = [box]
             if kind == "StrikeOut":
-                corners = [number for number in map(resolve1, resolve1(data.get("QuadPoints")) or ()) if isinstance(number, (int, float))]
-                quads = [corners[at:at + 8] for at in range(0, len(corners) - 7, 8)]
+                corners = resolve1(data.get("QuadPoints"))
+                corners = [number for number in map(resolve1, corners if isinstance(corners, list) else ()) if isinstance(number, (int, float))]
+                quads = [corners[at:at + 8] for at in range(0, len(corners) - 7, 8)][:room]
+                room -= len(quads)
                 boxes = [(min(quad[::2]), max(quad[::2]), page.height - max(quad[1::2]), page.height - min(quad[1::2])) for quad in quads] or boxes
             anchor = " ".join(w["text"] for w in covered(words, *boxes))
             if not anchor and sideways:
@@ -310,12 +324,13 @@ def _annotation_markdown(annots, page):
             if value and value != "Off" and (len("".join(drawn)) < 2):
                 fields.append(f"{escape(name)}: {escape(value)}")
         elif kind == "FileAttachment":
-            about = text(data.get("Contents"))
+            about = without_path(text(data.get("Contents")))
             notes.append(f"Attached file, not converted: {escape(name or 'unnamed')}" + (f" ({escape(about)})" if about not in {"", name} else ""))
         elif kind not in {"Popup", "Link"}:
             author = text(data.get("T"))
-            comment = text(data.get("Contents")) or " ".join(unescape(re.sub("<[^>]*>", " ", text(data.get("RC")))).split())
-            if kind == "FreeText" and "".join(comment.split()) in "".join(c["text"] for c in covered(page.chars, box)).replace(" ", ""):
+            comment = text(data.get("Contents")) or " ".join(unescape(re.sub("<[^<>]*>", " ", text(data.get("RC")))).split())
+            bare = "".join(comment.split())
+            if kind == "FreeText" and bare in written and bare in "".join(c["text"] for c in covered(page.chars, box)).replace(" ", ""):
                 continue  # the page shows this text itself
             comment = "; ".join(filter(None, (struck if kind == "StrikeOut" else "", comment)))
             if comment:

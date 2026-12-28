@@ -88,8 +88,9 @@ def _line_facts(line):
         if facts["scan"]:  # text recognition loses the small space behind a list number
             text = re.sub(r"^(\(\d{1,2}\)|(?:\d{1,2}|[a-z])[.)])(?=[^\W\d_]{3})", r"\1 ", text)
         lead, symbol = text[:1], re.search(r"wingding|(?<!ui)(?<!ui )symbol|dingbat", fonts[0], re.I)
-        # A Greek letter or the piece of a tall bracket belongs to the text; so does a cross or a number in a circle.
-        symbol = symbol and not lead.isalpha() and (unicodedata.category(lead or " ") != "Sm" or lead in "→⋅∗") and not "\u239b" <= lead <= "\u23b3"
+        # A Greek letter, a sum or the piece of a tall bracket belongs to the text; so does a cross or a number in a circle.
+        symbol = symbol and (symbol[0].lower() != "symbol" or not lead.isalpha() and (
+            unicodedata.category(lead or " ") != "Sm" or lead in "→⋅∗") and not "\u239b" <= lead <= "\u23b3")
         if lead in _BULLETS or (text[1:2] == " " and (symbol or lead == "o" and "ourier" in fonts[0])):
             facts["bullet"] = True
             text = text if symbol and lead not in _BULLETS and (lead.isnumeric() or lead in _SAYS) else text[1:].strip()
