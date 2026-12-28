@@ -1,13 +1,16 @@
 """Every place of a slide deck, a PDF or a picture that can hold content: each has a marker word of its own."""
 from io import BytesIO
+import re
+import struct
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 from pptx import Presentation
 from pptx.opc.package import Part
 from pptx.opc.packuri import PackURI
 from pptx.oxml import parse_xml
 
+import test_legacy_powerpoint as ppt
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
 from test_pptx_source import convert, new_slide
@@ -325,3 +328,88 @@ def test_vertical_writing_is_read_down_its_columns(tmp_path):
 ], ids=["film", "form without pages"])
 def test_what_a_pdf_cannot_give_is_named(tmp_path, parts, expected):
     assert any(expected in warning for warning in pdf(tmp_path / "place.pdf", **parts).warnings)
+
+
+# PowerPoint 97-2003 ---------------------------------------------------------------------------------------------------
+
+def old_deck(folder, *shapes, master=b"", document=b"", pictures=b"", flags=1):
+    slide = ppt.page(ppt.shape(ppt.text("first")), *shapes, master=90 if master else 0)
+    slide = slide.replace(ppt.number(90, 0, 0), ppt.number(90, 0, flags))  # 1: the slide shows what is on its master
+    return ppt.convert(ppt.deck(folder, slide, master=master, document=document, pictures=pictures))
+
+
+def web_link(index):
+    return ppt.record(0x409, ppt.record(0xFD7, ppt.record(0xFD3, ppt.number(index)), ppt.record(0xFBA, URL.encode("utf-16-le"), instance=1)))
+
+
+CLICK = ppt.record(0xFF2, ppt.record(0xFF3, ppt.number(0, 1) + bytes([4, 0, 0, 8, 0, 0, 0, 0])))
+LOWER = (0, 200, 500, 400)
+
+
+@pytest.mark.parametrize("shapes, document, expected", [
+    ([ppt.shape(at=LOWER, properties=[(0x381, "KATA")])], b"", "[Alternative text: KATA]"),
+    ([ppt.group(ppt.shape(ppt.text("member"), LOWER, child=True), at=LOWER, properties=[(0x381, "KATA")])], b"", "[Alternative text: KATA]"),
+    ([ppt.shape(at=LOWER, data=CLICK)], web_link(1), f"<{URL}>"),
+], ids=["description of a drawing", "description of a group", "address behind a drawing"])
+def test_places_of_an_old_deck(tmp_path, shapes, document, expected):
+    assert expected in old_deck(tmp_path, *shapes, document=document).markdown.replace("\\", "")
+
+
+def test_numbers_in_a_table_cell_of_an_old_deck(tmp_path):
+    numbering = ppt.record(0x1388, ppt.record(0x138A, ppt.record(0xFBA, "___PPT9".encode("utf-16-le")), ppt.record(
+        0x138B, ppt.record(0xFAC, struct.pack("<IHHHI", 0x3000000, 1, 3, 4, 0)))))
+    cell = ppt.text("one\rtwo", 4, ppt.look([(4, 0, 1), (4, 0, 1)], [(8, 0, 0)]))
+    table = ppt.group(ppt.shape(ppt.text("head"), (0, 0, 100, 50), child=True), ppt.shape(cell, (0, 50, 100, 100), child=True, data=numbering),
+                      at=(0, 0, 100, 100), properties=[(0x39F, 1)])
+    markdown = old_deck(tmp_path, table).markdown
+    assert re.search(r"4\\?\. one.*5\\?\. two", markdown, re.S)
+
+
+def test_picture_that_fills_a_shape_of_an_old_deck(tmp_path):
+    data = BytesIO()
+    Image.new("RGB", (2, 2), "red").save(data, "PNG")
+    blip = ppt.record(0xF01E, bytes(17), data.getvalue(), instance=0x6E0)
+    store = ppt.record(0x40B, ppt.record(0xF000, ppt.record(0xF001, ppt.record(0xF007, bytes(20), ppt.number(len(blip), 1, 0), bytes(4)))))
+    filled = old_deck(tmp_path, ppt.shape(ppt.text("KATA"), LOWER, properties=[(0x180, 3), (0x186, 1), (0x380, "photo")]), document=store, pictures=blip)
+    assert re.search(r"!\[photo\]\(data:image/png.*KATA", filled.markdown, re.S)
+    tiles = old_deck(tmp_path, ppt.shape(ppt.text("KATA"), LOWER, properties=[(0x180, 2), (0x186, 1)]), document=store, pictures=blip)
+    assert "data:image" not in tiles.markdown
+
+
+@pytest.mark.parametrize("flags", [1, 0], ids=["shown", "left out on this slide"])
+def test_text_on_the_master_of_an_old_deck(tmp_path, flags):
+    page_number = ppt.text("Page *") + ppt.record(0xFD8, ppt.number(5))
+    master = ppt.page(ppt.shape(ppt.text("Click to edit", 0), placeholder=1), ppt.shape(ppt.text("KATA only"), LOWER),
+                      ppt.shape(page_number, (0, 500, 9, 600)), kind=0x3F8)
+    markdown = old_deck(tmp_path, master=master, flags=flags).markdown
+    assert ("## Headers and footers\n\n- KATA only" in markdown) == bool(flags)
+    assert "Page" not in markdown and "Click" not in markdown
+
+
+# Pictures -------------------------------------------------------------------------------------------------------------
+
+def words_on(ground, ink, value="KATA words", mode="RGBA"):
+    picture = Image.new(mode, (700, 160), ground)
+    ImageDraw.Draw(picture).text((30, 40), value, fill=ink, font=ImageFont.load_default(60))
+    return picture
+
+
+@pytest.mark.parametrize("name, picture", [
+    ("light.png", words_on((0, 0, 0, 0), (255, 255, 255, 255))),
+    ("dark.png", words_on((0, 0, 0, 0), (0, 0, 0, 255))),
+    ("float.tif", words_on("white", "black").convert("L").convert("F").point(lambda value: value / 255 + 0)),
+    ("whole.tif", words_on("#808080", "black").convert("L").convert("I").point(lambda value: value * 500 + 0)),
+], ids=["white on nothing", "black on nothing", "numbers from 0 to 1", "large numbers"])
+def test_words_of_unusual_pictures_are_read(tmp_path, name, picture):
+    picture.save(tmp_path / name)
+    result = ConverterRouter(options=ConversionOptions(metadata_mode="omit")).convert(tmp_path / name)
+    assert "KATA words" in result.markdown
+
+
+@pytest.mark.parametrize("name", ["moves.gif", "moves.png", "moves.webp"])
+def test_later_frames_of_an_animation_are_named(tmp_path, name):
+    first, second = (words_on("white", "black", value, "RGB") for value in ("KATA words", "Second"))
+    first.save(tmp_path / name, save_all=True, append_images=[second], duration=500)
+    result = ConverterRouter(options=ConversionOptions(metadata_mode="omit")).convert(tmp_path / name)
+    assert "KATA words" in result.markdown
+    assert "This picture is an animation: only the text of its first frame was read." in result.warnings

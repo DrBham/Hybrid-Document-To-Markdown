@@ -18,12 +18,12 @@ import olefile
 from ..core import progress
 from ..core.models import UnsupportedSource
 from ..embedded_media.pictures import as_png
-from .docx_structure import CODE_FONTS, _format, _letters, _roman
+from .docx_structure import CODE_FONTS
 from .embedded import part_markdown, part_token
 from .office_package import DAMAGED, LOCKED
 from .cell_format import BUILTIN, number_text
 from .open_documents import _page
-from .pptx_source import HIDDEN_WARNING, in_reading_order, inline_html, symbol_text
+from .pptx_source import HIDDEN_WARNING, _label, _link, in_reading_order, inline_html, symbol_text
 
 # Record types of [MS-PPT] and [MS-ODRAW] that lead to something a reader sees.
 DOCUMENT, SLIDE, SLIDE_ATOM, NOTES, ENVIRONMENT, SLIDE_PERSIST = 0x3E8, 0x3EE, 0x3EF, 0x3F0, 0x3F2, 0x3F3
@@ -47,6 +47,7 @@ PLAIN = 0, None, 0, None  # the format of characters without a run
 TITLES, EDGES, FOOTER, LINE = {13, 15, 17}, {7, 9, 10}, 9, 20
 # Properties of a shape.
 WORDART, PICTURE, PICTURE_NAME, NAME, DESCRIPTION, TABLE, HIDDEN = 0xC0, 0x104, 0x105, 0x380, 0x381, 0x39F, 0x3BF
+FILL_KIND, FILL_PICTURE, FILLED = 0x180, 0x186, 0x1BF
 ARRAYS = {0x145, 0x146, 0x151, 0x152, 0x155, 0x156, 0x157, 0x197, 0x1CF, 0x383, 0x3A0}
 UNIT = 1587.5  # EMU in a master unit, 1/576 inch
 MAX_GROUPS = 30  # nested
@@ -263,6 +264,10 @@ def _unbold(content):
     return re.sub("</?strong>", "", content) if whole else content
 
 
+def _number_type(bullet):
+    return NUMBER_TYPES[bullet[0]] if bullet[0] < len(NUMBER_TYPES) else "arabicPeriod"
+
+
 def _tags(record, name):
     """The records a later PowerPoint version stored under its name inside this record."""
     for tag in record.find(TAGS):
@@ -334,7 +339,7 @@ class _Deck:
         # What pictures may still take in the Markdown, and compressed data in memory.
         self.room = min(options.max_uncompressed_bytes, options.max_output_bytes // 2)
         self.unpacked = options.max_uncompressed_bytes
-        self.footers, self.converted = {}, set()
+        self.footers, self.converted, self.backdrops = {}, set(), set()
         self.blips = [entry for entry in self.document.find(DRAWING_GROUP, 0xF000, BLIP_LIST)]
         self.defaults = self.bullets(environment)
         self.saved, self.warnings, self.edges, self.comments = {}, [], [], []
@@ -581,7 +586,7 @@ class _Deck:
                 continue
             label, kind, name = "", "ul", ""
             if bullet != "bullet":
-                name = NUMBER_TYPES[bullet[0]] if bullet[0] < len(NUMBER_TYPES) else "arabicPeriod"
+                name = _number_type(bullet)
                 kind = "ol" if name.startswith("arabic") else "ul"
             close(level)
             if stack and stack[-1][0] == level:
@@ -596,11 +601,7 @@ class _Deck:
             if kind == "ul" and name:
                 value = counters[level] + bullet[1]
                 counters[level] += 1
-                if name.startswith("circle"):
-                    label = _format(value, "decimalEnclosedCircle") + " "
-                else:
-                    label = (_roman if name.startswith("roman") else _letters)(value)
-                    label = (label.upper() if "Uc" in name else label) + (". " if "Period" in name else ") ")
+                label = _label(name, value)
             output.append(f"<li>{label}{content}")
         close()
         return "".join(output)
@@ -627,7 +628,13 @@ class _Deck:
             row, column = rows[round(cell.top)], columns[round(cell.left)]
             down = max(1, bisect_right(tops, round(cell.bottom) - 1) - row)
             across = max(1, bisect_right(lefts, round(cell.right) - 1) - column)
-            lines = [self.runs(cell.text, start, end) for start, end, *_ in self.paragraphs(cell.text)] if cell.text else []
+            lines, counted = [], {}
+            for start, end, level, bullet in self.paragraphs(cell.text) if cell.text else ():
+                line = self.runs(cell.text, start, end)
+                if isinstance(bullet, tuple):
+                    line = _label(_number_type(bullet), bullet[1] + counted.setdefault((level, bullet), 0)) + line
+                    counted[level, bullet] += 1
+                lines.append(line)
             content = grid.get((row, column), (0, 0, ""))[2] + "".join(f"<p>{line}</p>" for line in lines)
             grid[row, column] = down, across, content
             covered |= {(row + y, column + x) for y in range(down) for x in range(across)} - {(row, column)}
@@ -658,8 +665,10 @@ class _Deck:
         if shape.children is not None:
             if shape.on(TABLE, 1):
                 return self.table(shape)
-            return "".join(self.drawn(child) for child in in_reading_order(shape.children))
+            return self.description(shape) + "".join(self.drawn(child) for child in in_reading_order(shape.children)) + self.click(shape)
         output, number = "", shape.properties.get(PICTURE, (0,))[0]
+        if not number and shape.properties.get(FILL_KIND, (0,))[0] == 3 and shape.properties.get(FILLED, (0x10,))[0] & 0x10:
+            number = shape.properties.get(FILL_PICTURE, (0,))[0]  # a picture stretched over the shape, not tiles
         if shape.object in self.objects:
             output = self.embedded(shape, number)
         elif number:
@@ -669,6 +678,8 @@ class _Deck:
         text = shape.text
         if text is None or not text.text.strip():
             art = shape.string(WORDART)
+            if not output and not art.strip():
+                return self.description(shape) + self.click(shape)
             return output + "".join(f"<p>{escape(line)}</p>" for line in re.split(r"[\r\n\v]+", art) if line.strip())
         if shape.placeholder in EDGES:
             words = " ".join(self.heading(text).split())
@@ -677,6 +688,17 @@ class _Deck:
         if set(text.fields.values()) == {SLIDE_NUMBER} and re.fullmatch(r"\W*\d*\W*", _clean(text.text)):
             return output  # the slide marker already carries the number
         return output + self.body(text)
+
+    def click(self, shape):
+        """The address that a click on a shape without text opens."""
+        url = self.links.get(shape.link)
+        return _link(url) if url else ""
+
+    @staticmethod
+    def description(shape):
+        """The alternative text that a person wrote for a drawing."""
+        text = " ".join(_clean(shape.string(DESCRIPTION)).split())
+        return f"<p>{escape(f'[Alternative text: {text}]', quote=False)}</p>" if text else ""
 
     def embedded(self, shape, picture):
         """An object of another program: its own content, else its picture, else its name."""
@@ -792,6 +814,7 @@ class _Deck:
         headings = [self.heading(shape.text) for shape in titles]
         output = "".join(f"<h1>{heading}</h1>" for heading in headings if heading)
         output += "".join(self.drawn(shape) for shape in shapes if shape not in titles)
+        self.backdrop(page)
         self.furniture(page.find(HEADERS) or self.headers.get(3, _Record()),
                        self.masters.get(page.find(SLIDE_ATOM).number(12)))
         notes = self.live(self.notes.pop(page.find(SLIDE_ATOM).number(16), None), NOTES)
@@ -800,6 +823,28 @@ class _Deck:
         self.furniture(notes.find(HEADERS) or self.headers.get(4, _Record()))
         body = "".join(map(self.drawn, in_reading_order(self.shapes(notes, []))))
         return output + ("<h3>Notes:</h3>" + body if body else "")
+
+    def backdrop(self, page):
+        """Text that the masters put on every slide, such as "Confidential"."""
+        def collect(shapes):
+            for shape in shapes:
+                if self.hidden(shape) or shape.placeholder:
+                    continue
+                collect(in_reading_order(shape.children or ()))
+                text = shape.text.text if shape.text else shape.string(WORDART)
+                fields = shape.text.fields if shape.text else {}
+                words = " ".join(_clean("".join(sign for at, sign in enumerate(text) if at not in fields)).split())
+                number = SLIDE_NUMBER in fields.values() and re.fullmatch(r"\W*\w*\W*", words)  # "Page 3"
+                self.edges += [escape(words, quote=False)] if re.search(r"\w", words) and not number else []
+
+        for _ in range(2):  # a title master shows what is on its main master
+            atom = page.find(SLIDE_ATOM)
+            page = self.masters.get(atom.number(12))
+            if not page or not atom.number(20, "<H") & 1:
+                return
+            if page.start not in self.backdrops:
+                self.backdrops.add(page.start)
+                collect(in_reading_order(self.shapes(page, [])))
 
     def furniture(self, headers, master=None):
         """Header, footer and fixed date of a page; a footer without a text of its own shows the master's."""
