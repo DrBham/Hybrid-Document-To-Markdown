@@ -286,6 +286,12 @@ def test_one_rule_for_many_cells_is_one_line(tmp_path):
     assert "Choices:\n- C2:C499: Yes, No\n\nInput messages:\n- C2:C499: KATA1: KATA2\n- C2:C499: on a wrong value: KATA3: KATA4\n" in markdown
 
 
+@pytest.mark.parametrize("source", ["#REF!", "Lists!#REF!"])
+def test_choices_whose_cells_were_deleted_are_not_listed(tmp_path, source):
+    markdown, _ = book(tmp_path, after=f'<dataValidations><dataValidation type="list" sqref="C2"><formula1>{source}</formula1></dataValidation></dataValidations>')
+    assert "Choices" not in markdown and "#REF!" not in markdown
+
+
 def test_one_chart_in_many_places_is_read_once(tmp_path, monkeypatch):
     from document_converter.converters import docx_structure
     read, rows = [], docx_structure.chart_rows

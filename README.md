@@ -6,7 +6,7 @@
 
 A Windows desktop app that turns Word, PDF, Excel, PowerPoint, mail, scans, and other files into Markdown text, on your own computer.
 
-[![Tests](https://img.shields.io/badge/tests-1479%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
+[![Tests](https://img.shields.io/badge/tests-1822%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
 [![Python](https://img.shields.io/badge/python-3.13-3776AB?style=flat-square&logo=python&logoColor=white)](#-run-from-source)
 [![PySide6](https://img.shields.io/badge/PySide6-6.12-41CD52?style=flat-square&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Release](https://img.shields.io/github/v/release/DrBham/Hybrid-Document-To-Markdown?include_prereleases&style=flat-square&color=B59A68)](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases)
@@ -146,7 +146,7 @@ To start over, click **Clear all**. Saved files stay in the output folder until 
 | Word | `.docx` `.docm` `.doc` | Headings, list numbers, tables, equations, notes, comments, pictures |
 | PDF | `.pdf` | Text in reading order, tables, links, form values, comments, pictures, printed text of scanned pages |
 | PowerPoint | `.pptx` `.pptm` `.ppsx` `.ppsm` `.ppt` `.pps` | Slide text, nested lists, tables, speaker notes, chart data, pictures |
-| Excel | `.xlsx` `.xlsm` `.xls` | Cells as Excel shows them, formulas, links, comments, pictures |
+| Excel | `.xlsx` `.xlsm` `.xls` | Cells as Excel shows them, formulas, links, comments, drop-down choices, chart data, pictures |
 | Rich text | `.rtf` | Text, headings, lists, tables, notes, pictures |
 | Web pages | `.html` `.htm` `.xhtml` `.mht` `.mhtml` | Text, headings, lists, tables, links, code |
 | E-mail | `.eml` `.msg` | Subject, sender, recipients, date, text, and attachments of the kinds in this table |
@@ -319,7 +319,7 @@ python -m pytest -q
 Expected last line, with the time your computer needs:
 
 ```text
-1479 passed
+1822 passed
 ```
 
 The benchmark converts a generated set of files in fresh processes and exits with an error if any check fails:

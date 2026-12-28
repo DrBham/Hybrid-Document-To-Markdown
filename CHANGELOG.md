@@ -11,6 +11,25 @@
 - An equation that cannot be written as LaTeX in full is now written as plain text, with a note.
 - The app starts when an unused Windows DLL, such as `EdgeAngle.dll` or `dpnet.dll`, lies beside it.
 
+Content in rare places of a file that was lost without a note, or came out wrong, is now kept:
+
+- PDF: signs of the Symbol, Wingdings, Webdings, and ZapfDingbats fonts, such as Greek letters, ticks, and boxes, come out
+  as the page shows them; an α was an "a" before. Vertical Japanese and Chinese text, descriptions of figures, comments in
+  text boxes, more kinds of form fields, and the names of files that a link opens are kept too.
+- Word and RTF: logos in the headers and footers of `.doc` and `.rtf` files, addresses of links in headers and comments and
+  on shapes, check boxes, list labels in notes, typed labels of charts, descriptions of drawings, and values that a form
+  takes from its data.
+- Excel: the choices and input messages of cells, the marks of check boxes, the choices of drop-downs, links and
+  descriptions of shapes, numbers that only the chart holds, and errors such as `#SPILL!`. In `.xls` files also the meaning
+  of names in formulas.
+- PowerPoint: text on the master of old `.ppt` files, section names, descriptions of shapes, charts, and SmartArt, list
+  numbers in tables, and the charts of Office 2016. A damaged shape no longer stops the whole file.
+- Web pages: menus made of a picture with clickable areas, meanings of abbreviations, names of icon buttons, framed content,
+  words that a style sheet adds, links in preformatted text, and MathML roots and fractions.
+- E-mail and e-books: Reply-To, Sender, categories, more details of invitations, footnotes that an e-book hides until you
+  click their number, and its pages that only a link opens.
+- Links and descriptions that hold a folder or a server name now show only the file name.
+
 ## 0.1.0-beta.9 — Bug hunt
 
 A bug hunt and penetration test after beta.8 found 87 problems. This version fixes them. In beta.8, press **Update** to get it.

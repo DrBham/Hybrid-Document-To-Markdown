@@ -591,7 +591,7 @@ class Workbook:
                 message = ": ".join(filter(None, (_inline(node.get(key) or "") for key in keys)))
                 if message and places and node.get(flag) in {"1", "true"}:
                     sheet.messages.setdefault(label + message, []).extend(places)
-            if source and places:
+            if source and places and not source.endswith("#REF!"):  # the cells of the choices were deleted
                 sheet.sources += [source] * (not source.startswith('"'))
                 offered = _inline(", ".join(part.strip() for part in source.strip('"').split(","))) if source.startswith('"') else code_span("=" + source)
                 sheet.choices.setdefault(offered, []).extend(places)
