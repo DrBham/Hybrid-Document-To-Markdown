@@ -257,14 +257,14 @@ def _annotation_markdown(annots, page):
             day = re.match(r"D:(\d{4})(\d\d)(\d\d)", text(value.get("M")))
             name = text(value.get("Name"))
             return ", ".join(filter(None, ("signed" + (f" by {name}" if name else ""), text(value.get("Reason")), day and "-".join(day.groups()))))
-        choices, names = inherited(field, "Opt"), {}
+        texts = [text(part) for part in (value if isinstance(value, list) else [value])]
+        choices, names = inherited(field, "Opt") if any(texts) else None, {}
         for number, choice in enumerate(choices if isinstance(choices, list) else ()):
             choice = resolve1(choice)
             pair = choice if isinstance(choice, list) and len(choice) == 2 else None
             names[text(pair[0]) if pair else str(number)] = text(pair[1] if pair else choice)
             if not pair:
                 names.setdefault(text(choice), text(choice))
-        texts = [text(part) for part in (value if isinstance(value, list) else [value])]
         return ", ".join(names.get(part, part) for part in texts if part)
 
     def covered(chars, *boxes):

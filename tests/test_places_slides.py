@@ -398,7 +398,7 @@ def words_on(ground, ink, value="KATA words", mode="RGBA"):
     ("light.png", words_on((0, 0, 0, 0), (255, 255, 255, 255))),
     ("dark.png", words_on((0, 0, 0, 0), (0, 0, 0, 255))),
     ("float.tif", words_on("white", "black").convert("L").convert("F").point(lambda value: value / 255 + 0)),
-    ("whole.tif", words_on("#808080", "black").convert("L").convert("I").point(lambda value: value * 500 + 0)),
+    ("whole.tif", words_on("#808080", "black").convert("L").convert("I").point(lambda value: value * 500 + 70000)),
 ], ids=["white on nothing", "black on nothing", "numbers from 0 to 1", "large numbers"])
 def test_words_of_unusual_pictures_are_read(tmp_path, name, picture):
     picture.save(tmp_path / name)

@@ -509,7 +509,7 @@ class _Device(PDFPageAggregatorWithMarkedContent):
             said = props if name is None else resolve1(resolve1(resolve1(self.resources)["Properties"])[name])
             if "ActualText" in said:
                 placed = self.cur_item._objs
-                self.actual.append((len(self.layers), decode_text(resolve1(said["ActualText"])), len(placed), placed))
+                self.actual.append((len(self.layers), resolve1(said["ActualText"]), len(placed), placed))
         if name is not None and getattr(tag, "name", "") == "OC":
             with suppress(AttributeError, KeyError, TypeError):
                 off = _is_hidden(self.page.pdf.doc, resolve1(resolve1(self.resources)["Properties"])[name])
@@ -522,8 +522,10 @@ class _Device(PDFPageAggregatorWithMarkedContent):
         while self.actual and self.actual[-1][0] >= len(self.layers):
             _depth, text, start, placed = self.actual.pop()
             drawn = [c for c in placed[start:] if c.__class__ is dict]
+            # A few letters for a glyph are normal; a whole book for one is an attack on the memory.
+            text = decode_text(text) if isinstance(text, bytes) and len(text) <= 200 * len(drawn) else ""
             # Only where the font does not name its letters: elsewhere the letters themselves are as good.
-            if text.strip() and drawn and any(c["text"].startswith("(cid:") or "\ue000" <= c["text"] <= "\uf8ff" for c in drawn) and all(
+            if text.strip() and any(c["text"].startswith("(cid:") or "\ue000" <= c["text"] <= "\uf8ff" for c in drawn) and all(
                     abs(c["bottom"] - drawn[0]["bottom"]) < 0.1 * c["size"] for c in drawn):
                 drawn[0].update(text=text, x0=min(c["x0"] for c in drawn), x1=max(c["x1"] for c in drawn))
                 placed[start:] = [item for item in placed[start:] if item.__class__ is not dict] + drawn[:1]
