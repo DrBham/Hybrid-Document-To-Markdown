@@ -8,8 +8,8 @@ from itertools import groupby
 
 from lxml import etree
 
-from ..core.serialization import escape_inline
-from .docx_structure import CODE_FONTS, V, _format, _letters, _parse, _roman, chart_rows, diagram_items, symbol_text
+from ..core.serialization import escape_inline, without_path
+from .docx_structure import CODE_FONTS, SYMBOL_FONTS, V, _format, _int, _letters, _parse, _roman, chart_rows, diagram_items, symbol_text
 from .embedded import linked_name
 from .office_structure import newer_chart_rows
 
@@ -26,6 +26,8 @@ CX = "{http://schemas.microsoft.com/office/drawing/2014/chartex}"
 P14 = "{http://schemas.microsoft.com/office/powerpoint/2010/main}"
 SHAPES = {P + "sp", P + "pic", P + "grpSp", P + "cxnSp"}
 SVG = "{http://schemas.microsoft.com/office/drawing/2016/SVG/main}"
+JUDGES = {sign: plain for plain, signs in {
+    "\u2713": "\u2713\u2714\u2611\U0001f5f8\U0001f5f9", "\u2717": "\u2715\u2716\u2717\u2718\u2612\U0001f5f4\U0001f5f5\U0001f5f6\U0001f5f7"}.items() for sign in signs}
 ROW_TOLERANCE = 100_000  # EMU, about 3 mm: shapes meant to sit side by side
 
 
@@ -116,17 +118,30 @@ def _level_styles(shape, master, level):
 
 
 def _bullet(paragraph, inherited):
-    """None, "bullet" or ("ordered", type, start); ``inherited`` gives the styles of a level."""
-    level = int(paragraph.find(A + "pPr").get("lvl", "0")) if paragraph.find(A + "pPr") is not None else 0
+    """None, "bullet", a tick or cross, or ("ordered", type, start); ``inherited`` gives the styles of a level."""
+    level = _int(paragraph.find(A + "pPr").get("lvl")) if paragraph.find(A + "pPr") is not None else 0
     for source in [paragraph.find(A + "pPr"), *inherited(level)]:
         for node in source if source is not None else ():
             if node.tag == A + "buNone":
                 return level, None
             if node.tag in {A + "buChar", A + "buBlip"}:
-                return level, "bullet"
+                font, sign = source.find(A + "buFont"), node.get("char", "")
+                return level, JUDGES.get(_sign(sign, "" if font is None else font.get("typeface", "")), "bullet")
             if node.tag == A + "buAutoNum":
-                return level, ("ordered", node.get("type", "arabicPeriod"), int(node.get("startAt", "1")))
+                return level, ("ordered", node.get("type", "arabicPeriod"), _int(node.get("startAt"), 1))
     return level, None
+
+
+def _judged(paragraphs, inherited):
+    """True for a list that has both ticks and crosses: there the signs say something."""
+    return set(JUDGES.values()) <= {_bullet(paragraph, inherited)[1] for paragraph in paragraphs}
+
+
+def _sign(text, font):
+    """A sign that is kept as a letter of a symbol font; other fonts mean the letter itself."""
+    if font.title() in SYMBOL_FONTS and re.fullmatch("[!-~\xa1-\xff]", text.strip()):
+        return symbol_text(chr(0xF000 + ord(text.strip())), font)
+    return text
 
 
 def _label(kind, value):
@@ -195,8 +210,8 @@ class SlideWriter:
             tags, url = [], None
             if properties is not None:
                 fonts = [font.get("typeface", "") for font in properties.iter(A + "sym", A + "latin")]
-                if properties.find(A + "sym") is not None and re.fullmatch("[\x80-\xff]", text.strip()):
-                    text = chr(0xF000 + ord(text.strip()))  # an arrow kept as a letter
+                if properties.find(A + "sym") is not None and not text.isascii():
+                    text = _sign(text, properties.find(A + "sym").get("typeface", ""))  # an arrow kept as a letter
                 text = symbol_text(text, *fonts)
                 offset = int(re.match(r"-?\d+|", properties.get("baseline", "")).group() or 0)
                 if offset and text.strip():
@@ -221,11 +236,14 @@ class SlideWriter:
             while stack and stack[-1][0] > level:
                 output.append(f"</li></{stack.pop()[1]}>")
 
+        judged = _judged(body.findall(A + "p"), inherited)
         for paragraph in body.findall(A + "p"):
             content = self.runs(paragraph, part)
             if not re.sub(r"<br>|\s", "", content):
                 continue
             level, bullet = _bullet(paragraph, inherited)
+            if isinstance(bullet, str):
+                content, bullet = f"{bullet} {content}" if judged and bullet != "bullet" else content, "bullet"
             fonts = [run.find(f"{A}rPr/{A}latin") for run in paragraph.findall(A + "r") if (run.findtext(A + "t") or "").strip()]
             if bullet is None and fonts and all(
                     font is not None and font.get("typeface", "").lower() in CODE_FONTS for font in fonts):
@@ -261,14 +279,14 @@ class SlideWriter:
         return "".join(output)
 
     def table(self, node, part):
-        rows = []
+        rows, judged = [], _judged(node.iter(A + "p"), lambda level: ())
         for row in node.findall(A + "tr"):
             cells = ""
             for cell in row.findall(A + "tc"):
                 if _on(cell.get("hMerge")) or _on(cell.get("vMerge")):
                     continue
                 spans = "".join(f' {name}="{cell.get(source)}"' for name, source in (("colspan", "gridSpan"), ("rowspan", "rowSpan"))
-                                if int(cell.get(source, "1")) > 1)
+                                if _int(cell.get(source)) > 1)
                 body = cell.find(A + "txBody")
                 paragraphs, counted, last = [], 0, None
                 for paragraph in [] if body is None else body.findall(A + "p"):
@@ -276,6 +294,8 @@ class SlideWriter:
                     if text.strip() and isinstance(bullet, tuple):
                         counted = counted + 1 if bullet == last else 0
                         text = _label(bullet[1], bullet[2] + counted) + text
+                    elif text.strip() and judged and bullet not in (None, "bullet"):
+                        text = f"{bullet} {text}"
                     last = bullet if text.strip() else last
                     paragraphs.append(text)
                 cells += f"<td{spans}>" + "".join(f"<p>{text}</p>" for text in paragraphs if text.strip()) + "</td>"
@@ -338,7 +358,9 @@ class SlideWriter:
         """A waterfall, treemap, funnel or other chart of Office 2016."""
         relation = part.rels.get(node.get(R + "id") or "")
         source = None if relation is None or relation.is_external else _parse(relation.target_part.blob)
-        rows = [] if source is None else newer_chart_rows(source)
+        rows = []
+        with suppress(TypeError, ValueError):  # a point without its number
+            rows = [] if source is None else newer_chart_rows(source)
         if not rows:
             self.warn("A chart without stored values was left out.")
             return ""
@@ -397,6 +419,19 @@ class SlideWriter:
         return None, None
 
     def shape(self, shape, part):
+        from pptx.exc import InvalidXmlError
+        try:
+            return self.whole_shape(shape, part)
+        except (AttributeError, KeyError, TypeError, ValueError, InvalidXmlError):
+            return self.bare(shape._element)
+
+    def bare(self, root):
+        """The text of a damaged slide or shape, without its layout."""
+        self.warn("Parts of this presentation are damaged; the text of some slides stands without its layout.")
+        lines = ("".join(node.text or "" for node in line.iter(A + "t")).strip() for line in root.iter(A + "p"))
+        return "".join(f"<p>{html.escape(line, quote=False)}</p>" for line in lines if line)
+
+    def whole_shape(self, shape, part):
         tag = shape._element.tag
         if tag in {P + "grpSp", P + "graphicFrame"}:
             content = (self.graphic(shape, part) if tag == P + "graphicFrame"
@@ -448,7 +483,8 @@ class SlideWriter:
     @staticmethod
     def description(shape):
         """The alternative text that a person wrote for a drawing."""
-        text = " ".join((shape._element.find(f"*/{P}cNvPr").get("descr") or "").split())
+        properties = shape._element.find(f"*/{P}cNvPr")
+        text = "" if properties is None else " ".join(without_path(properties.get("descr") or "").split())
         if not text or "automatically generated" in text or shape._element.find(f".//{P}oleObj") is not None:
             return ""
         return f"<p>{html.escape(f'[Alternative text: {text}]', quote=False)}</p>"
@@ -456,7 +492,8 @@ class SlideWriter:
     def filled(self, shape, part):
         """The picture that fills a shape."""
         fill = shape._element.find(f"{P}spPr/{A}blipFill")
-        relation = None if fill is None or fill.find(A + "tile") is not None else part.rels.get(fill.find(A + "blip").get(R + "embed") or "")
+        blip = None if fill is None or fill.find(A + "tile") is not None else fill.find(A + "blip")
+        relation = None if blip is None else part.rels.get(blip.get(R + "embed") or "")
         if relation is None or relation.is_external:
             return ""
         return f"<p>{self.picture(shape, relation.target_part.blob, relation.target_part.content_type)}</p>"
@@ -492,18 +529,12 @@ class SlideWriter:
         from pptx.exc import InvalidXmlError
         try:
             return self.whole_slide(slide)
-        except (KeyError, InvalidXmlError):
-            self.warn("Parts of this presentation are damaged; the text of some slides stands without its layout.")
-
-            def bare(root):
-                lines = ("".join(node.text or "" for node in line.iter(A + "t")).strip() for line in root.iter(A + "p"))
-                return "".join(f"<p>{html.escape(line, quote=False)}</p>" for line in lines if line)
-
+        except (AttributeError, KeyError, TypeError, ValueError, InvalidXmlError):
             notes = ""
             with suppress(KeyError, InvalidXmlError):
                 if slide.has_notes_slide and slide.notes_slide.notes_text_frame is not None:
-                    notes = bare(slide.notes_slide.notes_text_frame._txBody)
-            return bare(slide._element) + ("<h3>Notes:</h3>" + notes if notes else "")
+                    notes = self.bare(slide.notes_slide.notes_text_frame._txBody)
+            return self.bare(slide._element) + ("<h3>Notes:</h3>" + notes if notes else "")
 
     def whole_slide(self, slide):
         self.backdrop(slide)
@@ -538,7 +569,7 @@ class SlideWriter:
         numbers, names = {str(slide.slide_id): number for number, slide in enumerate(self.deck.slides, 1)}, {}
         for section in self.deck.part._element.iter(P14 + "section"):
             first = next((numbers[node.get("id")] for node in section.iter(P14 + "sldId") if node.get("id") in numbers), None)
-            if first and (section.get("name") or "").strip():
+            if first and (section.get("name") or "").strip() not in {"", "Default Section", "Untitled Section"}:  # names that PowerPoint gives
                 names[first] = section.get("name")
         return names
 
@@ -562,6 +593,8 @@ class SlideWriter:
 
 
 def _link(url):
+    if without_path(url) != url:
+        return f"<p>{html.escape(f'[Linked file: {linked_name(url)}]', quote=False)}</p>"
     return f'<p><a href="{html.escape(url)}">{html.escape(url, quote=False)}</a></p>'
 
 

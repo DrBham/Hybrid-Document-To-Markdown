@@ -17,6 +17,7 @@ import olefile
 
 from ..core import progress
 from ..core.models import UnsupportedSource
+from ..core.serialization import without_path
 from ..embedded_media.pictures import as_png
 from .docx_structure import CODE_FONTS
 from .embedded import part_markdown, part_token
@@ -697,7 +698,7 @@ class _Deck:
     @staticmethod
     def description(shape):
         """The alternative text that a person wrote for a drawing."""
-        text = " ".join(_clean(shape.string(DESCRIPTION)).split())
+        text = " ".join(without_path(_clean(shape.string(DESCRIPTION))).split())
         return f"<p>{escape(f'[Alternative text: {text}]', quote=False)}</p>" if text else ""
 
     def embedded(self, shape, picture):

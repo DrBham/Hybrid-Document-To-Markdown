@@ -127,6 +127,7 @@ TYPED = f'<c:dLbls><c:dLbl><c:idx val="1"/><c:tx><c:rich>{run("KATA")}</c:rich><
 FROM_CELLS = ('<c:dLbls><c:dLbl><c:idx val="1"/><c:tx><c:rich><a:p><a:fld type="CELLRANGE"><a:t>[CELLRANGE]</a:t></a:fld></a:p></c:rich></c:tx></c:dLbl>'
               '</c:dLbls><c:extLst><c:ext xmlns:c15="labels"><c15:dlblRangeCache><c:pt idx="1"><c:v>KATA</c:v></c:pt></c15:dlblRangeCache></c:ext></c:extLst>')
 NUMBERS = '<a:p><a:pPr><a:buAutoNum type="arabicPeriod" startAt="4"/></a:pPr><a:r><a:t>{}</a:t></a:r></a:p>'
+MARKED = '<a:p><a:pPr><a:buFont typeface="Wingdings"/><a:buChar char="{}"/></a:pPr><a:r><a:t>{}</a:t></a:r></a:p>'
 SLIDE_PLACES = {
     "group in a group": (lambda s: group(group(shape(run("KATA")))), "KATA"),
     "link of a group": (lambda s: group(shape(run("Go")), click=link(s)), f"Go\n\n<{URL}>"),
@@ -137,6 +138,10 @@ SLIDE_PLACES = {
     "numbers in a table": (lambda s: table(NUMBERS.format("x") + NUMBERS.format("y"), run("B")), "| 4. x<br>5. y | B |"),
     "Chinese numbers": (lambda s: shape(NUMBERS.format("x").replace("arabicPeriod", "ea1ChsPeriod")), "4. x"),
     "sign kept as a letter": (lambda s: shape(run("\xfc", '<a:rPr><a:sym typeface="Wingdings"/></a:rPr>')), "\u2713"),
+    "letter in an ordinary font": (lambda s: shape(run("\xe9", '<a:rPr><a:sym typeface="Arial"/></a:rPr>')), "\xe9"),
+    "ticks and crosses": (lambda s: shape(MARKED.format("\xfc", "KATA") + MARKED.format("\xfb", "no")), "- \u2713 KATA\n- \u2717 no"),
+    "ticks only": (lambda s: shape(MARKED.format("\xfc", "KATA") + MARKED.format("\xa7", "b")), "- KATA\n- b"),
+    "ticks and crosses in a table": (lambda s: table(MARKED.format("\xfe", "KATA"), MARKED.format("\xfd", "no")), "| \u2713 KATA | \u2717 no |"),
     "picture that fills a shape": (lambda s: shape(run("KATA"), fill=f'<a:blipFill><a:blip r:embed="{picture(s)}"/><a:stretch/></a:blipFill>'), "]\n\nKATA"),
     "film on the web": (lambda s: photo(s, f'<a:videoFile r:link="{web(s.part, "video")}"/>'), f"]](<{URL}>)"),
     "film in another file": (lambda s: photo(s, f'<a:videoFile r:link="{web(s.part, "video", "file:///C:/films/KATA.mp4")}"/>'), " [Linked file: KATA.mp4]"),
@@ -166,6 +171,38 @@ def test_places_on_a_slide(tmp_path, draw, expected):
     result = convert(deck, tmp_path / "place.pptx", pdf_mode="images", metadata_mode="omit")
     assert expected in result.markdown
     assert "left out" not in " ".join(result.warnings)
+
+
+@pytest.mark.parametrize("path", ["C:\\Users\\bob\\KATA.png", "\\\\bob\\share\\KATA.png", "file:///C:/Users/bob/KATA.png"])
+def test_no_folder_of_the_author_is_told(tmp_path, path):
+    """Office writes the path of a file as its description; a click can open a file as well."""
+    deck = Presentation()
+    slide = new_slide(deck)
+    click = f'<a:hlinkClick r:id="{web(slide.part, address=path)}"/>'
+    slide.shapes._spTree.append(parse_xml(shape(name=f'name="s" descr="{path}"', click=click)))
+    markdown = convert(deck, tmp_path / "path.pptx").markdown
+    assert "[Alternative text: KATA.png]\n\n[Linked file: KATA.png]" in markdown and "bob" not in markdown
+    old = old_deck(tmp_path, ppt.shape(at=LOWER, properties=[(0x381, path)], data=CLICK), document=web_link(1, path)).markdown
+    assert "[Alternative text: KATA.png]\n\n[Linked file: KATA.png]" in old and "bob" not in old
+
+
+@pytest.mark.parametrize("draw", [
+    lambda s: shape(NUMBERS.format("KATA").replace('startAt="4"', 'startAt="x"')),
+    lambda s: table(NUMBERS.format("KATA").replace("<a:pPr>", '<a:pPr lvl="x">')),
+    lambda s: shape(run("KATA"), fill="<a:blipFill><a:stretch/></a:blipFill>"),
+    lambda s: re.sub("<p:nvGraphicFramePr>.*</p:nvGraphicFramePr>", "", table(run("KATA"))),
+    lambda s: table(run("KATA")).replace("<a:tc>", '<a:tc gridSpan="x">'),
+    lambda s: newer_chart(s).replace('name="photo"', 'name="KATA"'),
+], ids=["number", "level", "fill without a picture", "frame without a name", "span", "chart without points"])
+def test_a_damaged_piece_does_not_stop_the_deck(tmp_path, draw):
+    deck = Presentation()
+    slide = new_slide(deck)
+    for xml in (shape(run("Before")), draw(slide)):
+        slide.shapes._spTree.append(parse_xml(xml))
+    for part in (relation.target_part for relation in slide.part.rels.values() if relation.reltype.endswith("/chartEx")):
+        part._blob = part.blob.replace(b' idx="0"', b"")
+    markdown = convert(deck, tmp_path / "damaged.pptx", pdf_mode="images", metadata_mode="omit").markdown
+    assert "Before" in markdown and "KATA" in markdown
 
 
 def test_places_beside_the_slides(tmp_path):
@@ -349,8 +386,8 @@ def old_deck(folder, *shapes, master=b"", document=b"", pictures=b"", flags=1):
     return ppt.convert(ppt.deck(folder, slide, master=master, document=document, pictures=pictures))
 
 
-def web_link(index):
-    return ppt.record(0x409, ppt.record(0xFD7, ppt.record(0xFD3, ppt.number(index)), ppt.record(0xFBA, URL.encode("utf-16-le"), instance=1)))
+def web_link(index, address=URL):
+    return ppt.record(0x409, ppt.record(0xFD7, ppt.record(0xFD3, ppt.number(index)), ppt.record(0xFBA, address.encode("utf-16-le"), instance=1)))
 
 
 CLICK = ppt.record(0xFF2, ppt.record(0xFF3, ppt.number(0, 1) + bytes([4, 0, 0, 8, 0, 0, 0, 0])))
