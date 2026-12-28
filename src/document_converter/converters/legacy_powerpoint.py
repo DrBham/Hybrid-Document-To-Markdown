@@ -4,7 +4,6 @@ The page then goes through LocalHtmlConverter. Order, wording and warnings follo
 pptx_source.SlideWriter, so a deck reads the same in both formats.
 """
 from bisect import bisect_left, bisect_right
-from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from html import escape

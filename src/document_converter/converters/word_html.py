@@ -7,7 +7,7 @@ from collections import Counter
 from html import escape
 import re
 
-from .docx_structure import CODE_FONTS, CODE_LINE, COURIER, NATIVE_ORDERED, PAGE_NUMBER
+from .docx_structure import CODE_FONTS, CODE_LINE, COURIER, PAGE_NUMBER
 from .local_html_converter import BLOCKS, HEADINGS, HIDDEN_STYLE, SAFE_SCHEMES, HtmlSoup, protect, spans, url_scheme
 
 _NOTE = re.compile(r"_(?:ftn|edn)\d+|sd(?:foot|end)note\d+sym|(?:ftnt|cmnt)\d+")

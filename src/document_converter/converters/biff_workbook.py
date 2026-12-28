@@ -9,7 +9,7 @@ from ..core import progress
 from ..core.models import UnsupportedSource
 from ..embedded_media.pictures import MAX_UNZIPPED_BYTES, as_png
 from .excel_formulas import ERRORS, Unreadable, formula_text, plain_name, sheet_prefix
-from .legacy_excel import _CONTROL, BROKEN, FORMATS, VISIBLE, Book, Sheet, font_parts, rich_text
+from .legacy_excel import BROKEN, FORMATS, VISIBLE, Book, Sheet, font_parts, rich_text
 from .office_package import DAMAGED, LOCKED
 from .xlsb_workbook import rk_number
 
