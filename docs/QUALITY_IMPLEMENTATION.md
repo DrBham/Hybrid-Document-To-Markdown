@@ -1,16 +1,16 @@
 # Q2–Q5 implementation and validation
 
-This report supplements the historical Q1 audit. Implemented behavior below is verified against synthetic fixtures. Complex-document acceptance remains open where explicitly listed; the complete Q2–Q5 programme must not be declared finished from smoke tests alone.
+Implemented behavior below is verified against synthetic fixtures. Complex-document acceptance remains open where explicitly listed; the complete Q2–Q5 programme must not be declared finished from smoke tests alone.
 
-Update 2026-11-11: Q3 acceptance is complete with **134 passing tests**. [Q3_ACCEPTANCE.md](Q3_ACCEPTANCE.md) supersedes the earlier Q3 pending items and documents policies/limits. The timing/memory table below remains a historical baseline of the previous implementation, not a benchmark of the new PDF/Office paths.
+Update 2026-11-11: Q3 acceptance is complete with **134 passing tests**. The timing/memory table below remains a historical baseline of the previous implementation, not a benchmark of the new PDF/Office paths.
 
-Q4 checkpoint: **150 tests passed** after source-context placement, deduplication and portable asset export acceptance. [Q4_ACCEPTANCE.md](Q4_ACCEPTANCE.md) defines its scope and limitations.
+Q4 checkpoint: **150 tests passed** after source-context placement, deduplication and portable asset export acceptance.
 
-Q5 closure (2026-11-11): **205 tests passed in 40.50s**. Ten-format semantic goldens and four bounded stress cases passed three fresh-process runs each. Active cancellation, per-file deadlines, worker cleanup and Python network guards are implemented. [Q5_ACCEPTANCE.md](Q5_ACCEPTANCE.md) supersedes the earlier pending Q5 items and links the measurements. Q6 now owns auditing, fixing, testing, and stabilization; Q7 owns installer and release work.
+Q5 closure (2026-11-11): **205 tests passed in 40.50s**. Ten-format semantic goldens and four bounded stress cases passed three fresh-process runs each. Active cancellation, per-file deadlines, worker cleanup and Python network guards are implemented. The measurements are in [benchmarks/q5-windows.json](benchmarks/q5-windows.json). Q6 now owns auditing, fixing, testing, and stabilization; Q7 owns installer and release work.
 
-Q6 checkpoint 1 (2026-11-17): drag-and-drop type detection and Add documents routing are covered by seventeen cases. See [Q6_CHECKPOINT_1.md](Q6_CHECKPOINT_1.md).
+Q6 checkpoint 1 (2026-11-17): drag-and-drop type detection and Add documents routing are covered by seventeen cases.
 
-Q6 checkpoint 2 (2026-11-17): **242 tests passed in 33.46s**. All ten formats now pass one shared public-output contract; structured fidelity appendices have explicit metadata boundaries and an opt-out mode. The unchanged corpus passes **101/101 checks** across ten formats and four stress cases. See [Q6_CHECKPOINT_2.md](Q6_CHECKPOINT_2.md).
+Q6 checkpoint 2 (2026-11-17): **242 tests passed in 33.46s**. All ten formats now pass one shared public-output contract; structured fidelity appendices have explicit metadata boundaries and an opt-out mode. The unchanged corpus passes **101/101 checks** across ten formats and four stress cases.
 
 Q6 final gate (2026-11-20): **247 tests pass**. PDF raster images use generic bounding-box matching to stay inside their source table cells, unmatched media falls back without data loss, and empty continuation headings are omitted. The unchanged corpus passes **303/303 checks in 42 fresh-process runs**. See [Q6_FINAL_AUDIT.md](Q6_FINAL_AUDIT.md). Q7 installer and release work is now WIP.
 
@@ -20,7 +20,7 @@ Q6 final gate (2026-11-20): **247 tests pass**. PDF raster images use generic bo
 |---|---|---|
 | Q2 | Backward-compatible result warnings, conversion options, atomic Markdown publication, ZIP/input/output/page/pixel/cell budgets, resource cleanup, shared fences and table escaping | Original suite plus replace failure, competing publisher, archive/output/page/pixel rejection |
 | Q3 | Exact decoded TXT, fenced JSON/XML, CSV dialect selection with original source, cell-based XLSX/formula/cache metadata and sheet selection, HTML pre blocks/local assets | Exact text, numeric strings, formula, merge metadata, namespaces/CDATA, multiline cells, image round-trip |
-| Q3 completed | Word semantic tables/lists/notes, PDF columns/geometric tables, PowerPoint connector/chart source records, literal XLSX numeric XML | Fifteen source-backed acceptance cases; see Q3 report |
+| Q3 completed | Word semantic tables/lists/notes, PDF columns/geometric tables, PowerPoint connector/chart source records, literal XLSX numeric XML | Fifteen source-backed acceptance cases |
 | Q4 | Base64 default; optional ZIP with relative assets and hash deduplication; OOXML relationship provenance; PDF pages/images/text modes | Byte comparisons, ZIP references/deduplication, three PDF modes |
 | Q5 | Disposable parser workers; active cancellation and deadlines; lazy parser imports; linear worksheet-cache reads; bounded preview and full copy/export | 205 tests; ten source-backed format cases and four stress cases; Python network guards; GUI heartbeat/cancel; crash, timeout and dependency failure recovery |
 
@@ -104,9 +104,9 @@ Each corpus result records its actual checks, source/output size, timing, warnin
 
 ## Remaining acceptance work
 
-- Q3 closed: tests now cover explicit PDF columns/merged tables, Word lists/footnotes/complex tables, PowerPoint chart/connector metadata, and XLSX numeric XML literals. The Q3 report records limits; arbitrary-layout perfection is not claimed.
-- Q4 closed: Word/PPTX source positions, Excel worksheet anchors and PDF page placement are tested alongside Base64/ZIP deduplication. Unknown positions use an appendix with warnings. PDF masks/vector artwork and inferred caption relationships remain limitations, as detailed in the Q4 report. No OCR or content interpretation is added.
-- Q5 closed within the [documented corpus and reliability scope](Q5_ACCEPTANCE.md). Fixed semantic expectations cover all ten extensions, with Q3/Q4 complex cases retained. Four larger generated cases and 42 benchmark runs passed. Python socket calls are blocked in production workers; native-library networking, hard RAM caps, OS sandboxing, fuzzing and exhaustive real-world fidelity are not established by these tests.
+- Q3 closed: tests now cover explicit PDF columns/merged tables, Word lists/footnotes/complex tables, PowerPoint chart/connector metadata, and XLSX numeric XML literals. Arbitrary-layout perfection is not claimed.
+- Q4 closed: Word/PPTX source positions, Excel worksheet anchors and PDF page placement are tested alongside Base64/ZIP deduplication. Unknown positions use an appendix with warnings. PDF masks/vector artwork and inferred caption relationships remain limitations. No OCR or content interpretation is added.
+- Q5 closed within the scope of the corpus and the reliability tests. Fixed semantic expectations cover all ten extensions, with Q3/Q4 complex cases retained. Four larger generated cases and 42 benchmark runs passed. Python socket calls are blocked in production workers; native-library networking, hard RAM caps, OS sandboxing, fuzzing and exhaustive real-world fidelity are not established by these tests.
 - Exported relative hyperlinks can require external companion documents. ZIP export repackages supported Base64 image references only; it does not crawl links or fetch network resources.
 - Profiles are deferred until these source fidelity contracts stabilize. No additional parser dependency was introduced.
 

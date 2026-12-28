@@ -305,7 +305,7 @@ assets/              Logo, pixel fonts (SIL OFL), window pictures, text recognit
 tests/               Unit, integration, window, and hostile-file tests
 tools/               Release build, smoke test, benchmark, model builder, package hashes
 packaging/           Start file of the packaged app, extra license texts
-docs/                Acceptance reports, benchmark results, screenshots
+docs/                Quality reports, benchmark results, screenshots
 ```
 
 </details>
