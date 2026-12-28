@@ -669,6 +669,7 @@ class LayoutPdfConverter:
             annots = []
             counts["bad_annotations"] += 1
         counts["unseen_pages"] += unseen or getattr(page, "hidden_comment", False)
+        counts["media"] += getattr(page, "media", False)
         extras = _annotation_markdown(annots, page) if annots else ""
         fallback = None if scan else self._pdfium_text(pdfium_document, number - 1, groups)
         if fallback is not None:
@@ -801,6 +802,8 @@ class LayoutPdfConverter:
             warnings.append(
                 f"Rotated text on {counts['rotated_pages']} PDF page(s) was re-ordered line by line; check it."
             )
+        if counts["media"]:
+            warnings.append("Embedded audio and video were left out.")
         if counts["bad_annotations"]:
             warnings.append("Some PDF annotations are malformed and were skipped.")
         if running:

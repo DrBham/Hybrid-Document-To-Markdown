@@ -246,3 +246,82 @@ def test_signs_of_symbol_fonts_in_a_pdf(tmp_path, font, value, expected):
     (b"m = 5", "μ = 5"), (b"\xfd x", "⎬ ξ"), (b"\xb7 a", "- α")], ids=["Greek letter", "bracket", "bullet"])
 def test_a_line_that_starts_with_a_sign_keeps_it(tmp_path, value, expected):
     assert f"\n{expected}" in pdf(tmp_path / "start.pdf", words(value, b"X"), simple_font(b"Symbol")).markdown
+
+
+def note(kind, more=b"", **objects):
+    """An annotation as object 20 and whatever it points at."""
+    return {"page": b"/Annots [20 0 R]", "objects": {
+        20: b"<< /Type /Annot /Subtype /%s /Rect [60 300 200 330] %s >>" % (kind, more), **{int(key[1:]): value for key, value in objects.items()}}}
+
+
+def field(more, flags=b"", **objects):
+    return {**note(b"Widget", more, **objects), "catalog": b"/AcroForm << /Fields [20 0 R] %s >>" % flags}
+
+
+def look(value):
+    return stream(b"/Type /XObject /Subtype /Form /BBox [0 0 140 30] /Resources << /Font << /F1 3 0 R >> >>", b"BT /F1 11 Tf 2 10 Td (" + value + b") Tj ET")
+
+
+NAMELESS = {  # a font that does not tell which letters its glyphs are
+    10: b"<< /Type /Font /Subtype /Type0 /BaseFont /Foo /Encoding /Identity-H /DescendantFonts [11 0 R] >>",
+    11: b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Foo /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 600"
+        b" /FontDescriptor 12 0 R >>",
+    12: b"<< /Type /FontDescriptor /FontName /Foo /Flags 4 /FontBBox [0 -200 1000 800] /Ascent 800 /Descent -200 /ItalicAngle 0 /CapHeight 700 /StemV 80 >>"}
+
+PDF_PLACES = {
+    "text told beside letters without names": (dict(
+        content=b"/Span << /ActualText (KATA) >> BDC\n" + words(b"<0005000600070006>", b"X") + b"EMC\n", objects=NAMELESS), "\n\nKATA"),
+    "letters of their own names": (dict(objects={
+        10: b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /K 14 0 R /A 14 0 R /T 14 0 R >>"
+            b" /Encoding << /Differences [97 /K /A /T] >> /FirstChar 97 /LastChar 99 /Widths [600 600 600] >>",
+        14: stream(b"", b"600 0 0 0 500 500 d1 0 0 500 500 re f")}, content=words(b"abcb", b"X")), "\n\nKATA"),
+    "comment with formatted text only": (note(b"Text", b"/T (Ann) /RC (<body><p>KATA &amp; co</p></body>)"), "Comments:\n- Ann: KATA & co"),
+    "text box that the page draws": (note(b"FreeText", b"/Contents (KATA) /AP << /N 21 0 R >>", o21=look(b"KATA")), "\n\nKATA"),
+    "watermark": (note(b"Watermark", b"/AP << /N 21 0 R >>", o21=look(b"KATA")), "\n\nKATA"),
+    "text about an attached file": (note(b"FileAttachment", b"/Contents (KATA) /FS << /F (a.txt) >>"), "Attached file, not converted: a.txt (KATA)"),
+    "words struck out": ({**note(b"StrikeOut", b"/T (Ann) /Contents (why) /QuadPoints [60 410 90 410 60 398 90 398]"),
+                          "content": words(b"KATA stays here")}, "Ann: struck out: KATA; why"),
+    "place in another file": (note(b"Link", b"/A << /S /GoToR /F (C:/x/KATA.pdf) /D [0 /Fit] >>"), "Links:\n- \\[Linked file: KATA.pdf\\]"),
+    "file that a link opens": (note(b"Link", b"/A << /S /Launch /F << /F (KATA.doc) >> >>"), "Links:\n- \\[Linked file: KATA.doc\\]"),
+    "address behind a button": (note(b"Widget", b"/FT /Btn /Ff 65536 /T (b) /A << /S /URI /URI (https://example.com/KATA) >>"),
+                                "[https://example.com/KATA](<https://example.com/KATA>)"),
+    "words on a button": (field(b"/FT /Btn /Ff 65536 /T (b) /AP << /N 21 0 R >>", o21=look(b"KATA")), "\n\nKATA"),
+    "long value of a field": (field(b"/FT /Tx /T (name) /V 21 0 R", o21=stream(b"", b"KATA")), "- name: KATA"),
+    "choice with a code": (field(b"/FT /Ch /T (land) /V (k1) /Opt [[(k1) (KATA)] [(k2) (b)]]"), "- land: KATA"),
+    "several choices": (field(b"/FT /Ch /Ff 2097152 /T (land) /V [(KATA) (b)] /Opt [(KATA) (b)]"), "- land: KATA, b"),
+    "signature without a look": (field(b"/FT /Sig /T (sign) /V << /Name (KATA) /Reason (I agree) /M (D:20240102030405) >>"),
+                                 "- sign: signed by KATA, I agree, 2024-01-02"),
+    "value of the field above the field above": ({**note(b"Widget", b"/Parent 21 0 R", o21=b"<< /T (b) /Parent 22 0 R /Kids [20 0 R] >>",
+                                                         o22=b"<< /FT /Tx /T (a) /V (KATA) /Kids [21 0 R] >>"),
+                                                  "catalog": b"/AcroForm << /Fields [22 0 R] >>"}, "- b: KATA"),
+}
+
+
+@pytest.mark.parametrize("parts, expected", PDF_PLACES.values(), ids=PDF_PLACES)
+def test_places_of_a_pdf(tmp_path, parts, expected):
+    markdown = pdf(tmp_path / "place.pdf", **parts).markdown
+    assert expected in markdown
+    assert markdown.count("KATA") == expected.count("KATA") + (expected.startswith("Ann: struck"))
+
+
+def test_vertical_writing_is_read_down_its_columns(tmp_path):
+    """Japanese and Chinese books: the lines run from top to bottom and follow each other from right to left."""
+    lines = ["この文書は縦書きです。", "次の行は左にあります。"]
+    signs = sorted(set("".join(lines)))
+    content = b"".join(b"BT /X 12 Tf 1 0 0 1 %d 750 Tm <%s> Tj ET\n" % (
+        500 - 60 * at, b"".join(b"%04x" % (signs.index(sign) + 1) for sign in line)) for at, line in enumerate(lines))
+    names = b"".join(b"<%04x> <%04x>\n" % (at + 1, ord(sign)) for at, sign in enumerate(signs))
+    unicode_map = b"begincmap 1 begincodespacerange <0000> <ffff> endcodespacerange %d beginbfchar\n%sendbfchar endcmap" % (len(signs), names)
+    markdown = pdf(tmp_path / "vertical.pdf", objects={
+        **NAMELESS, 7: stream(b"", content), 13: stream(b"", unicode_map),
+        10: NAMELESS[10].replace(b"Identity-H", b"Identity-V /ToUnicode 13 0 R"), 11: NAMELESS[11].replace(b"/DW 600", b"/DW 1000")}).markdown
+    assert "\n\n".join(lines) in markdown
+
+
+@pytest.mark.parametrize("parts, expected", [
+    (note(b"Screen", b"/T (film)"), "Embedded audio and video were left out."),
+    ({"catalog": b"/NeedsRendering true /AcroForm << /Fields [] /XFA 21 0 R >>",
+      "objects": {21: stream(b"", b'<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"></xdp:xdp>')}}, "only in Adobe Acrobat"),
+], ids=["film", "form without pages"])
+def test_what_a_pdf_cannot_give_is_named(tmp_path, parts, expected):
+    assert any(expected in warning for warning in pdf(tmp_path / "place.pdf", **parts).warnings)

@@ -30,6 +30,7 @@ from pdfminer.encodingdb import EncodingDB
 from pdfminer.pdffont import PDFSimpleFont, PDFUnicodeNotDefined
 from pdfminer.pdfinterp import LITERALS_ASCII85_DECODE, PDFPageInterpreter
 from pdfminer.pdftypes import PDFStream, resolve1, stream_value
+from pdfminer.utils import decode_text
 from pdfminer.psparser import KWD, LIT, PSBaseParser, PSKeyword, literal_name
 import pdfplumber
 from pdfplumber.page import PDFPageAggregatorWithMarkedContent, fix_fontname_bytes
@@ -304,10 +305,10 @@ class _Interpreter(PDFPageInterpreter):
             try:
                 annot = resolve1(annot)
                 kind = getattr(resolve1(annot.get("Subtype")), "name", "")
-                if kind not in ("Widget", "Stamp", "FreeText") or int(resolve1(annot.get("F")) or 0) & 0x22:
+                if kind not in ("Widget", "Stamp", "FreeText", "Watermark") or int(resolve1(annot.get("F")) or 0) & 0x22:
                     continue
                 field = annot if "FT" in annot else resolve1(annot.get("Parent")) or {}
-                if getattr(resolve1(field.get("FT")), "name", "") == "Btn":
+                if getattr(resolve1(field.get("FT")), "name", "") == "Btn" and not int(resolve1(field.get("Ff")) or 0) & 0x10000:
                     continue  # a check mark: it stays in the list of fields
                 look = resolve1((resolve1(annot.get("AP")) or {}).get("N"))
                 if isinstance(look, dict):
@@ -499,10 +500,16 @@ class _Device(PDFPageAggregatorWithMarkedContent):
         self.paths = 0
         self.layers, page.unseen = [], []  # open marks of layers, True for one that is off; letters nobody sees
         self.resources = None  # of the page, or of the form that is drawn
+        self.actual = []  # open marks that tell their text: (number of open marks, text, objects drawn so far, their list)
 
     def begin_tag(self, tag, props=None):
         name = getattr(props, "name", None)
         off = False
+        with suppress(AttributeError, KeyError, TypeError):
+            said = props if name is None else resolve1(resolve1(resolve1(self.resources)["Properties"])[name])
+            if "ActualText" in said:
+                placed = self.cur_item._objs
+                self.actual.append((len(self.layers), decode_text(resolve1(said["ActualText"])), len(placed), placed))
         if name is not None and getattr(tag, "name", "") == "OC":
             with suppress(AttributeError, KeyError, TypeError):
                 off = _is_hidden(self.page.pdf.doc, resolve1(resolve1(self.resources)["Properties"])[name])
@@ -512,15 +519,31 @@ class _Device(PDFPageAggregatorWithMarkedContent):
     def end_tag(self):
         if self.layers:
             self.layers.pop()
+        while self.actual and self.actual[-1][0] >= len(self.layers):
+            _depth, text, start, placed = self.actual.pop()
+            drawn = [c for c in placed[start:] if c.__class__ is dict]
+            # Only where the font does not name its letters: elsewhere the letters themselves are as good.
+            if text.strip() and drawn and any(c["text"].startswith("(cid:") or "\ue000" <= c["text"] <= "\uf8ff" for c in drawn) and all(
+                    abs(c["bottom"] - drawn[0]["bottom"]) < 0.1 * c["size"] for c in drawn):
+                drawn[0].update(text=text, x0=min(c["x0"] for c in drawn), x1=max(c["x1"] for c in drawn))
+                placed[start:] = [item for item in placed[start:] if item.__class__ is not dict] + drawn[:1]
         super().end_tag()
 
     def render_string(self, textstate, seq, ncs, graphicstate):
         placed = self.cur_item._objs
         before = len(placed)
         super().render_string(textstate, seq, ncs, graphicstate)
+        if textstate.font.is_vertical():
+            placed[before:] = [self._downward(c) for c in placed[before:]]
         if textstate.render == 3 or True in self.layers:
-            new = (c if c.__class__ is dict else self.page.process_object(c) for c in placed[before:])  # LTChar: vertical writing
-            self.page.unseen += ((c, True in self.layers) for c in new if c["text"].isalnum())
+            self.page.unseen += ((c, True in self.layers) for c in placed[before:] if c["text"].isalnum())
+
+    def _downward(self, item):
+        """A letter of vertical writing, told like a letter of a line that is turned to read downwards."""
+        char = self.page.process_object(item)
+        a, b, c, d, e, f = char["matrix"]
+        upright = b * c < 0 and abs(a) < 0.01 * abs(b)
+        return {**char, "matrix": (-c, -d, a, b, e, f), "upright": upright, "size": char["height"] if upright else char["width"]}
 
     def paint_path(self, gstate, stroke, fill, evenodd, path):
         self.paths += 1

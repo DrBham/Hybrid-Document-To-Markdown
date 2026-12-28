@@ -60,9 +60,13 @@ def _check_pdf(source, options, password, folder):
         if password:
             source = folder / "unlocked.pdf"
             document.save(str(source), flags=pypdfium2.raw.FPDF_REMOVE_SECURITY)
-        return source, _attached(document)
+        return source, _attached(document) + ([_XFA] if document.get_formtype() == pypdfium2.raw.FORMTYPE_XFA_FULL else [])
     finally:
         document.close()
+
+
+_XFA = ("This form draws its pages only in Adobe Acrobat (XFA), so its fields and text are missing here. "
+        "Open it there, print it to a new PDF, and convert that.")
 
 
 def _attached(document):
