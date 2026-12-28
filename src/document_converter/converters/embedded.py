@@ -263,7 +263,7 @@ class Objects:
         if others:
             self.warn(f"{name}: only the sheet shown in the document was converted; other sheets: {', '.join(others)}.")
         if suffix in {".ppt", ".pptx"} and not attached:
-            markdown = re.sub(r"^<!-- Slide number: \d+ -->\n*", "", markdown, flags=re.M)
+            markdown = re.sub(r"^<!-- (?:Section: .*|Slide number: \d+) -->\n*", "", markdown, flags=re.M)
         token = part_token()
         self.parts[token] = markdown
         self.size += len(markdown)

@@ -34,7 +34,6 @@ MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
 XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 CHART = "http://schemas.openxmlformats.org/drawingml/2006/chart"
 CHART_EX = "{http://schemas.microsoft.com/office/drawing/2014/chartex}chart"  # the kinds that Office 2016 added
-CELL_LABELS = "{http://schemas.microsoft.com/office/drawing/2012/chart}"
 DIAGRAM = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
 RELATION = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 V = "{urn:schemas-microsoft-com:vml}"
@@ -1530,18 +1529,18 @@ def _title(node):
 
 
 def _point_labels(series):
-    """Words that a chart shows beside its points: typed as a data label, or taken from cells."""
-    found = {}
-    if any(node.get("val") in {"1", "true"} for node in series.iter(CELL_LABELS + "showDataLabelsRange")):
-        found = _points(next(series.iter(CELL_LABELS + "datalabelsRange"), None))
-    for label in series.iterfind(f"{c('dLbls')}/{c('dLbl')}"):
-        number = label.find(c("idx"))
-        # Fields such as the value stand in a:fld; they repeat what the table has.
-        text = "".join(node.text or "" for node in label.iterfind(f"{c('tx')}/{c('rich')}/{a('p')}/{a('r')}/{a('t')}"))
-        if number is not None and re.search(r"\w", text):
-            index = _int(number.get("val"))
-            found[index] = " ".join(filter(None, (found.get(index), " ".join(text.split()))))
-    return found
+    """{index: text} of the labels that somebody typed at the points of a series, or took from cells."""
+    texts = {}
+    for label in series.iterfind(f"{c('dLbls')}/{c('dLbl')}[{c('idx')}]"):
+        typed = " ".join("".join(t.text or "" for t in label.iterfind(f"{c('tx')}/{c('rich')}//{a('r')}/{a('t')}")).split())
+        if re.search(r"\w", typed):  # a lone separator between fields says nothing
+            texts[_int(label.find(c("idx")).get("val"))] = typed
+    ranges = series.find(".//{*}dlblRangeCache")
+    if ranges is not None and (any(node.get("val") not in {"0", "false"} for node in series.iter("{*}showDataLabelsRange"))
+                               or any(node.get("type") == "CELLRANGE" for node in series.iter(a("fld")))):
+        for index, text in _points(ranges).items():
+            texts[index] = " ".join(filter(None, (text, texts.get(index))))
+    return texts
 
 
 def chart_rows(root):
@@ -1549,6 +1548,7 @@ def chart_rows(root):
     title = _title(root.find(f"{c('chart')}/{c('title')}"))
     axes = [text for axis in root.iter(c("catAx"), c("dateAx"), c("valAx"), c("serAx"))
             for text in (_title(axis.find(c("title"))), _title(axis.find(f"{c('dispUnits')}/{c('dispUnitsLbl')}"))) if text]
+    axes += [f"trend line: {name.strip()}" for name in dict.fromkeys(node.findtext(c("name")) or "" for node in root.iter(c("trendline"))) if name.strip()]
     title += (" " if title else "") + f"({'; '.join(axes)})" if axes else ""
     series = []
     for node in root.iter(c("ser")):
@@ -1557,8 +1557,8 @@ def chart_rows(root):
         name = node.find(c("tx"))
         name = "" if name is None else " ".join(_points(name).values()) or name.findtext(c("v")) or ""
         for index, label in _point_labels(node).items():
-            if index in values and label != values[index]:
-                values[index] += f" ({label})"
+            if label != values.get(index):
+                values[index] = f"{values[index]} ({label})" if values.get(index) else label
         if values or categories:
             series.append((name or f"Series {len(series) + 1}", categories, values, _points(node.find(c("bubbleSize")))))
     if not series:
@@ -1590,19 +1590,26 @@ def newer_chart(root):
     return words(root.find("{*}chart/{*}title")), rows
 
 
+def _point_text(point):
+    text = " ".join("".join(" " if t.tag == a("br") else t.text or "" for t in paragraph.iter(a("t"), a("br"), m("t")))
+                    for paragraph in point.iter(a("p")))
+    return " ".join(text.split())
+
+
 def diagram_items(root):
     """(level, text) for each SmartArt node, in the order its outline shows them."""
-    texts, order = {}, []
+    texts, order, arrows = {}, [], {}
     for point in root.iter(dgm("pt")):
         if point.get("type", "node") in {"node", "asst"}:
-            text = " ".join("".join((t.text or "") if t.tag == a("t") else " " for t in paragraph.iter(a("t"), a("br")))
-                            for paragraph in point.iter(a("p")))
-            texts[point.get("modelId")] = " ".join(text.split())
+            texts[point.get("modelId")] = _point_text(point)
             order.append(point.get("modelId"))
+        elif point.get("type") == "sibTrans" and not _point_text(point).isdecimal():
+            arrows[point.get("modelId")] = _point_text(point)
     children = {}
     for link in root.iter(dgm("cxn")):
         if link.get("type", "parOf") == "parOf":
             children.setdefault(link.get("srcId"), []).append((_int(link.get("srcOrd")), link.get("destId")))
+            arrows[link.get("destId")] = arrows.get(link.get("sibTransId"))
     items, seen = [], set()
 
     def visit(node, level):
@@ -1613,6 +1620,8 @@ def diagram_items(root):
             items.append((level, texts[node]))
         for _, child in sorted(children.get(node, []), key=lambda entry: entry[0]):
             visit(child, level + bool(texts[node]))
+        if arrows.get(node):  # what stands at the arrow to the next one
+            items.append((level, arrows[node]))
 
     for point in root.iter(dgm("pt")):
         if point.get("type") == "doc":

@@ -370,7 +370,8 @@ class SemanticOfficeConverter:
                 if url_scheme(relation.target_ref) in {"http", "https"}:
                     writer.warn(REMOTE_PICTURE)
                 return picture_link(shape._element._nvXxPr.cNvPr.get("descr"), relation.target_ref)
-            return images.add(data, mime or "image/png", shape._element._nvXxPr.cNvPr.get("descr") or shape.name)
+            words = shape._element._nvXxPr.cNvPr
+            return images.add(data, mime or "image/png", words.get("descr") or words.get("title") or shape.name)
 
         def equation(node):
             return _hold("OFFICEINLINE", equation_markdown(node)[0], held)
@@ -379,11 +380,12 @@ class SemanticOfficeConverter:
         # A slide shows the results of a sheet, never its formulas.
         objects = Objects(replace(self.options, spreadsheet_view="cached"))
         writer = SlideWriter(deck, picture, equation, objects)
-        sections = []
+        sections, names = [], writer.sections()
         for number, slide in enumerate(deck.slides, 1):
             markdown, notices = _to_markdown(BeautifulSoup(writer.slide(slide), "html.parser"), held, brackets=True)
             writer.slide_comments(slide, number)
-            sections.append(f"<!-- Slide number: {number} -->\n{markdown}".rstrip())
+            name = f"<!-- Section: {html.escape(names[number]).replace('--', '—')} -->\n" if number in names else ""
+            sections.append(f"{name}<!-- Slide number: {number} -->\n{markdown}".rstrip())
             for notice in notices:
                 writer.warn(notice)
             progress.report(number, len(deck.slides))
