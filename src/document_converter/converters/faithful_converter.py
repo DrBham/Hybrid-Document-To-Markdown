@@ -7,13 +7,11 @@ from collections import Counter
 from pathlib import Path
 
 from ..core import progress
-from ..core.encoding import declared_encoding, decode_text
+from ..core.encoding import XML_ENCODING, declared_encoding, decode_text
 from ..core.models import ConversionResult
 from ..core.options import ConversionOptions
 from ..core.serialization import escape_active, escape_line_start, fenced, inline_text, table
 from . import plain_text
-
-XML_ENCODING = re.compile(rb"^(?:\xef\xbb\xbf)?<\?xml[^>]*?encoding\s*=\s*[\"']([A-Za-z0-9_.:-]+)")
 
 
 def guess_delimiter(text: str) -> tuple[str, bool]:

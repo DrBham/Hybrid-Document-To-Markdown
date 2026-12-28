@@ -3,6 +3,7 @@ import codecs
 import re
 
 DEFAULT_ENCODING = "utf-8-sig"
+XML_ENCODING = re.compile(rb"^(?:\xef\xbb\xbf)?<\?xml[^>]*?encoding\s*=\s*[\"']([A-Za-z0-9_.:-]+)")
 # Guesses worth trusting: scripts whose bytes look nothing like Western European
 # text. Old Latin code pages are guessed unreliably on short files.
 _DISTINCT_GUESSES = {
