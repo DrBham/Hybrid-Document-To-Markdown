@@ -1098,17 +1098,38 @@ def _run(text):
 
 
 def _link_shapes(root, relations, listed):
-    """The address of a link on a text box or another shape stands after its words; mammoth reads only those of pictures."""
+    """The address of a link on a text box or another shape stands after its words; mammoth reads only those of new pictures."""
     links = {key: target for key, _, target, inside in relations if not inside}
-    for node in reversed(list(root.iter(w("drawing"), w("pict")))):  # what stands in a box first
+    around, codes = {}, []  # the address of the link in the text that a drawing stands in; the codes of the open fields
+    _simplify_link_fields(root)
+    for node in root.iter(w("fldChar"), w("instrText"), w("drawing"), w("pict")):
+        kind = node.get(w("fldCharType"))
+        if kind == "begin":
+            codes.append("")
+        elif codes and kind == "end":
+            codes.pop()
+        elif codes and node.tag == w("instrText"):
+            codes[-1] += node.text or ""
+        elif node.tag in {w("drawing"), w("pict")}:
+            holder = next(node.iterancestors(w("hyperlink"), w("txbxContent")), node)
+            field = re.fullmatch(r'\s*HYPERLINK "(.*)"\s*', codes[-1]) if codes else None
+            around[node] = links.get(holder.get(f"{{{RELATION}}}id")) if holder.tag == w("hyperlink") else field and field[1]
+    for node in reversed(list(around)):  # what stands in a box first
         found = [part.attrib.pop("href") for part in node.iter() if isinstance(part.tag, str) and part.tag.startswith(V) and part.get("href")]
-        if listed or node.find(f".//{a('graphicData')}/{PIC}pic") is None:
+        picture = node.find(f".//{a('graphicData')}/{PIC}pic") is not None
+        if listed or not picture:
             for link in list(node.iter(a("hlinkClick"))):
                 found.append(links.get(link.get(f"{{{RELATION}}}id")) or "")
                 link.getparent().remove(link)
         run, box = next(node.iterancestors(w("r")), None), next(node.iter(w("txbxContent")), None)
+        picture = picture or listed and next(node.iter(a("blip"), V + "imagedata"), None) is not None
+        if around[node] and box is None:
+            found = [] if picture else [around[node]]  # the link stays with a picture, but mammoth takes others out of it
         for address in dict.fromkeys(quote(address.strip(), safe=":/?#@!$&*+,;=%~'()") for address in found):
             if run is None or url_scheme(address) not in {"http", "https", "mailto"}:
+                continue
+            if around[node] and box is None:
+                run.addnext(_run(f" {address} " if listed else address))
                 continue
             line = etree.Element(w("p"))
             for kind in ("begin", "", "separate", None, "end"):
@@ -1753,7 +1774,8 @@ def _name_linked_pictures(part, name, archive, names):
 def _description(picture):
     drawing = next((parent for parent in picture.iterancestors() if parent.tag in {w("drawing"), w("pict")}), picture)
     described = next(drawing.iter(f"{{{WP}}}docPr"), None)
-    alt = " ".join(without_path((picture.getparent().get("alt") if described is None else described.get("descr")) or "").split())
+    alt = picture.getparent().get("alt") if described is None else described.get("descr") or described.get("title")
+    alt = " ".join(without_path(alt or "").split())
     return alt if _meaningful_alt(alt) else ""
 
 

@@ -203,6 +203,9 @@ PLACES = {
     "text box of an old file with a link": (
         p(r("a"), '<w:r><w:pict><v:shape href="https://a.org/&quot;&gt;&lt;img&gt;"><v:textbox><w:txbxContent>', p(r("KATA")), "</w:txbxContent></v:textbox></v:shape></w:pict></w:r>"),
         {}, "a\n\nKATA\n\n<https://a.org/%22%3E%3Cimg%3E>"),
+    "picture of an old file in a link": (
+        p(r("a"), field('HYPERLINK "https://a.org/x"', '<w:r><w:pict><v:shape href="https://a.org/x" alt="KATA"><v:imagedata r:id="img"/></v:shape></w:pict></w:r>'), r("b")),
+        {}, "a<https://a.org/x>b\n\n![KATA]["),
     "picture whose link leads nowhere": (p(r("KATA "), linked(PICTURE)), {}, "KATA ![Word document image]["),
     "picture beside an empty box": (
         p(alternate(inline("<wps:wsp><wps:txbx><w:txbxContent><w:p/></w:txbxContent></wps:txbx></wps:wsp>"),
