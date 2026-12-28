@@ -8,6 +8,7 @@ import posixpath
 import re
 import unicodedata
 import zlib
+from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -593,15 +594,21 @@ def _latex(node):
     return oMath2Latex(element).latex.strip()
 
 
+_LETTER = re.compile("[A-Za-z0-9]")
+
+
 def equation_markdown(node):
     """(Markdown, True) for an equation, or (its plain text, False) when LaTeX is not possible."""
     display = node.tag == m("oMathPara")
+    node = deepcopy(node)  # with its tracked changes accepted
+    etree.strip_elements(node, w("del"), w("moveFrom"), with_tail=False)
+    etree.strip_tags(node, w("ins"), w("moveTo"))
     parts = node.findall(m("oMath")) if display else [node]
     try:
         latex = " \\\\ ".join(filter(None, (_latex(part) for part in parts)))
     except Exception:
         latex = ""
-    if latex:
+    if latex and not Counter(_LETTER.findall(_equation_text(node))) - Counter(_LETTER.findall(latex)):  # nothing is lost
         latex = latex.replace("<", "\\lt ").replace("](", "]{}(")  # "a<b" could open an HTML tag, "[a](b)" be a link
         return ("$$" + latex + "$$") if display else ("$" + latex + "$"), True
     fallback = " ".join(_equation_text(node).replace("`", "'").split())

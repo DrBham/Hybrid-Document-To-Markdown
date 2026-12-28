@@ -3,7 +3,8 @@
 Taken from Microsoft MarkItDown 0.1.9 (MIT, Copyright (c) Microsoft Corporation), which adapted it
 from dwml (Apache-2.0, https://github.com/xiilei/dwml). Importing MarkItDown itself would load its
 file-type model and ONNX Runtime for every converted file. Changes here: both files joined, the
-unused loaders left out. See THIRD_PARTY_NOTICES.md.
+unused loaders left out, and nothing dropped any more from scripts before a letter, boxes, phantoms,
+brackets with several parts, and runs with several texts. See THIRD_PARTY_NOTICES.md.
 """
 
 CHARS = ("{", "}", "_", "^", "#", "&", "$", "%", "~")
@@ -372,7 +373,7 @@ class Tag2Method(object):
 class Pr(Tag2Method):
     text = ""
 
-    __val_tags = ("chr", "pos", "begChr", "endChr", "type")
+    __val_tags = ("chr", "pos", "begChr", "sepChr", "endChr", "type", "show")
 
     __innerdict = None  # can't use the __dict__
 
@@ -407,8 +408,10 @@ class Pr(Tag2Method):
         "chr": do_common,
         "pos": do_common,
         "begChr": do_common,
+        "sepChr": do_common,
         "endChr": do_common,
         "type": do_common,
+        "show": do_common,
     }
 
 
@@ -467,22 +470,35 @@ class oMath2Latex(Tag2Method):
         """
         the delimiter object
         """
-        c_dict = self.process_children_dict(elm)
-        pr = c_dict["dPr"]
+        children = list(self.process_children_list(elm))
+        pr = next(t for stag, t, _ in children if stag == "dPr")
         null = D_DEFAULT.get("null")
+        between = escape_latex(get_char(pr.sepChr, default="|", store=T))
         s_val = get_char(pr.begChr, default=D_DEFAULT.get("left"), store=T)
         e_val = get_char(pr.endChr, default=D_DEFAULT.get("right"), store=T)
         return pr.text + D.format(
             left=null if not s_val else escape_latex(s_val),
-            text=c_dict["e"],
+            text=between.join(t for stag, t, _ in children if stag == "e"),
             right=null if not e_val else escape_latex(e_val),
         )
 
     def do_spre(self, elm):
         """
-        the Pre-Sub-Superscript object -- Not support yet
+        the Pre-Sub-Superscript object
         """
-        pass
+        c_dict = self.process_children_dict(elm)
+        return "{}" + c_dict.get("sub", "") + c_dict.get("sup", "") + c_dict["e"]
+
+    def do_borderbox(self, elm):
+        return "\\boxed{{{0}}}".format(self.process_children(elm, include=("e",)))
+
+    def do_phant(self, elm):
+        """
+        the phantom object: it takes the room of its content, and shows it unless "show" is off
+        """
+        c_dict = self.process_children_dict(elm)
+        hidden = "phantPr" in c_dict and c_dict["phantPr"].show in ("0", "off", "false")
+        return "\\phantom{{{0}}}".format(c_dict["e"]) if hidden else c_dict["e"]
 
     def do_sub(self, elm):
         text = self.process_children(elm)
@@ -630,7 +646,7 @@ class oMath2Latex(Tag2Method):
         @todo \text (latex pure text support)
         """
         _str = []
-        for s in elm.findtext("./{0}t".format(OMML_NS)) or "":
+        for s in BLANK.join(t.text or BLANK for t in elm.findall("./{0}t".format(OMML_NS))):
             # s = s if isinstance(s,unicode) else unicode(s,'utf-8')
             _str.append(self._t_dict.get(s, s))
         return escape_latex(BLANK.join(_str))
@@ -654,4 +670,7 @@ class oMath2Latex(Tag2Method):
         "m": do_m,
         "mr": do_mr,
         "nary": do_nary,
+        "sPre": do_spre,
+        "borderBox": do_borderbox,
+        "phant": do_phant,
     }

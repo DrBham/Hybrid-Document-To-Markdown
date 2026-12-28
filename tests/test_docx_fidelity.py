@@ -42,6 +42,37 @@ def test_inline_and_display_equations_become_latex(tmp_path):
     assert "HDMMATH" not in result.markdown
 
 
+def part(tag, value):
+    return f"<m:{tag}>{text(value)}</m:{tag}>"
+
+
+INSERTED = '<w:ins xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" w:id="1" w:author="a">'
+
+
+@pytest.mark.parametrize(("body", "latex"), [
+    (f"<m:sPre>{part('sub', '6')}{part('sup', '14')}{part('e', 'C')}</m:sPre>", "{}_{6}^{14}C"),
+    (f"<m:borderBox>{part('e', 'x=2')}</m:borderBox>", r"\boxed{x=2}"),
+    (f"<m:phant>{part('e', 'x')}</m:phant>", "x"),
+    (f'<m:phant><m:phantPr><m:show m:val="0"/></m:phantPr>{part("e", "x")}</m:phant>', r"\phantom{x}"),
+    (f"<m:d>{part('e', 'A')}{part('e', 'B')}</m:d>", r"\left(A|B\right)"),
+    (f'<m:d><m:dPr><m:sepChr m:val=","/></m:dPr>{part("e", "a")}{part("e", "b")}{part("e", "c")}</m:d>', r"\left(a,b,c\right)"),
+    ("<m:r><m:t>a</m:t><m:t>b</m:t></m:r>", "ab"),
+    (f"{INSERTED}{text('n')}</w:ins>{INSERTED.replace('w:ins', 'w:del')}{text('o')}</w:del>", "n"),
+], ids=["scripts before", "box", "phantom shown", "phantom hidden", "bar in brackets", "commas in brackets", "two texts", "tracked change"])
+def test_no_part_of_an_equation_is_lost(tmp_path, body, latex):
+    document = Document()
+    add_math(document.add_paragraph("Is "), text("y=") + body)
+    result = convert(document, tmp_path / "parts.docx")
+    assert f"$y={latex}$" in result.markdown and not any("LaTeX" in warning for warning in result.warnings)
+
+
+def test_an_equation_with_an_unknown_part_becomes_text(tmp_path):
+    document = Document()
+    add_math(document.add_paragraph(), f"{text('x=')}<m:new><m:e>{text('17')}</m:e></m:new>")
+    result = convert(document, tmp_path / "unknown.docx")
+    assert "`x=17`" in result.markdown and any("LaTeX" in warning for warning in result.warnings)
+
+
 def test_unconvertible_equation_keeps_plain_text(tmp_path, monkeypatch):
     from document_converter.converters import docx_structure
 

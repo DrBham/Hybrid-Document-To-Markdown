@@ -111,8 +111,8 @@ def test_the_web_page_in_an_outlook_mail(tmp_path):
 
 def test_text_never_becomes_active(tmp_path):
     text = convert(tmp_path, r"<script>a</script> [x](javascript:a)\par{\mmath{\*\moMath{\mr [x](javascript:a) <script>}}}\par"
-                             r"{\mmath{\*\moMath{\mr\line\line <script>}}}\par{\object{\*\objclass <script>}{\*\objdata 00}}\par").markdown
-    assert "`<script>`" in text  # an equation without a formula: code on one line
+                             r"{\mmath{\*\moMath{\mlimLow{\me{\mr\line\line <script>}}{\mlim{\mr x}}}}}\par{\object{\*\objclass <script>}{\*\objdata 00}}\par").markdown
+    assert "`<script>x`" in text  # an equation without a formula: code on one line
     assert not re.search(r"(?<![\\`])<script|(?<!\\)\]\(", text)
 
 

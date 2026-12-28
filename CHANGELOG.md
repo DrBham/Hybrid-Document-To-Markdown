@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Word and PowerPoint equations keep every part. Scripts before a letter (as in carbon-14), boxed formulas, phantoms,
+  brackets with more than one part, such as P(A|B), and tracked changes inside an equation were lost without a note.
+- An equation that cannot be written as LaTeX in full is now written as plain text, with a note.
+- The app starts when an unused Windows DLL, such as `EdgeAngle.dll` or `dpnet.dll`, lies beside it.
+
 ## 0.1.0-beta.9 — Bug hunt
 
 A bug hunt and penetration test after beta.8 found 87 problems. This version fixes them. In beta.8, press **Update** to get it.
