@@ -11,7 +11,6 @@ from ..embedded_media.pictures import MAX_UNZIPPED_BYTES, as_png
 from .excel_formulas import ERRORS, Unreadable, formula_text, plain_name, sheet_prefix
 from .legacy_excel import BROKEN, FORMATS, VISIBLE, Book, Sheet, font_parts, rich_text
 from .office_package import DAMAGED, LOCKED
-from .xlsb_workbook import rk_number
 
 _BOF = {0x009, 0x209, 0x409, 0x809}
 _CODE_PAGES = {367: "ascii", 1200: "utf-16-le", 10000: "mac-roman", 32768: "mac-roman", 32769: "cp1252"}
@@ -21,6 +20,15 @@ _PASSWORD = "VelvetSweatshop"  # Excel tries it before it asks: files that are o
 _PLAIN_RECORDS = {0x809, 0x2F, 0xE1, 0x194, 0x195, 0x196, 0x138}  # never encrypted
 _CHART, _NOTE = 5, 0x19
 _AXES = {3: 0, 2: 1, 7: 2}  # category, value, series axis: the order of an .xlsx chart
+
+
+def rk_number(raw):
+    """A number squeezed into 30 bits: a whole number or the top of a double, maybe times 100."""
+    if raw & 2:
+        value = (raw - (raw >> 31 << 32)) >> 2
+    else:
+        value = unpack_from("<d", bytes(4) + (raw & 0xFFFFFFFC).to_bytes(4, "little"))[0]
+    return value / 100 if raw & 1 else value
 
 
 def _records(data, position=0):

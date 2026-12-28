@@ -27,20 +27,16 @@ def _reader(kind):
         from ..converters.open_text import odf_to_html as read
     elif kind == ".ods":
         from ..converters.open_sheets import ods_to_xlsx as read
-    elif kind in {".doc", ".dot"}:
+    elif kind == ".doc":
         from ..converters.legacy_word import doc_to_html as read
-    elif kind in {".ppt", ".pps", ".pot"}:
+    elif kind in {".ppt", ".pps"}:
         from ..converters.legacy_powerpoint import ppt_to_html as read
-    elif kind in {".xls", ".xlt", ".xlsb"}:
+    elif kind == ".xls":
         from ..converters.legacy_excel import workbook_to_xlsx as read
     elif kind == ".rtf":
         from ..converters.rich_text import rtf_to_html as read
     elif kind in {".eml", ".msg", ".mht", ".mhtml"}:
         from ..converters.mail import mail_to_html as read
-    elif kind == ".ipynb":
-        from ..converters.notebook import notebook_to_html as read
-    elif kind == ".fb2":
-        from ..converters.fiction_book import fb2_to_html as read
     else:
         read = None
     return read

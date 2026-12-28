@@ -6,7 +6,7 @@
 
 A Windows desktop app that turns Word, PDF, Excel, PowerPoint, mail, scans, and other files into Markdown text, on your own computer.
 
-[![Tests](https://img.shields.io/badge/tests-1571%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
+[![Tests](https://img.shields.io/badge/tests-1532%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
 [![Python](https://img.shields.io/badge/python-3.13-3776AB?style=flat-square&logo=python&logoColor=white)](#-run-from-source)
 [![PySide6](https://img.shields.io/badge/PySide6-6.12-41CD52?style=flat-square&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Release](https://img.shields.io/github/v/release/DrBham/Hybrid-Document-To-Markdown?include_prereleases&style=flat-square&color=B59A68)](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases)
@@ -25,7 +25,7 @@ The app turns a document, such as a Word report or a scanned letter, into a Mark
 
 ## ✨ Features
 
-- Reads files with 50 different extensions, from Word, PDF, Excel, and PowerPoint to e-mail, e-books, and Office files from the 1990s. Microsoft Office is not needed.
+- Reads files with 38 different extensions, from Word, PDF, Excel, and PowerPoint to e-mail, e-books, and Office files from the 1990s. Microsoft Office is not needed.
 - Reads printed text in scans and pictures offline. The picture stays in the result, so you can check the text against it.
 - Keeps headings, numbered lists, tables, footnotes, links, comments, and Word equations.
 - Converts files inside files, such as a sheet in a Word document or an attachment of a mail, up to 50 for each document.
@@ -143,17 +143,16 @@ To start over, click **Clear all**. Saved files stay in the output folder until 
 
 | Kind | File types | What carries over |
 |---|---|---|
-| Word | `.docx` `.docm` `.dotx` `.dotm` `.doc` `.dot` | Headings, list numbers, tables, equations, notes, comments, pictures |
+| Word | `.docx` `.docm` `.doc` | Headings, list numbers, tables, equations, notes, comments, pictures |
 | PDF | `.pdf` | Text in reading order, tables, links, form values, comments, pictures, printed text of scanned pages |
-| PowerPoint | `.pptx` `.pptm` `.ppsx` `.ppsm` `.potx` `.potm` `.ppt` `.pps` `.pot` | Slide text, nested lists, tables, speaker notes, chart data, pictures |
-| Excel | `.xlsx` `.xlsm` `.xltx` `.xltm` `.xlsb` `.xls` `.xlt` | Cells as Excel shows them, formulas, links, comments, pictures |
+| PowerPoint | `.pptx` `.pptm` `.ppsx` `.ppsm` `.ppt` `.pps` | Slide text, nested lists, tables, speaker notes, chart data, pictures |
+| Excel | `.xlsx` `.xlsm` `.xls` | Cells as Excel shows them, formulas, links, comments, pictures |
 | OpenDocument | `.odt` `.ods` `.odp` | The same as Word, Excel, and PowerPoint |
 | Rich text | `.rtf` | Text, headings, lists, tables, notes, pictures |
 | Web pages | `.html` `.htm` `.xhtml` `.mht` `.mhtml` | Text, headings, lists, tables, links, code |
 | E-mail | `.eml` `.msg` | Subject, sender, recipients, date, text, and attachments of the kinds in this table |
-| E-books | `.epub` `.fb2` | Chapters, notes, pictures |
+| E-books | `.epub` | Chapters, notes, pictures |
 | Scans and pictures | `.png` `.jpg` `.jpeg` `.tif` `.tiff` `.bmp` `.webp` `.gif` | The printed text and the picture |
-| Notebooks | `.ipynb` | Text, code, and saved results |
 | Text and tables | `.txt` `.csv` `.tsv` | The same words; line breaks and columns stay, and tables become Markdown tables |
 | Data | `.json` `.xml` | The content as it is, in a code block |
 
@@ -289,7 +288,7 @@ flowchart LR
 
 Files convert in separate processes with a time limit and a memory limit, so a crash affects only the file being converted. Up to four files run side by side, depending on the processor and the free memory.
 
-Related formats share a path: `.doc`, `.rtf`, and `.odt` become a page like `.docx`, and `.xls`, `.xlsb`, and `.ods` become a plain `.xlsx` first. Word files use Mammoth and direct reading of the Word XML, slides use python-pptx, and PDF pages use pdfplumber and PDFium with separate code for columns and tables. ONNX Runtime runs two small PP-OCR models for text recognition.
+Related formats share a path: `.doc`, `.rtf`, and `.odt` become a page like `.docx`, and `.xls` and `.ods` become a plain `.xlsx` first. Word files use Mammoth and direct reading of the Word XML, slides use python-pptx, and PDF pages use pdfplumber and PDFium with separate code for columns and tables. ONNX Runtime runs two small PP-OCR models for text recognition.
 
 <details>
 <summary>Project structure</summary>
@@ -321,7 +320,7 @@ python -m pytest -q
 Expected last line, with the time your computer needs:
 
 ```text
-1571 passed
+1532 passed
 ```
 
 The benchmark converts a generated set of files in fresh processes and exits with an error if any check fails:
@@ -335,10 +334,9 @@ Results on public files that are not in this repository, recorded in December 20
 | Files | Result |
 |---|---|
 | 629 Word 97-2003 and older | 615 converted, 13 damaged or locked ones refused with a message, 1 was an Excel file with a wrong name |
-| 656 Excel 97-2003 and older, and `.xlsb` | 629 converted, the others refused with a message |
+| 639 Excel 97-2003 and older | 618 converted, the others refused with a message |
 | 390 PowerPoint 97-2003 | 357 converted, the others refused with a message |
 | 238 mails and web archives | 237 converted |
-| 60 notebooks and FictionBook files | All converted |
 | 1,187 PDF files | The same Markdown as before in half of the processor time (316 s instead of 619 s) |
 
 <details>
@@ -394,7 +392,6 @@ Bug reports, ideas, and code are welcome.
 | Markdown (`.md`) | A plain-text format that marks headings, lists, and tables with simple signs such as `#` and `-`. |
 | Text recognition (OCR) | Reading the letters in a picture of a page and writing them as text. |
 | OpenDocument | The file formats of LibreOffice and OpenOffice. |
-| Notebook (Jupyter) | A file that mixes text, program code, and results, used for work with data. |
 | CSV | A table saved as plain text, with a comma or another sign between the columns. |
 | LaTeX | A way to write formulas as text, such as `\frac{a}{b}` for a fraction. The app writes Word equations this way. |
 | Zip | One file that holds a whole folder. Windows opens it with a right-click and **Extract All**. |

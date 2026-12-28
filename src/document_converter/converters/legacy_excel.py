@@ -1,4 +1,4 @@
-"""Rewrite Excel 97-2003, .xlsb and XML Spreadsheet 2003 workbooks as a plain .xlsx, which the .xlsx path then reads."""
+"""Rewrite Excel 97-2003 and XML Spreadsheet 2003 workbooks as a plain .xlsx, which the .xlsx path then reads."""
 from datetime import datetime
 from io import BytesIO
 from itertools import zip_longest
@@ -24,7 +24,7 @@ FORMATS = {**BUILTIN_FORMATS, **dict.fromkeys((*range(27, 32), 36, *range(50, 59
 MAX_HIDDEN_ROWS = 100_000
 MAX_LINK_STEPS = 5_000_000  # cells looked at to find those a link covers
 VISIBLE, HIDDEN, VERY_HIDDEN = 0, 1, 2
-RAISED, LOWERED, STRUCK = 1, 2, 8  # as in the font records of .xls and .xlsb
+RAISED, LOWERED, STRUCK = 1, 2, 8  # as in the font records of .xls
 BROKEN = (LookupError, ValueError, OverflowError, TypeError, ArithmeticError)  # what damaged bytes raise, with struct.error
 _CONTROL = re.compile(r"[\0-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 
@@ -105,8 +105,7 @@ class Book:
             try:
                 relative = tokens[:1] == b"\x01"  # the formula stands at another cell
                 if relative:
-                    anchor = (int.from_bytes(tokens[1:5], "little"), int.from_bytes(extra[:4], "little")) if self.version == 12 \
-                        else (int.from_bytes(tokens[1:3], "little"), int.from_bytes(tokens[3:5], "little"))
+                    anchor = int.from_bytes(tokens[1:3], "little"), int.from_bytes(tokens[3:5], "little")
                     if anchor in arrays:
                         if anchor != cell:
                             continue
@@ -128,10 +127,7 @@ def workbook_to_xlsx(source, folder, options):
     """Write ``workbook.xlsx`` into ``folder``; see router._reader for the contract."""
     with source.open("rb") as stream:
         head = stream.read(4)
-    if head.startswith(b"PK"):
-        from .xlsb_workbook import XlsbBook
-        book = XlsbBook(source, options)
-    elif head.startswith(b"\xd0\xcf\x11\xe0") or head[:1] == b"\x09" and head[1:2] in b"\0\2\4\x08":
+    if head.startswith(b"\xd0\xcf\x11\xe0") or head[:1] == b"\x09" and head[1:2] in b"\0\2\4\x08":
         from .biff_workbook import BiffBook
         book = BiffBook(source, options)
     else:

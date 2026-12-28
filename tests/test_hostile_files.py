@@ -2,7 +2,6 @@
 import base64
 import html
 import io
-import json
 import re
 import struct
 import time
@@ -274,9 +273,6 @@ def test_sheet_and_part_names(tmp_path):
 def test_a_malformed_address_costs_only_the_link(tmp_path):
     body = '<text:p>Isi <text:a xlink:href="http://[x">tautan</text:a></text:p>'
     assert "Isi tautan" in convert(opened(tmp_path, "a.odt", "text", body)).markdown
-    book = ('<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink"><body><section>'
-            '<p>Isi</p><image l:href="http://[x"/></section></body></FictionBook>')
-    assert "Isi" in convert(write(tmp_path, "a.fb2", book)).markdown
     page = "MIME-Version: 1.0\nContent-Type: text/html\nContent-Location: http://[x\n\n<p>Isi <a href=b.html>tautan</a></p>"
     assert "Isi" in convert(write(tmp_path, "a.mht", page)).markdown
 
@@ -548,35 +544,6 @@ def test_attached_text_is_not_escaped_twice(tmp_path):
     assert r"\<javascript:" in markdown and active(markdown) == []
 
 
-@pytest.mark.parametrize("formula", ["$x ![a](https://t.example/p.png)$", "$x <javascript:alert(1)>$", "$$x <file:///C:/x>$$",
-                                     "`$![a](https://t.example/p.png)$`"])
-def test_formulas_of_a_notebook_hold_nothing_active(tmp_path, formula):
-    assert active(notebook(tmp_path, formula).replace("`", "")) == []
-    assert notebook(tmp_path, "`std::vector<std::string> | $x`") == "`std::vector<std::string> | $x`"
-
-
-def notebook(tmp_path, *cells):
-    return convert(write(tmp_path, "a.ipynb", json.dumps({"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": [
-        {"cell_type": "markdown", "metadata": {}, "source": cell} for cell in cells]}))).markdown
-
-
-@pytest.mark.parametrize("cell, expected", [
-    ("[![b](https://i.e/p.png)](https://e.org) x", "[b](https://e.org) ([Picture](https://i.e/p.png)) x"),
-    ("![](https://i.e/p.png)", "[Picture](https://i.e/p.png)"),
-    ("[ ![b](//i.e/p.png)", "[ b ([Picture](//i.e/p.png))"),
-    ("[![b][i]][l] ![i]\n\n[i]: https://i.e/p.png\n[l]: https://e.org",
-     "[b][l] ([Picture][i]) [i]\n\n[i]: https://i.e/p.png\n[l]: https://e.org"),
-    ("![b](img/p.png) [![b](img/p.png)](https://e.org)", "![b](img/p.png) [![b](img/p.png)](https://e.org)"),
-    ("![b](\\\\\\\\host\\share\\p.png)", "![b\\](\\\\\\\\host\\share\\p.png)"),
-])
-def test_pictures_of_a_notebook_are_not_loaded(tmp_path, cell, expected):
-    assert notebook(tmp_path, cell) == expected
-
-
-def test_a_notebook_cell_cannot_name_the_picture_of_another(tmp_path):
-    assert notebook(tmp_path, "![b][i]", "[i]: https://i.e/p.png").startswith("!\\[b][i]")
-
-
 @pytest.mark.parametrize("sign", ["\x01", "\x7f", "\0", "\x0c"])
 def test_removed_control_characters_join_nothing(tmp_path, sign):
     texts = [text.replace("@", sign) for text in (
@@ -717,9 +684,7 @@ def test_formulas_follow_and_load_nothing(tmp_path, formula):
     document.add_paragraph("m ")._p.append(parse_xml(f"<m:oMath {WORD}><m:r><m:t>{html.escape(formula)}</m:t></m:r></m:oMath>"))
     document.add_table(1, 1).cell(0, 0).text = f"${formula}$"
     document.save(tmp_path / "a.docx")
-    notebook = {"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": [
-        {"cell_type": "markdown", "metadata": {}, "source": "\\begin{align}" + formula + "\\end{align}"}]}
-    for path in (tmp_path / "a.docx", write(tmp_path, "a.txt", f"a $${formula}$$ b"), write(tmp_path, "a.ipynb", json.dumps(notebook)),
+    for path in (tmp_path / "a.docx", write(tmp_path, "a.txt", f"a $${formula}$$ b"),
                  write(tmp_path, "a.html", f"<p>a \\({html.escape(formula)}\\) b</p>")):
         markdown = convert(path).markdown
         assert "x" in markdown and not re.search(
@@ -746,14 +711,6 @@ def test_a_document_that_holds_a_mark_of_ours_is_not_refused(tmp_path, mark):
 # Found by the hunt after 0.1.0-beta.8 -------------------------------------------------
 
 
-def cells(*sources, output=None):
-    found = [{"cell_type": "markdown", "metadata": {}, "source": source} for source in sources]
-    if output:
-        found.append({"cell_type": "code", "metadata": {}, "execution_count": 1, "source": "x", "outputs": [
-            {"output_type": "display_data", "metadata": {}, "data": {"text/html": output}}]})
-    return json.dumps({"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": found})
-
-
 def test_code_and_addresses_without_attacks_stay_readable():
     code = "`https://a.example/x` and `a` [https://a.example](<https://a.example>)`b`"
     assert escape_behind_addresses(code) == code
@@ -767,34 +724,15 @@ def test_code_with_line_breaks_stays_code(tmp_path, page):
     assert not active(markdown) and "onerror" in markdown
 
 
-@pytest.mark.parametrize("sources", [
-    ["[docs]: https://t.example/\n<br>\nuse \\" + IMAGE], ["`" + IMAGE + "\n`| a | b |\n|---|---|"], ["![`" + IMAGE + "`  `"],
-    ["https://a.example/`" + IMAGE + "`"]])
-def test_notebook_text_is_safe_where_viewers_disagree(tmp_path, sources):
-    markdown = convert(write(tmp_path, "a.ipynb", cells(*sources))).markdown
-    assert not re.search(r"(?<!\\)<img", markdown), markdown
-    assert "/\n<br>" not in markdown
-
-
-@pytest.mark.parametrize("notebook", [
-    cells("[r]: https://t.example/p.png", "<div>![photo][r]</div>"), cells("[r]: https://t.example/p.png", output="<b>![r]</b>"),
-    cells("text\n[r]: a.png\n\n- [r]: https://t.example/p.png\n\n![r]"), cells("[r]:\nhttps://t.example/p.png\n\n![r]"),
-    cells("[r]: <https://t.example/p.png>\n\n![r]")])
-def test_notebook_pictures_by_name_do_not_load(tmp_path, notebook):
-    markdown = convert(write(tmp_path, "a.ipynb", notebook)).markdown
-    assert not re.search(r"(?<!\\)!\[", markdown), markdown
-
-
 @pytest.mark.parametrize("style", ["background:url(https://t.example/a)", "background:u\\72l(https://t.example/a)",
                                    "background:image-set('https://t.example/a' 1x)"])
 def test_pictures_inside_a_page_are_cleaned(tmp_path, style):
     drawing = f'<svg xmlns="http://www.w3.org/2000/svg" style="{style}"><script>alert(1)</script><style>a{{{style}}}</style><path d="M0 0"/></svg>'
     address = "data:image/svg+xml;base64," + base64.b64encode(drawing.encode()).decode()
-    for name, content in (("a.html", f'<p>x</p><img src="{address}">'), ("a.ipynb", cells(f"![a]({address})", f'<img src="{address}">'))):
-        kept = re.findall(r"data:image/svg\+xml;base64,([\w+/=]+)", convert(write(tmp_path, name, content)).markdown)
-        assert kept
-        for data in map(base64.b64decode, kept):
-            assert b"path" in data and b"script" not in data and b"t.example" not in data
+    kept = re.findall(r"data:image/svg\+xml;base64,([\w+/=]+)", convert(write(tmp_path, "a.html", f'<p>x</p><img src="{address}">')).markdown)
+    assert kept
+    for data in map(base64.b64decode, kept):
+        assert b"path" in data and b"script" not in data and b"t.example" not in data
 
 
 def test_a_drawing_that_names_a_picture_on_the_web_is_plain_code(tmp_path):

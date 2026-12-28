@@ -38,19 +38,27 @@ def rewrite(source, target, change):
             new.writestr(name, change(name, old.read(name)))
 
 
-def test_macro_and_template_office_files_convert_like_the_plain_type(tmp_path):
+def test_a_macro_file_converts_like_the_plain_type(tmp_path):
     plain = tmp_path / "x.docx"
     document = Document()
     document.add_heading("Plan", 1)
     document.save(plain)
-    for suffix, kind in ((".docm", b"application/vnd.ms-word.document.macroEnabled.main+xml"),
-                         (".dotx", b"application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml")):
-        variant = tmp_path / ("x" + suffix)
-        rewrite(plain, variant, lambda name, data: data.replace(
-            b"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml", kind))
-        result = convert(variant)
-        assert result.markdown.startswith("# Plan")
-        assert result.source_format == suffix[1:] and result.source_path == variant
+    variant = tmp_path / "x.docm"
+    rewrite(plain, variant, lambda name, data: data.replace(
+        b"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+        b"application/vnd.ms-word.document.macroEnabled.main+xml"))
+    result = convert(variant)
+    assert result.markdown.startswith("# Plan")
+    assert result.source_format == "docm" and result.source_path == variant
+
+
+def test_a_workbook_in_the_binary_format_is_refused_with_a_reason(tmp_path):
+    source = tmp_path / "x.xlsx"
+    with ZipFile(source, "w") as archive:
+        archive.writestr("[Content_Types].xml", "<Types/>")
+        archive.writestr("xl/workbook.bin", b"\x83\x01\0")
+    with pytest.raises(UnsupportedSource, match="not the type its extension says"):
+        convert(source)
 
 
 def test_strict_open_xml_workbook_converts(tmp_path):

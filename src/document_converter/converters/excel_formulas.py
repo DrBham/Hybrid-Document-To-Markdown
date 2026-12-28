@@ -1,4 +1,4 @@
-"""Turn the stored tokens of Excel formulas (.xls of every version and .xlsb) and R1C1 text back into A1 formulas."""
+"""Turn the stored tokens of Excel formulas (.xls of every version) and R1C1 text back into A1 formulas."""
 import re
 from struct import error, unpack_from
 
@@ -83,10 +83,10 @@ class _Shape:
 
     def __init__(self, version):
         self.version = version
-        self.rows, self.columns = {8: (65536, 256), 12: (1048576, 16384)}.get(version, (16384, 256))
-        self.cell = {8: 4, 12: 6}.get(version, 3)
+        self.rows, self.columns = 65536 if version == 8 else 16384, 256
+        self.cell = 4 if version == 8 else 3
         self.sheet = 14 if version in (5, 7) else 2
-        self.array, self.mem = {2: 6, 12: 14}.get(version, 7), 6 if version > 2 else 4
+        self.array, self.mem = (7, 6) if version > 2 else (6, 4)
 
     def corners(self, data, position, area):
         """(row, column, relative row, relative column) of the first and, for an area, the last cell."""
@@ -95,12 +95,12 @@ class _Shape:
             rows = unpack_from(f"<{count}H", data, position)
             columns = unpack_from(f"<{count}B", data, position + 2 * count)
             return [(row & 0x3FFF, column, row >> 15, row >> 14 & 1) for row, column in zip(rows, columns)]
-        rows = unpack_from("<" + ("H" if self.version == 8 else "I") * count, data, position)
-        columns = unpack_from(f"<{count}H", data, position + (2 if self.version == 8 else 4) * count)
+        rows = unpack_from(f"<{count}H", data, position)
+        columns = unpack_from(f"<{count}H", data, position + 2 * count)
         return [(row, column & 0x3FFF, column >> 15, column >> 14 & 1) for row, column in zip(rows, columns)]
 
 
-_SHAPES = {version: _Shape(version) for version in (2, 3, 4, 5, 7, 8, 12)}
+_SHAPES = {version: _Shape(version) for version in (2, 3, 4, 5, 7, 8)}
 
 
 def _address(shape, corners, base=None):
@@ -127,21 +127,15 @@ def _wrapped(operand, rank):
 
 def _array(shape, extra, position, text):
     """An array constant from the data behind the tokens, and where that data ends."""
-    if shape.version == 12:
-        columns, rows = unpack_from("<II", extra, position)
-        position += 8
-    else:
-        columns, rows = unpack_from("<BH", extra, position)
-        columns, rows, position = columns + 1 if shape.version == 8 else columns or 256, rows + 1, position + 3
+    columns, rows = unpack_from("<BH", extra, position)
+    columns, rows, position = columns + 1 if shape.version == 8 else columns or 256, rows + 1, position + 3
     if columns * rows > 65536:
         raise Unreadable
     lines = []
     for _ in range(rows):
         line = []
         for _ in range(columns):
-            # .xlsb counts the kinds number, text, truth value, error from 0; .xls as 1, 2, 4, 16 with 0 for an empty one.
-            kind, size = extra[position], 8
-            kind = {0: 1, 1: 2, 2: 4, 4: 16}.get(kind) if shape.version == 12 else kind
+            kind, size = extra[position], 8  # number, text, truth value, error: 1, 2, 4, 16, with 0 for an empty one
             position += 1
             if kind == 1:
                 line.append(number_literal(unpack_from("<d", extra, position)[0]))
@@ -151,10 +145,8 @@ def _array(shape, extra, position, text):
                 size = end - position
             elif kind == 4:
                 line.append("TRUE" if extra[position] else "FALSE")
-                size = 1 if shape.version == 12 else 8
             elif kind == 16:
                 line.append(ERRORS[extra[position]])
-                size = 4 if shape.version == 12 else 8
             elif kind == 0:
                 line.append("")
             else:
@@ -208,7 +200,7 @@ def _formula_text(tokens, extra, shape, book, cell, shared):
         elif kind == 0x16:
             stack.append((gap(1, 0), _ATOM))
         elif kind == 0x17:
-            value, position = book.text(tokens, position, 2 if version == 12 else 1)
+            value, position = book.text(tokens, position, 1)
             stack.append((gap(1, 0) + '"' + value.replace('"', '""') + '"', _ATOM))
         elif kind == 0x19:
             flags = tokens[position]
@@ -254,7 +246,7 @@ def _formula_text(tokens, extra, shape, book, cell, shared):
             del stack[len(stack) - count - (number == _CUSTOM):]
             stack.append((gap(1, 0) + name + "(" + ",".join(map(_argument, arguments)) + gap(5, 4) + ")", _ATOM))
         elif kind == 0x23:
-            number = unpack_from("<I" if version == 12 else "<H", tokens, position)[0]
+            number = unpack_from("<H", tokens, position)[0]
             stack.append((gap(1, 0) + book.defined_name(number), _ATOM))
             position += {2: 7, 3: 10, 4: 10, 5: 14, 7: 14}.get(version, 4)
         elif kind in (0x24, 0x25, 0x2C, 0x2D):
@@ -265,8 +257,8 @@ def _formula_text(tokens, extra, shape, book, cell, shared):
         elif kind in (0x26, 0x27, 0x28):
             position += shape.mem
             if kind == 0x26:  # the evaluated areas are stored behind the tokens; the parts themselves follow here
-                count = unpack_from("<I" if version == 12 else "<H", extra, extra_position)[0]
-                extra_position += 4 + 16 * count if version == 12 else 2 + count * (8 if version == 8 else 6)
+                count = unpack_from("<H", extra, extra_position)[0]
+                extra_position += 2 + count * (8 if version == 8 else 6)
         elif kind in (0x29, 0x2E, 0x2F):
             position += 2 if version > 2 else 1
         elif kind in (0x2A, 0x2B):
@@ -274,7 +266,7 @@ def _formula_text(tokens, extra, shape, book, cell, shared):
             position += shape.cell << (kind & 1)
         elif kind == 0x39 and version > 4:
             sheet = unpack_from("<h" if version < 8 else "<H", tokens, position)[0]
-            number = unpack_from("<I" if version == 12 else "<H", tokens, position + (10 if version < 8 else 2))[0]
+            number = unpack_from("<H", tokens, position + (10 if version < 8 else 2))[0]
             stack.append((gap(1, 0) + book.outside_name(sheet, number), _ATOM))
             position += 24 if version < 8 else 6
         elif kind in (0x3A, 0x3B, 0x3C, 0x3D) and version > 4:

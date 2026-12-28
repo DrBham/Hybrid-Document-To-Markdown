@@ -452,14 +452,6 @@ def record(kind, body=b""):
     return pack("<HH", kind, len(body)) + body
 
 
-def long_record(kind, body=b""):
-    return bytes([kind & 0x7F | 0x80, kind >> 7, len(body) & 0x7F | 0x80, len(body) >> 7]) + body
-
-
-def wide(value):
-    return pack("<I", len(value)) + value.encode("utf-16-le")
-
-
 def test_struck_and_raised_text_of_an_xls(tmp_path):
     def font(flags=0, script=0):
         return record(0x31, pack("<HHHHH", 200, flags, 0, 400, script) + bytes(4) + b"\1\0A")
@@ -481,34 +473,6 @@ def test_struck_and_raised_text_of_an_xls(tmp_path):
     path = tmp_path / "a.xls"
     path.write_bytes(compound_file({"Workbook": head + tail + sheet}))
     assert [line for line in lines(convert(path)) if "gone" in line] == OLD_LOOKS
-
-
-def test_struck_text_and_page_headers_of_an_xlsb(tmp_path):
-    def font(flags=0, script=0):
-        return long_record(43, pack("<4H", 200, flags, 400, script) + bytes(12) + wide("A"))
-
-    def texts(*entries):
-        return b"".join(long_record(19, bytes([bool(runs)]) + wide(value) + (pack("<I", len(runs)) if runs else b"")
-                                    + b"".join(pack("<HH", *run) for run in runs)) for value, runs in entries)
-
-    sheet = long_record(0, pack("<IIH", 0, 0, 0) + bytes(7)) + b"".join(
-        long_record(7, pack("<III", column, column == 0, column)) for column in range(3))
-    sheet += long_record(5, pack("<IId", 3, 1, 7))
-    nothing = pack("<I", 0xFFFFFFFF)
-    sheet += long_record(479, pack("<H", 2) + wide("&LSecret") + wide("&CPage &P") + wide("Even") + nothing + wide("First") + nothing)
-    parts = {"sheet1.bin": sheet, "sharedStrings.bin": texts(("gone", ()), ("old 5", ((0, 1), (3, 0))), ("m2", ((1, 2),))),
-             "styles.bin": font() + font(flags=8) + font(script=1) + long_record(617) + long_record(47, bytes(16))
-             + long_record(47, pack("<3H", 0, 0, 1) + bytes(10)) + long_record(618)}
-    path = tmp_path / "a.xlsb"
-    with ZipFile(path, "w") as archive:
-        archive.writestr("xl/workbook.bin", long_record(156, pack("<II", 0, 1) + wide("rId0") + wide("Data")))
-        archive.writestr("xl/_rels/workbook.bin.rels", "<Relationships>" + "".join(
-            f'<Relationship Id="rId{index}" Type="{OFFICE}/x" Target="{part}"/>' for index, part in enumerate(parts)) + "</Relationships>")
-        for name, data in parts.items():
-            archive.writestr("xl/" + name, data)
-    result = convert(path)
-    assert [line for line in lines(result) if "gone" in line] == OLD_LOOKS
-    assert "- Header: Secret First" in result.markdown and "Even" not in result.markdown and "Footer" not in result.markdown
 
 
 def test_struck_text_and_page_headers_of_an_xml_spreadsheet(tmp_path):

@@ -1,4 +1,4 @@
-"""Excel 97-2003, .xlsb and XML Spreadsheet 2003 workbooks, written here record by record."""
+"""Excel 97-2003 and XML Spreadsheet 2003 workbooks, written here record by record."""
 from io import BytesIO
 from struct import pack
 from zipfile import ZipFile
@@ -212,35 +212,6 @@ def test_too_many_cells_are_refused_with_a_reason(tmp_path):
     path = save(tmp_path / "book.xls", workbook([("S", 0, b"".join(number(row, 0, 1.0) for row in range(50)))]))
     with pytest.raises(UnsupportedSource, match="more than 40 cells"):
         convert(path, max_cells=10)
-
-
-def test_xlsb_workbook(tmp_path):
-    def record(kind, body=b""):
-        size = bytes([len(body) & 0x7F | 0x80, len(body) >> 7])
-        return (bytes([kind]) if kind < 128 else bytes([kind & 0x7F | 0x80, kind >> 7])) + size + body
-
-    def wide(value):
-        return pack("<I", len(value)) + value.encode("utf-16-le")
-
-    product = b"\x44" + pack("<IH", 0, 0xC001) + b"\x1e\2\0\x05"
-    sheet = (record(60, pack("<IIIIH", 2, 2, 0, 0, 1)) + record(0, pack("<IIH", 0, 0, 0) + bytes(7))
-             + record(7, pack("<III", 0, 0, 0)) + record(2, pack("<III", 1, 1, 45000 << 2 | 2)) + record(6, pack("<II", 2, 0) + wide("hidden"))
-             + record(0, pack("<IIH", 1, 0, 0) + bytes(7))
-             + record(9, pack("<IId", 0, 0, 90000.0) + pack("<HI", 0, len(product)) + product + pack("<I", 0)))
-    relations = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
-    path = tmp_path / "book.xlsb"
-    with ZipFile(path, "w") as archive:
-        archive.writestr("xl/workbook.bin", record(156, pack("<II", 0, 1) + wide("rId1") + wide("Bin")))
-        archive.writestr("xl/_rels/workbook.bin.rels", "<Relationships>" + "".join(
-            f'<Relationship Id="rId{index}" Type="{relations}x" Target="{part}"/>'
-            for index, part in enumerate(("sheet1.bin", "styles.bin", "sharedStrings.bin"), 1)) + "</Relationships>")
-        archive.writestr("xl/sheet1.bin", sheet)
-        archive.writestr("xl/sharedStrings.bin", record(19, b"\0" + wide("Tänk")))
-        archive.writestr("xl/styles.bin", record(617) + record(47, pack("<HH", 0, 0)) + record(47, pack("<HH", 0, 14)) + record(618))
-    result = convert(path)
-    assert "## Bin\n\n| Tänk | 2023-03-15 |" in result.markdown
-    assert "- A2: `=B1*2`" in result.markdown
-    assert "hidden" not in result.markdown
 
 
 SPREADSHEET = ('<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"'

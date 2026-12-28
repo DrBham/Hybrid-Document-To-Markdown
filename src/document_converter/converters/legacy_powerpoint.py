@@ -1,4 +1,4 @@
-"""Read PowerPoint 97-2003 presentations (.ppt, .pps, .pot) as one local HTML page.
+"""Read PowerPoint 97-2003 presentations (.ppt, .pps) as one local HTML page.
 
 The page then goes through LocalHtmlConverter. Order, wording and warnings follow
 pptx_source.SlideWriter, so a deck reads the same in both formats.

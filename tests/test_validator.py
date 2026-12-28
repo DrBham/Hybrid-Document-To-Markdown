@@ -20,12 +20,12 @@ EXPECTED_FORMATS = {
     ".htm",
     ".json",
     ".xml",
-    ".docm", ".dotx", ".dotm",
-    ".xlsm", ".xltx", ".xltm",
-    ".pptm", ".ppsx", ".ppsm", ".potx", ".potm",
+    ".docm",
+    ".xlsm",
+    ".pptm", ".ppsx", ".ppsm",
     ".odt", ".ods", ".odp", ".epub", ".tsv", ".xhtml",
-    ".doc", ".dot", ".xls", ".xlt", ".xlsb", ".ppt", ".pps", ".pot",
-    ".rtf", ".eml", ".msg", ".mht", ".mhtml", ".ipynb", ".fb2",
+    ".doc", ".xls", ".ppt", ".pps",
+    ".rtf", ".eml", ".msg", ".mht", ".mhtml",
     ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".gif",
 }
 

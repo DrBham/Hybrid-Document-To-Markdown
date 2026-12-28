@@ -9,15 +9,12 @@ LOCKED, PASSWORD = "locked.pdf", "s3cret"
 OFFICE, MICROSOFT = "application/vnd.openxmlformats-officedocument.", "application/vnd.ms-"
 VARIANTS = {
     ".docx": (OFFICE + "wordprocessingml.document.main+xml", {
-        ".docm": MICROSOFT + "word.document.macroEnabled.main+xml", ".dotx": OFFICE + "wordprocessingml.template.main+xml",
-        ".dotm": MICROSOFT + "word.template.macroEnabledTemplate.main+xml"}),
+        ".docm": MICROSOFT + "word.document.macroEnabled.main+xml"}),
     ".xlsx": (OFFICE + "spreadsheetml.sheet.main+xml", {
-        ".xlsm": MICROSOFT + "excel.sheet.macroEnabled.main+xml", ".xltx": OFFICE + "spreadsheetml.template.main+xml",
-        ".xltm": MICROSOFT + "excel.template.macroEnabled.main+xml"}),
+        ".xlsm": MICROSOFT + "excel.sheet.macroEnabled.main+xml"}),
     ".pptx": (OFFICE + "presentationml.presentation.main+xml", {
         ".pptm": MICROSOFT + "powerpoint.presentation.macroEnabled.main+xml", ".ppsx": OFFICE + "presentationml.slideshow.main+xml",
-        ".ppsm": MICROSOFT + "powerpoint.slideshow.macroEnabled.main+xml", ".potx": OFFICE + "presentationml.template.main+xml",
-        ".potm": MICROSOFT + "powerpoint.template.macroEnabled.main+xml"}),
+        ".ppsm": MICROSOFT + "powerpoint.slideshow.macroEnabled.main+xml"}),
 }
 
 
@@ -31,7 +28,7 @@ def build(folder):
     from compound_file import compound_file
     from test_embedded import insert, workbook as embedded_workbook
     from test_gui import _locked_pdf
-    from test_legacy_excel import label, save, test_xlsb_workbook, workbook
+    from test_legacy_excel import label, save, workbook
     from test_legacy_powerpoint import deck, page, shape, text
     from test_legacy_word import word
     from test_mail import fixed, substance
@@ -54,10 +51,6 @@ def build(folder):
     for extension in ("html", "htm", "xhtml"):
         add("a." + extension, html)
     add("a.rtf", rf"{{\rtf1\ansi {{\b {WORDS}}}\par}}")
-    add("a.fb2", '<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><body><section>'
-                 f"<p>{WORDS}</p></section></body></FictionBook>")
-    add("a.ipynb", json.dumps({"cells": [{"cell_type": "markdown", "metadata": {}, "source": ["# " + WORDS]}],
-                               "metadata": {}, "nbformat": 4, "nbformat_minor": 5}))
     mail = EmailMessage()
     mail["Subject"], mail["From"] = WORDS, "rina@example.org"
     mail.set_content("Isi")
@@ -69,15 +62,11 @@ def build(folder):
     add("a.msg", compound_file({"__properties_version1.0": fixed(),
                                 **substance(p001A001F="IPM.Note", p0037001F=WORDS, p1000001F="Isi")}))
 
-    for extension in ("doc", "dot"):
-        add("a." + extension, word([WORDS + "\r"]))
-    for extension in ("ppt", "pps", "pot"):
+    add("a.doc", word([WORDS + "\r"]))
+    for extension in ("ppt", "pps"):
         deck(folder, page(shape(text(WORDS))), name="a." + extension)
         add("a." + extension)
-    for extension in ("xls", "xlt"):
-        save(add("a." + extension), workbook([("Data", 0, label(0, 0, 0))], [WORDS]))
-    test_xlsb_workbook(folder)
-    add("book.xlsb", holds="Tänk")
+    save(add("a.xls"), workbook([("Data", 0, label(0, 0, 0))], [WORDS]))
 
     write_odf(add("a.odt"), f"<office:text><text:p>{WORDS}</text:p></office:text>")
     write_odf(add("a.ods"), '<office:spreadsheet><table:table table:name="Data"><table:table-row><table:table-cell '

@@ -1,4 +1,4 @@
-"""Read Word 97-2003 documents (.doc, .dot), and their forerunners, into one local HTML page.
+"""Read Word 97-2003 documents (.doc), and their forerunners, into one local HTML page.
 
 The format is Microsoft's [MS-DOC]. Text is addressed by character position (cp), counted in UTF-16 units over all
 pieces of the text; formats are addressed by the byte offset (fc) of the character in the file.

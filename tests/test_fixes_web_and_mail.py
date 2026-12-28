@@ -142,13 +142,6 @@ def book(chapters, picture):
     return data.getvalue()
 
 
-def novel(picture, uses):
-    parts = "".join(f'<section><p>part {number}</p><image l:href="#p.png"/></section>' for number in range(uses))
-    return ('<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink"><description><title-info>'
-            f'<book-title>Book</book-title></title-info></description><body>{parts}</body><binary id="p.png" content-type="image/png">'
-            f"{base64.b64encode(picture).decode()}</binary></FictionBook>")
-
-
 def letter(picture, uses):
     return (b"From: a@example.org\nTo: b@example.org\nSubject: News\nMIME-Version: 1.0\nContent-Type: multipart/related; boundary=XX\n\n"
             b"--XX\nContent-Type: text/html; charset=utf-8\n\n" + b"<p>news <img src='cid:p'></p>" * uses
@@ -156,11 +149,11 @@ def letter(picture, uses):
             + base64.encodebytes(picture) + b"--XX--\n")
 
 
-@pytest.mark.parametrize("kind", ["html", "epub", "eml", "fb2"])
+@pytest.mark.parametrize("kind", ["html", "epub", "eml"])
 def test_a_picture_used_many_times_is_written_once(tmp_path, kind):
     picture, uses = png(100), 40  # 30 KB; 40 copies are far more than the limit below
     (tmp_path / "p.png").write_bytes(picture)
-    content = {"html": lambda: "<p>text <img src='p.png' alt='Mark'></p>" * uses, "fb2": lambda: novel(picture, uses), "eml": lambda: letter(picture, uses),
+    content = {"html": lambda: "<p>text <img src='p.png' alt='Mark'></p>" * uses, "eml": lambda: letter(picture, uses),
                "epub": lambda: book([f"<h1>Chapter {number}</h1><p><img src='p.png'/></p>" for number in range(uses)], picture)}[kind]()
     result = convert(tmp_path / f"file.{kind}", content, max_output_bytes=200_000)
     [name] = DEFINITION.findall(result.markdown)
@@ -311,3 +304,13 @@ def test_a_fence_in_a_list_of_an_attached_text_does_not_hide_the_rest_of_the_mai
 def test_a_reply_address_without_an_at_sign_is_named(tmp_path):
     mail = "From: Office <office@example.org>\nReply-To: desk at example.org\nTo: b@example.org\nSubject: Hello\n\nText\n"
     assert "desk at example.org" in convert(tmp_path / "a.eml", mail).markdown
+
+
+@pytest.mark.parametrize("page, expected", [
+    ("<p><code>a</code><code>b</code> c</p>", "`ab` c"),
+    ("<p><code>x</code><kbd>`&lt;img src=x onerror=alert(1)&gt;</kbd></p>", "`` x`<img src=x onerror=alert(1)> ``"),
+    ("<p><code>a</code> <code>b</code></p>", "`a` `b`"),
+    ("<p><code>a</code><br><code>b</code></p>", "`a`  \n`b`"),
+])
+def test_code_right_behind_code(tmp_path, page, expected):
+    assert web(tmp_path, page).markdown == expected

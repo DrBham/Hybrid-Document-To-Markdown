@@ -10,14 +10,13 @@ from unicodedata import category
 NAME_LETTERS = 47  # letters in a line of the strip at 1280; 49 at 1366, 35 in the small layout
 KINDS = {
     "PDF": (".pdf",),
-    "Word": (".docx", ".docm", ".dotx", ".dotm", ".doc", ".dot"),
-    "Excel": (".xlsx", ".xlsm", ".xltx", ".xltm", ".xlsb", ".xls", ".xlt"),
-    "PowerPoint": (".pptx", ".pptm", ".ppsx", ".ppsm", ".potx", ".potm", ".ppt", ".pps", ".pot"),
+    "Word": (".docx", ".docm", ".doc"),
+    "Excel": (".xlsx", ".xlsm", ".xls"),
+    "PowerPoint": (".pptx", ".pptm", ".ppsx", ".ppsm", ".ppt", ".pps"),
     "Web pages": (".html", ".htm", ".xhtml", ".mht", ".mhtml"),
     "E-mail": (".eml", ".msg"),
-    "E-books": (".epub", ".fb2"),
+    "E-books": (".epub",),
     "Pictures": (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp"),
-    "Notebooks": (".ipynb",),
     "Text": (".txt",),
     "Rich text": (".rtf",),
     "Tables (CSV)": (".csv", ".tsv"),

@@ -12,15 +12,14 @@ from .wording import count
 MISSING, LISTED = "not found", "already in the list"
 # What the window calls the kinds, with the picture of each and the extensions it stands for.
 _KINDS = (
-    ("docx", "Word", (".docx", ".docm", ".dotx", ".dotm", ".doc", ".dot")),
+    ("docx", "Word", (".docx", ".docm", ".doc")),
     ("pdf", "PDF", (".pdf",)),
-    ("pptx", "PowerPoint", (".pptx", ".pptm", ".ppsx", ".ppsm", ".potx", ".potm", ".ppt", ".pps", ".pot")),
-    ("xlsx", "Excel", (".xlsx", ".xlsm", ".xltx", ".xltm", ".xlsb", ".xls", ".xlt")),
+    ("pptx", "PowerPoint", (".pptx", ".pptm", ".ppsx", ".ppsm", ".ppt", ".pps")),
+    ("xlsx", "Excel", (".xlsx", ".xlsm", ".xls")),
     ("html", "Web page", (".html", ".htm", ".xhtml", ".mht", ".mhtml")),
     ("eml", "E-mail", (".eml", ".msg")),
-    ("epub", "E-book", (".epub", ".fb2")),
+    ("epub", "E-book", (".epub",)),
     ("png", "Picture or scan", (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".gif")),
-    ("ipynb", "Notebook", (".ipynb",)),
     ("txt", "Text", (".txt",)),
     ("rtf", "Rich text", (".rtf",)),
     ("csv", "CSV table", (".csv", ".tsv")),

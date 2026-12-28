@@ -6,12 +6,10 @@ import zlib
 
 from ..core.models import UnsupportedSource
 
-# Macro-enabled files and templates hold the same document parts; the parsers only
+# Macro-enabled files and slide shows hold the same document parts; the parsers only
 # reject their extension or content type. Macros are never read or run.
 VARIANTS = {
-    ".docm": ".docx", ".dotx": ".docx", ".dotm": ".docx",
-    ".xlsm": ".xlsx", ".xltx": ".xlsx", ".xltm": ".xlsx",
-    ".pptm": ".pptx", ".ppsx": ".pptx", ".ppsm": ".pptx", ".potx": ".pptx", ".potm": ".pptx",
+    ".docm": ".docx", ".xlsm": ".xlsx", ".pptm": ".pptx", ".ppsx": ".pptx", ".ppsm": ".pptx",
 }
 _MAIN_TYPE = {
     ".docx": b"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
@@ -20,18 +18,17 @@ _MAIN_TYPE = {
 }
 _VARIANT_TYPE = re.compile(
     rb"application/vnd\.(?:ms-(?:word|excel|powerpoint)\.[A-Za-z.]*macroEnabled"
-    rb"|openxmlformats-officedocument\.(?:wordprocessingml\.template|spreadsheetml\.template"
-    rb"|presentationml\.(?:template|slideshow)))\.main\+xml")
+    rb"|openxmlformats-officedocument\.presentationml\.slideshow)\.main\+xml")
 # Strict Open XML (ISO 29500) is the same schema under other namespace names.
 _STRICT = re.compile(rb"http://purl\.oclc\.org/ooxml/(\w+)/")
 _OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
-ZIPPED = frozenset({*VARIANTS, ".docx", ".xlsx", ".pptx", ".xlsb", ".odt", ".ods", ".odp", ".epub"})
-_SAME_KIND = {**VARIANTS, ".dot": ".doc", ".xlt": ".xls", ".pps": ".ppt", ".pot": ".ppt", ".mhtml": ".mht"}
-_SHEETS = frozenset({".xls", ".xlt", ".xlsb", ".xlsx", ".xlsm", ".xltx", ".xltm", ".ods"})
-_WORDS = frozenset({".doc", ".dot", ".docx", ".docm", ".dotx", ".dotm", ".rtf", ".odt"})
+ZIPPED = frozenset({*VARIANTS, ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".epub"})
+_SAME_KIND = {**VARIANTS, ".pps": ".ppt", ".mhtml": ".mht"}
+_SHEETS = frozenset({".xls", ".xlsx", ".xlsm", ".ods"})
+_WORDS = frozenset({".doc", ".docx", ".docm", ".rtf", ".odt"})
 _STREAMS = (("EncryptedPackage", None), ("WordDocument", ".doc"), ("Workbook", ".xls"), ("Book", ".xls"),
             ("PowerPoint Document", ".ppt"), ("__properties_version1.0", ".msg"))
-_PARTS = (("word/", ".docx"), ("ppt/", ".pptx"), ("xl/workbook.bin", ".xlsb"), ("xl/", ".xlsx"))
+_PARTS = (("word/", ".docx"), ("ppt/", ".pptx"), ("xl/", ".xlsx"))
 _MIMETYPES = {b"application/vnd.oasis.opendocument.text": ".odt", b"application/vnd.oasis.opendocument.spreadsheet": ".ods",
               b"application/vnd.oasis.opendocument.presentation": ".odp", b"application/epub+zip": ".epub"}
 _PAGE_START = re.compile(r"(?:<\?xml[^>]*>|<!--.*?-->|\s)*+<(?:!doctype\s+html|html|head|meta|title|style|body|table|div|p|font|center|h[1-6])\b",
@@ -85,11 +82,11 @@ def _text_format(head, extension):
         return ".mht"
     if _PAGE_START.match(text):
         return ".html"
-    if extension in {".xls", ".xlt"} and re.match(r"\s*<\w", text) and re.search(r"<t(?:able|r|d)\b", text, re.I):
+    if extension == ".xls" and re.match(r"\s*<\w", text) and re.search(r"<t(?:able|r|d)\b", text, re.I):
         return ".html"  # an export that starts in the middle of a page
-    if text.strip() and extension in {".xls", ".xlt"}:
+    if text.strip() and extension == ".xls":
         return ".tsv" if "\t" in text else ".csv"
-    return ".txt" if text.strip() and extension in {".doc", ".dot"} else None
+    return ".txt" if text.strip() and extension == ".doc" else None
 
 
 def real_format(source: Path, extension: str) -> str:
