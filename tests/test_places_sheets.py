@@ -9,6 +9,7 @@ import pytest
 from test_legacy_excel import art, bof, number, rec, save, text
 from test_legacy_excel import workbook as old_workbook
 
+from document_converter.converters.cell_format import number_text
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
 
@@ -202,6 +203,10 @@ def test_a_phonetic_guide_that_excel_hides_stays_out(tmp_path):
     assert "東京" in markdown and "KATA1" not in markdown
 
 
+def test_a_chinese_clock_shows_the_half_of_the_day():
+    assert number_text("0.75", '上午/下午h"時"mm"分"') == "下午6時00分" and number_text("0.25", "h:mm am/pm") == "6:00 AM"
+
+
 def test_a_comment_in_a_hidden_row_is_counted(tmp_path):
     comments = f'<comments {MAIN}><commentList><comment ref="A4"><text><t>KATA1</t></text></comment></commentList></comments>'
     _, notes = book(tmp_path, FIVE + '<row r="4" hidden="1"/>', related=(("n1", "comments", "../comments1.xml"),), parts={"xl/comments1.xml": comments})
@@ -253,6 +258,8 @@ def old_name(name, tokens, flags=0):
 NAME = b"\x23" + pack("<HH", 1, 0)
 LABEL = rec(0x1025) + rec(0x1033) + rec(0x100D, b"\0\0" + text("KATA1", 1)) + rec(0x1027, pack("<HHH", 4, 0, 0)) + rec(0x1034)
 SERIES = rec(0x1003) + rec(0x1033) + rec(0x100D, b"\0\0" + text("KATA1", 1)) + rec(0x1051, bytes([1, 1, 0, 0, 0, 0, 0, 0])) + rec(0x1034)
+LINK = (bytes(16) + pack("<II", 2, 0xB) + b"\xe0\xc9\xea\x79" + bytes(12) + pack("<I", 52) + "http://example.com/KATA1\0\0".encode("utf-16-le")
+        + pack("<I", 6) + "KATA2\0".encode("utf-16-le"))
 OLD_PLACES = {
     "choices": (old_validation(0xC0083, ["KATA1", "KATA3", "KATA2", "\0"], b"\x17" + text("KATA4\0KATA5", 1)), b"",
                 "Choices:\n- B2:B3: KATA4, KATA5\n\nInput messages:\n- B2:B3: KATA1: KATA2\n- B2:B3: on a wrong value: KATA3\n"),
@@ -264,6 +271,10 @@ OLD_PLACES = {
     "numbers that only the chart has": (rec(0xEC, old_shape(4, 2)) + old_object(5) + bof(0x20) + SERIES + rec(0x1065, b"\2\0") + rec(0x204, pack("<HHH", 1, 0, 0) + text("KATA2"))
                                         + rec(0x1065, b"\1\0") + number(0, 0, 7.5) + number(1, 0, 8.0) + rec(0x0A), b"",
                                         "Chart anchored at C5: KATA1\n\n| Category | KATA1 |\n| --- | --- |\n| 1 | 7.5 |\n| KATA2 | 8 |\n"),
+    "link of a shape": (rec(0xEC, old_shape(4, 2, pack("<HI", 0xC382, len(LINK)) + LINK)) + old_object(2), b"", "Links:\n- C5: [http://example.com/KATA1#KATA2](<http"),
+    "picture of a header": (rec(0x866, bytes(12) + b"\1\0" + old_shape(0, 0, pack("<HI", 0x4104, 1))), rec(0x866, bytes(12) + b"\2\0" + art(
+        0xF000, art(0xF001, art(0xF007, bytes(36) + art(0xF01E, bytes(17) + picture(), 0x6E00)), 15), 15)), "image1.png](data:image/png;base64,"),
+    "background of a sheet": (rec(0xE9, pack("<HHIIHHHH", 9, 1, 28, 12, 2, 2, 1, 24) + bytes(16)), b"", "image1.png](data:image/png;base64,"),
     "typed label and text box of a chart": (rec(0xEC, old_shape(4, 2)) + old_object(5) + bof(0x20) + LABEL + old_object(6) + old_box("KATA2") + rec(0x0A), b"",
                                             "Chart anchored at C5: KATA1; KATA2"),
 }
@@ -274,6 +285,12 @@ def test_a_place_of_an_xls(tmp_path, place):
     records, extra, expected = OLD_PLACES[place]
     markdown, _ = shown(save(tmp_path / "book.xls", old_workbook([("S", 0, number(0, 0, 5.0) + records)], extra=extra)))
     assert expected in markdown
+
+
+def test_the_header_of_an_old_chart_sheet(tmp_path):
+    stream = old_workbook([("C", 0, rec(0x14, text("&CKATA1")) + rec(0x15, text("&LKATA2")))]).replace(bof(0x10), bof(0x20))
+    markdown, _ = shown(save(tmp_path / "book.xls", stream))
+    assert "KATA1" in markdown and "KATA2" in markdown
 
 
 def test_names_and_choices_of_an_xml_spreadsheet(tmp_path):

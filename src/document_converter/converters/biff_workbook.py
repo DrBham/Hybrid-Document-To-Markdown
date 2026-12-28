@@ -205,7 +205,7 @@ class _Pieces:
 
 
 def _shapes(data):
-    """Every shape of an OfficeArt drawing as {"anchor", "picture", "alt", "hidden", "end": where its client data ends}."""
+    """Every shape of an OfficeArt drawing as {"anchor", "picture", "alt", "link", "hidden", "end": where its client data ends}."""
     shapes, stack = [], [(0, len(data), None, None)]
     while stack:
         position, end, group, shape = stack.pop()
@@ -217,7 +217,7 @@ def _shapes(data):
                 if len(stack) > 60:
                     break
                 stack.append((stop, end, group, shape))
-                inner = {"anchor": group and group.get("anchor"), "picture": 0, "alt": "", "hidden": False, "end": 0}
+                inner = {"anchor": group and group.get("anchor"), "picture": 0, "alt": "", "link": b"", "hidden": False, "end": 0}
                 if kind == 0xF003:
                     group, shape = {"anchor": group and group.get("anchor")}, None
                 elif kind == 0xF004:
@@ -252,6 +252,8 @@ def _options(data, count, shape):
             shape["picture"] = value
         elif name == 0x381:
             shape["alt"] = content.decode("utf-16-le", "replace").strip("\0")
+        elif name == 0x382:
+            shape["link"] = content
         elif name == 0x3BF:
             shape["hidden"] = value & 0x20002 == 0x20002
 
@@ -367,13 +369,13 @@ class BiffBook(Book):
         opcode, _, version, kind = unpack_from("<4H", self.data)
         self.version = {0x009: 2, 0x209: 3, 0x409: 4}.get(opcode) or (8 if version >= 0x600 else 5 if version >= 0x500 else 2)
         self.encoding, self.texts, self.styles, self.formats = "cp1252", [], [], dict(FORMATS) if self.version >= 5 else {}
-        self.names, self.books, self.references, self.pictures = [], [], [], bytearray()
+        self.names, self.books, self.references, self.pictures, self.page_pictures = [], [], [], bytearray(), bytearray()
         self.meanings = {}  # number of a visible name: the tokens of what it stands for
         self.fonts, self.style_fonts = [], []  # the look of each font; the font of each cell style
         self.runs, self.rich = {}, {}  # number of a shared text: where another font begins; its .xlsx form by number and look
         starts = self._globals(source.stem)
         self.formats = {number: self.formats.get(number) or "General" for number in {*self.formats, *self.styles}}
-        self.pictures = _blips(bytes(self.pictures))
+        self.pictures, self.page_pictures = _blips(bytes(self.pictures)), _blips(bytes(self.page_pictures))
         self.visible = {sheet_prefix(sheet.name)[:-1] for sheet in self.sheets if self.wanted(sheet)}
         for number, tokens in self.meanings.items():
             try:
@@ -498,6 +500,8 @@ class BiffBook(Book):
                     self._outside_names().append(self._outside_name(body))
                 elif kind == 0xEB:
                     self.pictures += body + b"".join(more)
+                elif kind == 0x866:  # pictures of headers and footers
+                    self.page_pictures += body[14:] + b"".join(more)
             except (error, *BROKEN) as exc:
                 if isinstance(exc, UnsupportedSource):
                     raise
@@ -599,7 +603,7 @@ class BiffBook(Book):
     def _sheet(self, sheet, start):
         depth, chart, version = 0, None, self.version
         found, shared, arrays, cell, waiting = {}, {}, {}, None, None
-        drawing, objects, by_end, notes = bytearray(), [], {}, []
+        drawing, printed, objects, by_end, notes = bytearray(), bytearray(), [], {}, []
         for kind, body, more, _ in _records(self.data, start):
             try:
                 if kind in _BOF:
@@ -619,7 +623,7 @@ class BiffBook(Book):
                     if depth <= 0:
                         break
                     continue
-                if chart is not None:
+                if chart is not None and (depth > 1 or kind not in {0x14, 0x15, 0x866}):  # a chart sheet has a header too
                     chart[1].read(kind, body, more)
                     continue
                 if kind == 0xFD:
@@ -692,7 +696,8 @@ class BiffBook(Book):
                     areas = unpack_from(f"<{unpack_from('<H', body)[0] * 4}H", body, 2)
                     sheet.merged += zip(areas[::4], areas[2::4], areas[1::4], areas[3::4])
                 elif kind == 0x1B8:
-                    self._link(sheet, body + b"".join(more))
+                    body += b"".join(more)
+                    sheet.links.append((*unpack_from("<4H", body), *self._target(body[8:])))
                 elif kind == 0xEC:
                     drawing += body + b"".join(more)
                 elif kind == 0x5D:
@@ -702,6 +707,10 @@ class BiffBook(Book):
                         drawing += b"".join(more)  # Excel puts the rest of a long drawing behind the object
                 elif kind in {0x14, 0x15} and any(body[:2]):  # some programs write an empty one without its flags
                     setattr(sheet, "header" if kind == 0x14 else "footer", self.text(body, 0, 2 if self.version >= 8 else 1)[0])
+                elif kind == 0x866:
+                    printed += body[14:] + b"".join(more)
+                elif kind == 0xE9:
+                    sheet.pictures.append(as_png((body + b"".join(more))[8:]))
                 elif kind == 0x1B6:
                     count, rest = unpack_from("<H", body, 10)[0], more
                     if count:
@@ -725,6 +734,8 @@ class BiffBook(Book):
         self.add_formulas(sheet, found, shared, arrays)
         self._notes(sheet, notes, objects)
         self._place(sheet, bytes(drawing), objects, by_end)
+        sheet.pictures += [_blip(self.page_pictures[shape["picture"] - 1]) for shape in _shapes(bytes(printed))
+                           if 0 < shape["picture"] <= len(self.page_pictures)]
 
     def _formula(self, body):
         """The last result (None: a text follows) and the tokens of a FORMULA record."""
@@ -826,6 +837,11 @@ class BiffBook(Book):
                 text = f"Shape: {shape['alt'].strip()}"
             if text:
                 sheet.objects.append((*place, "text", text))
+            if shape["link"]:
+                try:
+                    sheet.objects.append((*place, "link", *self._target(shape["link"])))
+                except (error, *BROKEN):
+                    sheet.damaged = True
         for item in objects:
             if "placed" in item or item["kind"] == _NOTE:
                 continue
@@ -839,9 +855,9 @@ class BiffBook(Book):
         if hidden:
             self.notes.append(f"Hidden pictures or shapes skipped in worksheet: {sheet.name}")
 
-    def _link(self, sheet, body):
-        area = unpack_from("<4H", body)
-        flags, position = unpack_from("<I", body, 28)[0], 32
+    def _target(self, body):
+        """The address that a link opens, and the place there."""
+        flags, position = unpack_from("<I", body, 20)[0], 24
 
         def text():
             nonlocal position
@@ -875,4 +891,4 @@ class BiffBook(Book):
                 target = "../" * min(up, 20) + target
             else:
                 position = len(body)
-        sheet.links.append((*area, target, text() if flags & 8 and position < len(body) else ""))
+        return target, text() if flags & 8 and position < len(body) else ""

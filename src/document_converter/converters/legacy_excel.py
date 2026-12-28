@@ -60,7 +60,8 @@ class Sheet:
         self.merged = []  # (first row, first column, last row, last column)
         self.links = []  # (first row, last row, first column, last column, target, place in the target)
         self.comments = {}  # (row, column): (author, text)
-        self.objects = []  # (row, column, "picture", bytes or None, description), (.., "chart", names, its ranges, numbers that only it has), (.., "text", text)
+        self.objects = []  # (row, column, "picture", bytes or None, description), (.., "chart", names, its ranges, numbers that only it has), (.., "text", text), (.., "link", target, place in the target)
+        self.pictures = []  # of the header, the footer and the background: bytes or None
         self.header = self.footer = ""  # of the printed page, in the codes of Excel
         self.validations = []  # as XlsxWriter keeps them
         self.damaged = False
@@ -159,7 +160,7 @@ def workbook_to_xlsx(source, folder, options):
 def _write(book, path):
     import xlsxwriter
     output = xlsxwriter.Workbook(str(path), {"date_1904": book.date1904})
-    styles, taken, skipped = {}, set(), 0
+    styles, taken, skipped, lost = {}, set(), 0, 0
 
     def style(number_format, value, look=0):
         if (type(value) in (int, float) and not 0 <= value < 2958466 and is_date_format(number_format)
@@ -192,6 +193,17 @@ def _write(book, path):
         else:
             page = output.add_worksheet(f"S{number}")
             skipped += _write_sheet(page, sheet, style, chart, book)
+        # shortcut: private; set_header() leaves out what is longer than 255 characters.
+        page.header, page.footer = _CONTROL.sub("", sheet.header), _CONTROL.sub("", sheet.footer)
+        page.header_footer_changed = bool(page.header or page.footer)
+        for content in sheet.pictures:
+            try:
+                image = page._image_from_source("picture", {"image_data": _checked(book, content)})
+            except Exception:  # as for the pictures in the sheet
+                lost += 1
+                continue
+            image._header_position, page.has_header_vml = "LH", True
+            page.header_images.append(image)
         pages.append((page, name))
         if sheet.state != VISIBLE:
             page.hide() if sheet.state == HIDDEN else page.very_hidden()
@@ -202,12 +214,33 @@ def _write(book, path):
     output.close()
     if skipped:
         book.notes.append(f"{skipped} picture(s) are damaged, too large, or in a format that cannot be shown; their places are marked.")
+    if lost:
+        book.notes.append(f"{lost} picture(s) of page headers, footers or backgrounds are damaged, too large, or in a format that cannot be shown.")
+
+
+def _checked(book, content):
+    """A stored picture as a stream that a reader of the new workbook can take."""
+    from PIL import Image
+    book.pictures_size += len(content or b"")
+    if not content or book.pictures_size > book.options.max_uncompressed_bytes:  # one picture can stand in thousands of cells
+        raise ValueError
+    Image.open(BytesIO(content)).close()  # a reader of the workbook refuses all of it for one picture that is too large
+    return BytesIO(content)
+
+
+def _address(target, place):
+    """What XlsxWriter needs to write a link just as it is."""
+    from xlsxwriter.url import Url, UrlTypes
+    url = Url("internal:")
+    url._anchor, url._link, url._relationship_link = place, place, "#" + place
+    if target:
+        url._link_type, url._link = UrlTypes.URL, target
+        url._relationship_link = Url._escape_url(target)
+    return url
 
 
 def _write_sheet(page, sheet, style, chart, book):
     """Fill one worksheet; returns how many pictures could not be written."""
-    from PIL import Image
-    from xlsxwriter.url import Url, UrlTypes
     page.xls_strmax = 1 << 31  # XML spreadsheets may hold longer texts than Excel
     page._prepare_formula = lambda formula, *_: formula.removeprefix("=")  # it is ready; XlsxWriter would look for new functions, slowly
 
@@ -222,12 +255,7 @@ def _write_sheet(page, sheet, style, chart, book):
             if (row, column) in linked:
                 continue
             linked.add((row, column))
-            url = Url("internal:")
-            url._anchor = place
-            if target:
-                url._link_type, url._link = UrlTypes.URL, target
-                url._relationship_link = Url._escape_url(target)
-            page.write_url(row, column, url)
+            page.write_url(row, column, _address(target, place))
             page.write_blank(row, column, None, style("General", None))
 
     for (row, column), (value, number_format) in sheet.cells.items():
@@ -246,10 +274,6 @@ def _write_sheet(page, sheet, style, chart, book):
             page.write_string(row, column, sheet.rich.get((row, column), value), look)
         elif value is not None:
             page.write_number(row, column, value, look)
-
-    # shortcut: private; set_header() leaves out what is longer than 255 characters.
-    page.header, page.footer = _CONTROL.sub("", sheet.header), _CONTROL.sub("", sheet.footer)
-    page.header_footer_changed = bool(page.header or page.footer)
 
     filled = {row for row, _ in sheet.cells}
     last = max(filled, default=0)
@@ -278,15 +302,14 @@ def _write_sheet(page, sheet, style, chart, book):
             page.insert_chart(row, column, chart(content, *description))
         elif kind == "picture":
             alt = _CONTROL.sub("", description[0] or "")
-            book.pictures_size += len(content or b"")
             try:
-                if not content or book.pictures_size > book.options.max_uncompressed_bytes:  # one picture can stand in thousands of cells
-                    raise ValueError
-                Image.open(BytesIO(content)).close()  # a reader of the workbook refuses all of it for one picture that is too large
-                page.insert_image(row, column, "picture", {"image_data": BytesIO(content), "description": alt})
+                page.insert_image(row, column, "picture", {"image_data": _checked(book, content), "description": alt})
             except Exception:  # XlsxWriter reads the size and fails in many ways on damaged pictures
                 skipped += 1
                 page.insert_textbox(row, column, f"[Picture not included: {alt or 'no description'}]")
+        elif kind == "link":
+            target, place = (_CONTROL.sub("", text) for text in (content, *description))
+            page.insert_textbox(row, column, "", {"url": _address(f"{target}#{place}" if target and place else target, place)})
         else:
             page.insert_textbox(row, column, _CONTROL.sub("", content.replace("\r\n", "\n").replace("\r", "\n")))
     return skipped
