@@ -6,6 +6,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 import re
 import statistics
+import unicodedata
 from uuid import uuid4
 
 from ..core import progress
@@ -20,7 +21,7 @@ from . import pdf_speed
 from .pdf_speed import pdfplumber, read_objects, unlocked
 from .pdf_tables import _aligned_tables, _paired_lines, _pairs, _render_table, _stitch_continued_tables, _table_blocks, _TableBlock
 from .pdf_text import (
-    _BULLETS, _CJK, _LIST_MARKER, _MARKS, _TEX_LIGATURES, _TEX_TEXT, _WORD, _annotation_markdown, _finish, _font_style,
+    _BULLETS, _SAYS, _CJK, _LIST_MARKER, _MARKS, _TEX_LIGATURES, _TEX_TEXT, _WORD, _annotation_markdown, _finish, _font_style,
     _join_lines, _light_annotations, _literal, _logical_text, _mark_scripts, _pdfium_page_text, _settle_baselines, _settle_spaces,
 )
 from .pdf_words import text_lines, text_words
@@ -87,9 +88,11 @@ def _line_facts(line):
         if facts["scan"]:  # text recognition loses the small space behind a list number
             text = re.sub(r"^(\(\d{1,2}\)|(?:\d{1,2}|[a-z])[.)])(?=[^\W\d_]{3})", r"\1 ", text)
         lead, symbol = text[:1], re.search(r"wingding|(?<!ui)(?<!ui )symbol|dingbat", fonts[0], re.I)
+        # A Greek letter or the piece of a tall bracket belongs to the text; so does a cross or a number in a circle.
+        symbol = symbol and not lead.isalpha() and (unicodedata.category(lead or " ") != "Sm" or lead in "→⋅∗") and not "\u239b" <= lead <= "\u23b3"
         if lead in _BULLETS or (text[1:2] == " " and (symbol or lead == "o" and "ourier" in fonts[0])):
             facts["bullet"] = True
-            text = text[1:].strip()
+            text = text if symbol and lead not in _BULLETS and (lead.isnumeric() or lead in _SAYS) else text[1:].strip()
     facts["text"] = text
     first = end = None
     for c in line["chars"]:

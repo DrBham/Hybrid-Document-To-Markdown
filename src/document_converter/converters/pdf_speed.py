@@ -26,7 +26,8 @@ sys.modules[_name].__dict__.update({key: sys.modules[_name].__dict__.get(key) fo
 from pdfminer import pdftypes
 from pdfminer.cmapdb import CMapDB
 from pdfminer.layout import LTContainer
-from pdfminer.pdffont import PDFUnicodeNotDefined
+from pdfminer.encodingdb import EncodingDB
+from pdfminer.pdffont import PDFSimpleFont, PDFUnicodeNotDefined
 from pdfminer.pdfinterp import LITERALS_ASCII85_DECODE, PDFPageInterpreter
 from pdfminer.pdftypes import PDFStream, resolve1, stream_value
 from pdfminer.psparser import KWD, LIT, PSBaseParser, PSKeyword, literal_name
@@ -440,6 +441,57 @@ pdftypes.zlib = _Zlib
 pdftypes.decompress_corrupted = _count_lost
 
 
+_SIGN_FONT = re.compile(r"(?:[A-Z]{6}\+)?(?:(symbol)(?=mt|ps|[-, ]|$)|(wingdings|webdings) ?-?([23])?|(?:itc)?zapfdingbats|monotypesorts)", re.I)
+_DINGBATS = {code: chr(code + (0x26E0 if code < 0x7F else 0x26C0)) for code in (*range(0x21, 0x7F), *range(0xA1, 0xF0), *range(0xF1, 0xFF))}
+_DINGBATS.update({0x80 + number: chr(0x2768 + number) for number in range(14)})
+_DINGBATS.update(zip(b"%*+Hlnstuw\xa8\xa9\xaa\xab\xd5\xd6\xd7", "\u260e\u261b\u261e\u2605\u25cf\u25a0\u25b2\u25bc\u25c6\u25d7\u2663\u2666\u2665\u2660\u2192\u2194\u2195"))
+_DINGBATS.update({0xAC + number: chr(0x2460 + number) for number in range(10)})
+# The names of these signs, in the order of their codes; other fonts use names such as "a65" for letters.
+_DINGBAT_NAMES = {"a" + name: _DINGBATS[code] for code, name in enumerate((
+    "1 2 202 3 4 5 119 118 117 11 12 13 14 15 16 105 17 18 19 20 21 22 23 24 25 26 27 28 6 7 8 9 10 29 30 31 32 33 34 35 36 37 38 39 40 "
+    "41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 203 75 204 76 77 78 79 81 82 "
+    "83 84 97 98 99 100").split(), 0x21)} | {f"a{number}": _DINGBATS[number + 52] for number in range(120, 161)}
+# The same signs, but every computer can show them.
+_PLAINER = str.maketrans("\U0001f5f6\U0001f5f4\U0001f5d9\U0001f5f8\U0001f5f7\U0001f5f5\U0001f5f9\U0001f78e\U0001f78f\U0001f868\U0001f869\U0001f86a\U0001f86b",
+                         "\u2717\u2717\u2717\u2713\u2612\u2612\u2611\u2610\u2610\u2190\u2191\u2192\u2193")
+_read_font = PDFSimpleFont.__init__
+
+
+def _read_named_signs(self, descriptor, widths, spec):
+    _read_font(self, descriptor, widths, spec)
+    found, encoding = _SIGN_FONT.match(str(getattr(self, "basefont", ""))), resolve1(spec.get("Encoding"))
+    if found and not found[1] and not found[2] and isinstance(encoding, dict):
+        code = 0
+        for item in resolve1(encoding.get("Differences")) or ():
+            if isinstance(item, int):
+                code = item
+                continue
+            self.cid2unicode[code] = _DINGBAT_NAMES.get(getattr(item, "name", ""), self.cid2unicode.get(code, ""))
+            code += 1
+
+
+PDFSimpleFont.__init__ = _read_named_signs
+
+
+def _sign(font, cid, text):
+    """What a font of signs draws; its letters are only places in the font: "m" in Symbol is the Greek one in "\u03bcg"."""
+    found = _SIGN_FONT.match(str(getattr(font, "basefont", font.fontname)))
+    if found is None or not text.strip():
+        return text
+    code = None
+    if isinstance(font, PDFSimpleFont) and (text.startswith("(cid:") or cid not in getattr(font.unicode_map, "cid2unichr", ()) and any(
+            font.cid2unicode is letters for letters in EncodingDB.encodings.values())):
+        code = cid
+    elif len(text) == 1 and ("\uf020" <= text <= "\uf0ff" or text < "\x80" and text.isalpha()
+                             or not found[1] and (text < "\x80" or "\xa0" <= text <= "\xff")):
+        code = ord(text) & 0xFF
+    if not found[1] and not found[2]:
+        return _DINGBATS.get(code, text)
+    from mammoth.docx.dingbats import dingbats  # here: few files need it
+    family = "Symbol" if found[1] else found[2].title() + (" " + found[3] if found[3] else "")
+    return chr(dingbats[family, code]).translate(_PLAINER) if (family, code) in dingbats else text
+
+
 class _Device(PDFPageAggregatorWithMarkedContent):
     def __init__(self, page):
         super().__init__(page.pdf.rsrcmgr, pageno=page.page_number, laparams=page.pdf.laparams)
@@ -491,7 +543,7 @@ class _Device(PDFPageAggregatorWithMarkedContent):
             text = font.to_unichr(cid)
         except PDFUnicodeNotDefined:
             text = self.handle_undefined_char(font, cid)
-        return text, font.char_width(cid)
+        return _sign(font, cid, text), font.char_width(cid)
 
     def render_string_horizontal(self, seq, matrix, pos, font, fontsize, scaling, charspace, wordspace, rise,
                                  dxscale, ncs, graphicstate):

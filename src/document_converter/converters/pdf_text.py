@@ -13,6 +13,7 @@ WORD_GAP = {"x_tolerance_ratio": 0.15}
 _HYPHEN, _SUP, _SUP_END, _SUB, _SUB_END = "\ufdd0", "\ufdd1", "\ufdd2", "\ufdd3", "\ufdd4"
 _MARKS = re.compile("[\ufdd0-\ufdd4]")
 _BULLETS = "•∙▪◦●○■□‣⁃➢➤►✓✔\uf0b7\uf0a7\uf0d8\uf0fc\uf076\uf0a8"
+_SAYS = "✕✖✗✘☐☑☒☎✆✉☞→➔"  # signs that mean something in front of a line
 # [n], (1) / 1. / 1) and a. / a); not initials ("A.") or abbreviations ("no.", "vol.").
 _LIST_MARKER = re.compile(r"^(?:\[\d+\]|[·\-–*]|\(?\d{1,2}[.)]|\(?[a-z][.)])\s")
 _CJK = re.compile("[\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef]")

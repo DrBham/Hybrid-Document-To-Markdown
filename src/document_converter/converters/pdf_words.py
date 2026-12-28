@@ -23,6 +23,11 @@ glyphname2unicode.update({
     "H9264": "ξ", "H9266": "π", "H9267": "ρ", "H9268": "σ", "H9270": "τ", "H9273": "χ", "H9274": "ψ", "H9275": "ω",
     "H9278": "φ",
 })
+# The pieces of tall brackets have a place of their own in Unicode since; the old one shows as a box.
+glyphname2unicode.update(zip((
+    "parenlefttp parenleftex parenleftbt parenrighttp parenrightex parenrightbt bracketlefttp bracketleftex bracketleftbt bracketrighttp "
+    "bracketrightex bracketrightbt bracelefttp braceleftmid braceleftbt braceex bracerighttp bracerightmid bracerightbt integralex "
+    "registerserif copyrightserif trademarkserif registersans copyrightsans trademarksans").split(), "⎛⎜⎝⎞⎟⎠⎡⎢⎣⎤⎥⎦⎧⎨⎩⎪⎫⎬⎭⎮®©™®©™"))
 _GAP = WORD_GAP["x_tolerance_ratio"]
 _UPRIGHT, _X0, _DOWN = itemgetter("upright"), itemgetter("x0"), itemgetter("top", "bottom")
 

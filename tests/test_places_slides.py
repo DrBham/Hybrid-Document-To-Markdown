@@ -8,6 +8,8 @@ from pptx.opc.package import Part
 from pptx.opc.packuri import PackURI
 from pptx.oxml import parse_xml
 
+from document_converter.core.options import ConversionOptions
+from document_converter.core.router import ConverterRouter
 from test_pptx_source import convert, new_slide
 
 NAMES = " ".join(f'xmlns:{prefix}="{address}"' for prefix, address in {
@@ -194,3 +196,53 @@ def test_ink_without_a_picture_is_named_and_does_not_stop_the_deck(tmp_path):
         slide.shapes._spTree.append(parse_xml(xml))
     result = convert(deck, tmp_path / "ink.pptx")
     assert "KATA" in result.markdown and "Ink drawings without a picture of them were left out." in result.warnings
+
+
+# PDF ------------------------------------------------------------------------------------------------------------------
+
+def stream(head, body):
+    return b"<< %s /Length %d >>\nstream\n%s\nendstream" % (head, len(body), body)
+
+
+def words(value, font=b"F1", top=400):
+    return b"BT /%s 11 Tf 1 0 0 1 60 %d Tm %s Tj ET\n" % (font, top, value if value[:1] == b"<" else b"(" + value + b")")
+
+
+def pdf(path, content=b"", objects=None, resources=b"", page=b"", catalog=b""):
+    """One page of ordinary text and ``content``; font X is object 10 and the annotations are those of ``page``."""
+    text = b"".join(words(b"Line %d tells what the committee wrote in %d." % (line, 1900 + 7 * line), top=760 - 14 * line) for line in range(6))
+    parts = {1: b"<< /Type /Catalog /Pages 2 0 R %s >>" % catalog, 2: b"<< /Type /Pages /Kids [6 0 R] /Count 1 >>",
+             3: b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+             6: b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 3 0 R /X 10 0 R >> %s >> /Contents 7 0 R %s >>" % (
+                 resources, page), 7: stream(b"", text + content), **(objects or {})}
+    data, places = bytearray(b"%PDF-1.7\n"), {}
+    for number, body in parts.items():
+        places[number] = len(data)
+        data += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    start = len(data)
+    data += b"xref\n0 1\n0000000000 65535 f \n" + b"".join(b"%d 1\n%010d 00000 n \n" % place for place in places.items())
+    path.write_bytes(data + b"trailer << /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF" % (max(parts) + 1, start))
+    return ConverterRouter(options=ConversionOptions(pdf_mode="images", metadata_mode="omit")).convert(path)
+
+
+def simple_font(name, more=b""):
+    return {10: b"<< /Type /Font /Subtype /Type1 /BaseFont /%s %s >>" % (name, more)}
+
+
+@pytest.mark.parametrize("font, value, expected", [
+    (simple_font(b"Symbol"), b"5 mg = 41\xb0", "5 μγ = 41°"),
+    (simple_font(b"ABCDEF+SymbolMT", b"/Encoding /WinAnsiEncoding"), b"a\xb3b", "α≥β"),
+    (simple_font(b"ZapfDingbats"), b"4 8 \xb7", "✔ ✘ ❷"),
+    (simple_font(b"ZapfDingbats", b"/Encoding << /Differences [65 /a20 /a24 /a121] >>"), b"A B C", "✔ ✘ ②"),
+    (simple_font(b"Wingdings"), b"x\xfb\xfe", "⌧✗☑"),
+    (simple_font(b"Helvetica"), b"5 mg", "5 mg"),
+], ids=["Symbol", "Symbol with letters declared", "ZapfDingbats", "ZapfDingbats by name", "Wingdings", "letters stay"])
+def test_signs_of_symbol_fonts_in_a_pdf(tmp_path, font, value, expected):
+    """These fonts draw signs in the places of letters: 5 mg is not 5 \u03bcg."""
+    assert expected in pdf(tmp_path / "signs.pdf", words(b"Dose", top=380) + b"BT /X 11 Tf 1 0 0 1 90 380 Tm (" + value + b") Tj ET\n", font).markdown
+
+
+@pytest.mark.parametrize("value, expected", [
+    (b"m = 5", "μ = 5"), (b"\xfd x", "⎬ ξ"), (b"\xb7 a", "- α")], ids=["Greek letter", "bracket", "bullet"])
+def test_a_line_that_starts_with_a_sign_keeps_it(tmp_path, value, expected):
+    assert f"\n{expected}" in pdf(tmp_path / "start.pdf", words(value, b"X"), simple_font(b"Symbol")).markdown
