@@ -186,6 +186,10 @@ PLACES = {
     "label of a form control": (p(r("a "), '<w:r><w:object><v:shape/><w:control r:id="box" w:name="CheckBox1"/></w:object></w:r>'), {
         "links": [("box", "control", "activeX/activeX1.xml")],
         "word__activeX__activeX1": '<ax:ocx><ax:ocxPr ax:name="Caption" ax:value="KATA"/></ax:ocx>'}, "a [Form control: KATA]"),
+    "link that leads nowhere": (p('<w:hyperlink r:id="gone">', r("KATA"), "</w:hyperlink>") + p(r("b")), {}, "KATA\n\nb"),
+    "picture that leads nowhere": (p(r("KATA "), inline(PICTURE.replace("img", "gone"))), {}, "KATA [Image unavailable in source]"),
+    "picture of an old file that leads nowhere": (
+        p(r("KATA "), '<w:r><w:pict><v:shape><v:imagedata r:id="gone"/></v:shape></w:pict></w:r>'), {}, "KATA [Image unavailable in source]"),
     "part of a master document": ('<w:subDoc r:id="sub"/>', {"links": [("sub", "subDocument", "file:///C:/me/KATA.docx")]}, "[Linked file: KATA.docx]"),
 }
 

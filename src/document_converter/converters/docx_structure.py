@@ -1902,6 +1902,14 @@ def _fill_bound_controls(root, archive, names):
 def _show_references(root, relations, archive, names):
     """Parts that Word shows in place and mammoth passes over: form controls and the documents of a master document."""
     targets = {key: (target, inside) for key, _, target, inside in relations}
+    for node in list(root.iter(w("hyperlink"), a("blip"), V + "imagedata")):
+        broken = [key for key, value in node.attrib.items() if key.startswith(f"{{{RELATION}}}") and value not in targets]
+        for key in broken:
+            del node.attrib[key]  # it leads nowhere, and mammoth would refuse the whole document
+        run = next(node.iterancestors(w("r")), None) if broken and node.tag != w("hyperlink") else None
+        if run is not None and not any(key.startswith(f"{{{RELATION}}}") for key in node.attrib):
+            run.addnext(_run("[Image unavailable in source]"))
+            node.getparent().remove(node)
     for control in list(root.iter(w("control"))):
         target, inside = targets.get(control.get(f"{{{RELATION}}}id"), ("", False))
         part = _part(archive, target, {}) if inside and target in names else None
