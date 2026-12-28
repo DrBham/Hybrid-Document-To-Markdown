@@ -89,10 +89,11 @@ def test_a_page_is_read_in_the_encoding_of_its_xml_declaration(tmp_path):
     assert convert(tmp_path / "page.xhtml", page.encode("iso-8859-2")).markdown == "zażółć gęślą"
 
 
-def test_rulers_in_preformatted_text_are_named_and_no_list_of_pictures(tmp_path):
-    result = convert(tmp_path / "page.html", "<pre>a" + "<img src='bar.gif'>" * 9 + "</pre>")
+@pytest.mark.parametrize("pictures", ["<img src='bar.gif'>" * 9, "<img src='file.gif' alt='[TXT]'>" * 2, "".join(f"<img src='{n}.gif'>" for n in range(4))])
+def test_icons_in_preformatted_text_are_named_and_no_list_of_pictures(tmp_path, pictures):
+    result = convert(tmp_path / "page.html", f"<pre>a{pictures}</pre>")
     assert result.markdown == "```\na\n```"
-    assert "Small pictures without a description inside preformatted text were left out." in result.warnings
+    assert result.warnings == ("Small pictures inside preformatted text were left out.",)
 
 
 @pytest.mark.parametrize("body", [

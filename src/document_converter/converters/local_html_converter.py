@@ -156,6 +156,8 @@ class OfficeWriter(MarkdownConverter):
         heading_style = "atx"
         keep_data_uris = False
 
+    joins_gaps = False  # whether empty lines alone become one with those around them
+
     def __init__(self, **options):
         super().__init__(**options)
         self._numbers, self._tags = {}, 0
@@ -191,7 +193,7 @@ class OfficeWriter(MarkdownConverter):
                 parts.append(text)
                 continue
             leading, content, trailing = re_extract_newlines.match(text).groups()
-            if not content:  # empty lines alone: one with those before and behind them
+            if not content and self.joins_gaps:
                 parts[-1] = "\n" * min(2, max(len(parts[-1]), len(leading)))
                 continue
             if parts[-1] and leading:
@@ -267,6 +269,8 @@ class OfficeWriter(MarkdownConverter):
 
 
 class MarkdownWriter(OfficeWriter):
+    joins_gaps = True
+
     def convert_a(self, el, text, parent_tags):
         # <a href="script">script</a> must not become the autolink "<script>".
         self.options["autolinks"] = url_scheme(el.get("href", "")) != ""
@@ -934,7 +938,9 @@ def protect_code(soup, preserved):
             node.insert_after(shown)
         pictures = node("img")
         named = [picture for picture in pictures if picture.get("alt") or picture.get("title")]
-        if len(pictures) > len(named) + 3:  # rulers, bars and icons between the letters
+        if len({picture.get("src") for picture in pictures}) < len(pictures):  # the icons of a list of files
+            left_out, pictures = True, []
+        elif len(pictures) > len(named) + 3:  # rulers and bars between the letters
             left_out, pictures = True, named
         for picture in reversed(pictures):
             node.insert_after(picture.extract())
@@ -1144,7 +1150,7 @@ class LocalHtmlConverter:
             warnings.append("Tables used for page layout were written as ordinary text.")
         protect_scripts(soup, preserved)
         if protect_code(soup, preserved):
-            warnings.append("Small pictures without a description inside preformatted text were left out.")
+            warnings.append("Small pictures inside preformatted text were left out.")
         if name_remote_media(soup):
             warnings.append(REMOTE_PICTURE)
         progress.alive()
