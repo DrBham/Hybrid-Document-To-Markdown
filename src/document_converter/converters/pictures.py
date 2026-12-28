@@ -68,6 +68,8 @@ class PictureConverter(BaseConverter):
                 shown = _SHOWN.get(picture.format)
                 # An animation is one picture; a TIFF holds the pages of a document.
                 count = 1 if shown else _pages(picture, self.options.max_pdf_pages)
+                if shown and picture.format != "MPO" and getattr(picture, "is_animated", False):  # an MPO is a photo with helper pictures
+                    notes.append("This picture is an animation: only the text of its first frame was read.")
                 return shown, count, _write_pdf(pdf, _frames(picture, count, notes), None if shown else [])
         except (Image.DecompressionBombError, MemoryError) as exc:
             raise UnsupportedSource(TOO_LARGE) from exc
@@ -112,6 +114,10 @@ def _frames(picture, count, notes):
             return
         if page.mode.startswith("I;16"):  # Pillow would cut these to white
             page = page.point(lambda value: value / 256).convert("L")
+        elif page.mode in {"I", "F"}:  # their numbers have no fixed range
+            low, high = page.getextrema()
+            scale = 255 / (high - low) if high > low else 1
+            page = page.point(lambda value: value * scale - low * scale).convert("L")
         shrink = max(1, max(page.size) / MAX_SIDE, math.sqrt(page.width * page.height / READ_PIXELS))
         if shrink > 1 and page.mode != "1":
             if page.mode == "P":
@@ -119,7 +125,10 @@ def _frames(picture, count, notes):
             page = page.resize((max(1, round(page.width / shrink)), max(1, round(page.height / shrink))), Image.Resampling.BOX)
         if "A" in page.mode or "transparency" in page.info:
             page = page.convert("RGBA")
-            page = Image.alpha_composite(Image.new("RGBA", page.size, "white"), page).convert("RGB")
+            paper = Image.alpha_composite(Image.new("RGBA", page.size, "white"), page).convert("RGB")
+            if paper.convert("L").getextrema()[0] > 200:  # light drawing made for a dark ground
+                paper = Image.alpha_composite(Image.new("RGBA", page.size, "black"), page).convert("RGB")
+            page = paper
         elif page.mode not in {"1", "L", "RGB"}:
             page = page.convert("RGB")
         yield page
