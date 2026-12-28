@@ -19,6 +19,7 @@ _BUILTIN_NAMES = ("Consolidate_Area Auto_Open Auto_Close Extract Database Criter
 _PASSWORD = "VelvetSweatshop"  # Excel tries it before it asks: files that are only protected against changes use it
 _PLAIN_RECORDS = {0x809, 0x2F, 0xE1, 0x194, 0x195, 0x196, 0x138}  # never encrypted
 _CHART, _NOTE = 5, 0x19
+_CHECKS = dict.fromkeys((11, 12), {1: "\u2611 ", 2: "\u2612 "})  # the state of a check box or an option
 _AXES = {3: 0, 2: 1, 7: 2}  # category, value, series axis: the order of an .xlsx chart
 
 
@@ -294,9 +295,9 @@ class _ChartNames:
 
     def __init__(self, book):
         self.book, self.stack, self.last = book, [], 0
-        self.title, self.series, self.axes, self.ranges = [], [], [], []
+        self.title, self.series, self.axes, self.others, self.ranges = [], [], [], [], []
 
-    def read(self, kind, body):
+    def read(self, kind, body, more):
         if kind == 0x1033:
             self.stack.append([self.last, "", 0])
         elif kind == 0x1034 and self.stack:
@@ -305,8 +306,10 @@ class _ChartNames:
                 self.series.append(text)
             elif text and block == 0x1025 and link in _AXES:
                 self.axes.append((_AXES[link], text))
-            elif text and block == 0x1025 and link == 1:
-                self.title.append(text)
+            elif text and block == 0x1025:  # the title, or a label that somebody typed
+                (self.title if link == 1 else self.others).append(text)
+        elif kind == 0x1B6 and more and unpack_from("<H", body, 10)[0]:  # a text box on the chart
+            self.others.append(self.book.box_text(body, more)[0].strip())
         elif kind == 0x100D and self.stack and not self.stack[-1][1]:
             self.stack[-1][1] = self.book.text(body, 2, 1)[0]
         elif kind == 0x1027 and self.stack:
@@ -321,7 +324,8 @@ class _ChartNames:
         self.last = kind
 
     def names(self):
-        return list(dict.fromkeys(self.title + self.series + [text for _, text in sorted(self.axes)]))
+        return list(dict.fromkeys(self.title + self.series + [text for _, text in sorted(self.axes)]
+                                  + [text for text in self.others if re.search(r"\w", text)]))
 
 
 class BiffBook(Book):
@@ -334,11 +338,17 @@ class BiffBook(Book):
         self.version = {0x009: 2, 0x209: 3, 0x409: 4}.get(opcode) or (8 if version >= 0x600 else 5 if version >= 0x500 else 2)
         self.encoding, self.texts, self.styles, self.formats = "cp1252", [], [], dict(FORMATS) if self.version >= 5 else {}
         self.names, self.books, self.references, self.pictures = [], [], [], bytearray()
+        self.meanings = {}  # number of a visible name: the tokens of what it stands for
         self.fonts, self.style_fonts = [], []  # the look of each font; the font of each cell style
         self.runs, self.rich = {}, {}  # number of a shared text: where another font begins; its .xlsx form by number and look
         starts = self._globals(source.stem)
         self.formats = {number: self.formats.get(number) or "General" for number in {*self.formats, *self.styles}}
         self.pictures = _blips(bytes(self.pictures))
+        for number, tokens in self.meanings.items():
+            try:
+                self.defined.setdefault(self.names[number], formula_text(tokens, b"", self.version, self, (0, 0)))
+            except Unreadable:
+                pass  # the formula that uses it still names it
         for number, (sheet, start) in enumerate(zip(self.sheets, starts)):
             if self.wanted(sheet):
                 if start + 4 > len(self.data) or unpack_from("<H", self.data, start)[0] not in _BOF:
@@ -441,6 +451,9 @@ class BiffBook(Book):
                     self.styles.append(unpack_from("<H", body, 2)[0] if kind == 0xE0 else body[2] & 0x3F if kind == 0x43 else body[1])
                 elif kind in (0x18, 0x218):
                     self.names.append(self._name(body))
+                    if self.version >= 5 and not body[0] & 0x2F:  # neither hidden, nor a macro, nor a name of Excel itself
+                        start = 15 + (body[3] << (body[14] & 1)) if self.version == 8 else 14 + body[3]
+                        self.meanings[len(self.names) - 1] = body[start:start + unpack_from("<H", body, 4)[0]]
                 elif kind == 0x1AE:
                     self.books.append(self._outside(body, more))
                 elif kind == 0x17:
@@ -576,7 +589,7 @@ class BiffBook(Book):
                         break
                     continue
                 if chart is not None:
-                    chart[1].read(kind, body)
+                    chart[1].read(kind, body, more)
                     continue
                 if kind == 0xFD:
                     row, column, style, number = unpack_from("<HHHI", body)
@@ -661,15 +674,15 @@ class BiffBook(Book):
                 elif kind == 0x1B6:
                     count, rest = unpack_from("<H", body, 10)[0], more
                     if count:
-                        pieces = _Pieces(more)
-                        pieces.position = 1
-                        text = pieces.chars(count, more[0][0] & 1)
+                        text, last = self.box_text(body, more)
                         if objects:
                             objects[-1]["text"] = text
-                        rest = more[pieces.number + 2:]
+                        rest = more[last + 2:]
                     drawing += b"".join(rest)
                 elif kind == 0x1C:
                     notes.append(body)
+                elif kind == 0x1BE and version == 8:
+                    self._validation(sheet, body + b"".join(more))
                 elif kind == 0x7F and objects:
                     objects[-1]["data"] = as_png((body + b"".join(more))[8:])
             except (error, *BROKEN) as exc:
@@ -695,6 +708,33 @@ class BiffBook(Book):
         position += 1 if self.version == 2 else 2
         return value, (body[position:position + size], body[position + size:])
 
+    @staticmethod
+    def box_text(body, more):
+        """The text of a box, and the number of the last record that holds a part of it."""
+        pieces = _Pieces(more)
+        pieces.position = 1
+        return pieces.chars(unpack_from("<H", body, 10)[0], more[0][0] & 1), pieces.number
+
+    def _validation(self, sheet, body):
+        """The choices and messages of cells that allow only certain values."""
+        flags, position, texts = unpack_from("<I", body)[0], 4, []
+        for _ in range(4):
+            value, position = self.text(body, position, 2)
+            texts.append(value.strip("\0"))
+        size = unpack_from("<H", body, position)[0]
+        tokens, position = body[position + 4:position + 4 + size], position + 4 + size
+        position += 4 + unpack_from("<H", body, position)[0]
+        areas = unpack_from(f"<{unpack_from('<H', body, position)[0] * 4}H", body, position + 2)
+        areas = list(zip(areas[::4], areas[2::4], areas[1::4], areas[3::4]))
+        source = ""
+        if flags & 15 == 3 and areas:
+            try:
+                source = formula_text(tokens, b"", self.version, self, areas[0][:2], shared=True).replace("\0", ",")
+            except Unreadable:
+                self.unread = True
+        title, wrong_title, text, wrong = texts
+        sheet.validate(areas, source, (title, text) if flags & 0x40000 else (), (wrong_title, wrong) if flags & 0x80000 else ())
+
     def _object(self, body):
         if self.version < 8:
             kind, _, _, column, _, row = unpack_from("<6H", body, 4)
@@ -705,7 +745,13 @@ class BiffBook(Book):
                 text = body[max(end - count, 50):max(end, 50)].decode(self.encoding, "replace")
             return {"kind": kind, "text": text, "place": (row, column)}
         kind, number = unpack_from("<HH", body, 4)
-        return {"kind": kind, "id": number, "text": ""}
+        item, position = {"kind": kind, "id": number, "text": ""}, 22
+        while kind in _CHECKS and position + 6 <= len(body):
+            part, size = unpack_from("<HH", body, position)
+            if part == 0x12:
+                item["state"] = _CHECKS[kind].get(unpack_from("<H", body, position + 4)[0], "\u2610 ")
+            position += 4 + size
+        return item
 
     def _notes(self, sheet, notes, objects):
         texts, cell, left = {item.get("id"): item["text"] for item in objects if item["kind"] == _NOTE}, None, 0
@@ -744,8 +790,11 @@ class BiffBook(Book):
                 number = shape["picture"] - 1
                 data = _blip(self.pictures[number]) if number < len(self.pictures) else None
                 sheet.objects.append((*place, "picture", data, shape["alt"]))
-            if item["text"].strip():
-                sheet.objects.append((*place, "text", item["text"].strip()))
+            text = item.get("state", "") + item["text"].strip()
+            if not text and not shape["picture"] and "chart" not in item and shape["alt"].strip():
+                text = f"Shape: {shape['alt'].strip()}"
+            if text:
+                sheet.objects.append((*place, "text", text))
         for item in objects:
             if "placed" in item or item["kind"] == _NOTE:
                 continue

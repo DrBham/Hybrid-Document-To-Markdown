@@ -62,7 +62,18 @@ class Sheet:
         self.comments = {}  # (row, column): (author, text)
         self.objects = []  # (row, column, "picture", bytes or None, description), (.., "chart", names, its ranges), (.., "text", text)
         self.header = self.footer = ""  # of the printed page, in the codes of Excel
+        self.validations = []  # as XlsxWriter keeps them
         self.damaged = False
+
+    def validate(self, areas, source, message, wrong):
+        """Keep the choices of cells, and the (title, text) that Excel shows beside them and after a wrong value."""
+        found = {"input_title": message, "error_title": wrong}
+        texts = {key: _CONTROL.sub("", text) for name, pair in found.items()
+                 for key, text in zip((name, name.replace("title", "message")), pair) if text}
+        if areas and (source or texts):
+            self.validations.append({
+                "cells": areas, "validate": "list" if source else "none", "criteria": "between", "ignore_blank": True, "dropdown": True,
+                "show_input": bool(message), "show_error": bool(wrong), "value": _CONTROL.sub("", source), "maximum": None, **texts})
 
 
 class Book:
@@ -74,6 +85,7 @@ class Book:
         self.options, self.sheets, self.date1904, self.notes = options, [], False, []
         self.count = self.size = self.work = self.pictures_size = 0
         self.unread = False
+        self.defined = {}  # names and what they stand for
 
     def wanted(self, sheet):
         """Sheets nobody will see are named by the .xlsx path; reading their cells would only cost time."""
@@ -180,6 +192,8 @@ def _write(book, path):
         pages.append((page, name))
         if sheet.state != VISIBLE:
             page.hide() if sheet.state == HIDDEN else page.very_hidden()
+    # shortcut: private; define_name() refuses names that other programs write.
+    output.defined_names += [[_CONTROL.sub("", name), -1, _CONTROL.sub("", text), False] for name, text in book.defined.items()]
     for page, name in pages:
         page.name = name  # set last: names longer than Excel allows occur, and are kept
     output.close()
@@ -253,6 +267,7 @@ def _write_sheet(page, sheet, style, chart, book):
     # shortcut: private; merge_range() would write every cell again and refuses overlaps.
     page.merge += [area for area in sheet.merged[:100_000] if area[0] <= area[2] < MAX_ROWS and area[1] <= area[3] < MAX_COLUMNS]
 
+    page.validations += sheet.validations  # shortcut: private; data_validation() refuses long texts.
     skipped = 0
     for row, column, kind, content, *description in sheet.objects:
         row, column = min(row, MAX_ROWS - 1), min(column, MAX_COLUMNS - 1)
@@ -312,6 +327,12 @@ class _XmlBook(Book):
                     self._style(element)
                 elif element.tag == _X + "Date1904":
                     self.date1904 = True
+                elif element.tag == _SS + "NamedRange":
+                    if element.get(_SS + "Hidden") != "1":
+                        try:
+                            self.defined.setdefault(element.get(_SS + "Name") or "", from_r1c1((element.get(_SS + "RefersTo") or "").removeprefix("="), 0, 0))
+                        except Unreadable:
+                            pass  # the formula that uses it still names it
                 elif sheet is None:
                     continue
                 elif element.tag == _SS + "Column":
@@ -332,6 +353,8 @@ class _XmlBook(Book):
                         del element.getparent()[0]
                 elif element.tag in {_X + "Header", _X + "Footer"}:
                     setattr(sheet, "header" if element.tag == _X + "Header" else "footer", element.get(_X + "Data") or "")
+                elif element.tag == _X + "DataValidation":
+                    self._validation(sheet, element)
                 elif element.tag == _X + "Visible" and element.text in {"SheetHidden", "SheetVeryHidden"}:
                     sheet.state = HIDDEN if element.text == "SheetHidden" else VERY_HIDDEN
                 elif element.tag == _SS + "Worksheet":
@@ -352,6 +375,27 @@ class _XmlBook(Book):
         if (font := element.find(_SS + "Font")) is not None:
             look = _HTML_LOOKS.get(font.get(_SS + "VerticalAlign"), 0) | (STRUCK if font.get(_SS + "StrikeThrough") == "1" else 0)
         self.formats[element.get(_SS + "ID")] = _NAMED_FORMATS.get(text, text) or "General", look
+
+    def _validation(self, sheet, element):
+        """The choices and messages of cells that allow only certain values."""
+        def text(name):
+            return (element.findtext(_X + name) or "").strip()
+
+        areas, first = [], None
+        try:
+            for part in text("Range").split(","):
+                corners = [(_whole(row, 1) - 1, _whole(column, 1) - 1) for row, column in re.findall(r"R(\d+)C(\d+)", part)]
+                if corners:
+                    areas.append((*corners[0], *corners[-1]))
+            first = areas[0][:2] if areas else (0, 0)
+            source = text("CellRangeList") or text("Value") if text("Type") == "List" else ""
+            source = source if source.startswith('"') or not source or "," in source and "(" not in source else from_r1c1(source.removeprefix("="), *first)
+        except Unreadable:
+            source, self.unread = "", True
+        if source and "," in source and "(" not in source and not source.startswith('"'):
+            source = f'"{source}"'
+        sheet.validate(areas, source, () if element.find(_X + "InputHide") is not None else (text("InputTitle"), text("InputMessage")),
+                       () if element.find(_X + "ErrorHide") is not None else (text("ErrorTitle"), text("ErrorMessage")))
 
     @staticmethod
     def _span(element, position):

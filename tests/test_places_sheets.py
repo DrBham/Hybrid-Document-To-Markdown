@@ -1,0 +1,267 @@
+"""Every place of a workbook that can hold words, one marker word in each: no marker may be lost without a note."""
+from io import BytesIO
+import re
+from struct import pack
+from zipfile import ZIP_DEFLATED, ZipFile
+
+from PIL import Image
+import pytest
+from test_legacy_excel import art, bof, number, rec, save, text
+from test_legacy_excel import workbook as old_workbook
+
+from document_converter.core.options import ConversionOptions
+from document_converter.core.router import ConverterRouter
+
+OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006"
+OPEN = "http://schemas.openxmlformats.org"
+MS = "http://schemas.microsoft.com/office"
+CHART = f"{OPEN}/drawingml/2006/chart"
+DIAGRAM = f"{OPEN}/drawingml/2006/diagram"
+SPACES = " ".join(f'xmlns:{name}="{uri}"' for name, uri in {
+    "r": f"{OFFICE}/relationships", "m": f"{OFFICE}/math", "mc": f"{OPEN}/markup-compatibility/2006", "a": f"{OPEN}/drawingml/2006/main",
+    "xdr": f"{OPEN}/drawingml/2006/spreadsheetDrawing", "cdr": f"{OPEN}/drawingml/2006/chartDrawing", "c": CHART, "dgm": DIAGRAM,
+    "c15": f"{MS}/drawing/2012/chart", "a14": f"{MS}/drawing/2010/main", "x14": f"{MS}/spreadsheetml/2009/9/main", "xm": f"{MS}/excel/2006/main",
+    "v": "urn:schemas-microsoft-com:vml", "o": "urn:schemas-microsoft-com:office:office", "x": "urn:schemas-microsoft-com:office:excel",
+    "rich": f"{MS}/spreadsheetml/2017/richdata"}.items())
+MAIN = f'xmlns="{OPEN}/spreadsheetml/2006/main" {SPACES}'
+FIVE = '<row r="1"><c r="A1"><v>5</v></c></row>'
+
+
+def relations(*entries):
+    return f'<Relationships xmlns="{OPEN}/package/2006/relationships">' + "".join(
+        f'<Relationship Id="{name}" Type="{kind if "/" in kind else f"{OFFICE}/relationships/{kind}"}" Target="{target}"'
+        + (' TargetMode="External"' if ":" in target else "") + "/>" for name, kind, target in entries) + "</Relationships>"
+
+
+def shown(path):
+    """What a reader of the result sees, without the escapes: (text, notes)."""
+    result = ConverterRouter(options=ConversionOptions(pdf_mode="images", metadata_mode="omit")).convert(path)
+    return result.markdown.replace("\\", ""), " ".join(result.warnings)
+
+
+def book(tmp_path, rows=FIVE, after="", related=(), parts=(), names="", linked=(), strings=(), kind="worksheet"):
+    """A workbook with one sheet, written part by part; ``related`` and ``linked`` are the relations of the sheet and of the workbook."""
+    root = kind.rsplit("/", 1)[-1] if kind != f"{MS}/2006/relationships/xlMacrosheet" else "worksheet"
+    files = {
+        "[Content_Types].xml": f'<Types xmlns="{OPEN}/package/2006/content-types"/>',
+        "_rels/.rels": relations(("rId1", "officeDocument", "xl/workbook.xml")),
+        "xl/workbook.xml": f'<workbook {MAIN}><sheets><sheet name="S" sheetId="1" r:id="s1"/></sheets>{names}</workbook>',
+        "xl/_rels/workbook.xml.rels": relations(("s1", kind, "worksheets/sheet1.xml"), ("t1", "sharedStrings", "sharedStrings.xml"), *linked),
+        "xl/sharedStrings.xml": f"<sst {MAIN}>{''.join(strings)}</sst>",
+        "xl/worksheets/sheet1.xml": f"<{root} {MAIN}>{'' if root == 'chartsheet' else f'<sheetData>{rows}</sheetData>'}{after}</{root}>",
+        "xl/worksheets/_rels/sheet1.xml.rels": relations(*related), **dict(parts)}
+    path = tmp_path / "book.xlsx"
+    with ZipFile(path, "w", ZIP_DEFLATED) as archive:
+        for name, content in files.items():
+            archive.writestr(name, content)
+    return shown(path)
+
+
+def picture():
+    data = BytesIO()
+    Image.new("RGB", (30, 30), "red").save(data, "PNG")
+    return data.getvalue()
+
+
+def lines(*texts):
+    return "".join("<a:p>" + "".join(run if run[0] == "<" else f"<a:r><a:t>{run}</a:t></a:r>" for run in line) + "</a:p>" for line in texts)
+
+
+def shape(content="", inside="", look="", **attributes):
+    given = "".join(f' {name}="{value}"' for name, value in {"id": 7, "name": "Shape 1", **attributes}.items())
+    return (f"<xdr:sp><xdr:nvSpPr><xdr:cNvPr{given}>{inside}</xdr:cNvPr></xdr:nvSpPr><xdr:spPr>{look}</xdr:spPr>"
+            + (f"<xdr:txBody>{content}</xdr:txBody>" if content else "") + "</xdr:sp>")
+
+
+def anchor(content, row=3):
+    return f"<xdr:twoCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:row>{row}</xdr:row></xdr:from>{content}</xdr:twoCellAnchor>"
+
+
+def versions(choice, fallback=""):
+    return f'<mc:AlternateContent><mc:Choice Requires="a14">{choice}</mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>'
+
+
+def drawing(content, *linked, parts=(), after="", related=()):
+    return {"after": after + '<drawing r:id="d1"/>', "related": (("d1", "drawing", "../drawings/drawing1.xml"), *related), "parts": {
+        "xl/drawings/drawing1.xml": f"<xdr:wsDr {SPACES}>{content}</xdr:wsDr>", "xl/drawings/_rels/drawing1.xml.rels": relations(*linked),
+        "xl/media/image1.png": picture(), **dict(parts)}}
+
+
+def frame(content, alt=""):
+    return anchor(f'<xdr:graphicFrame><xdr:nvGraphicFramePr><xdr:cNvPr id="4" name="Chart 1" descr="{alt}"/></xdr:nvGraphicFramePr>'
+                  f"<a:graphic><a:graphicData>{content}</a:graphicData></a:graphic></xdr:graphicFrame>")
+
+
+def series(inside="", cells="S!$A$1"):
+    return (f"<c:ser><c:tx><c:v>Units</c:v></c:tx>{inside}<c:val><c:numRef><c:f>{cells}</c:f><c:numCache>"
+            '<c:pt idx="0"><c:v>5</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser>')
+
+
+def chart(plot, title="", alt="", drawn=""):
+    return drawing(frame('<c:chart r:id="c1"/>', alt), ("c1", "chart", "../charts/chart1.xml"), parts={
+        "xl/charts/chart1.xml": f'<c:chartSpace {SPACES}><c:chart>{title}<c:plotArea>{plot}</c:plotArea></c:chart><c:userShapes r:id="u1"/></c:chartSpace>',
+        "xl/charts/_rels/chart1.xml.rels": relations(("u1", "chartUserShapes", "../drawings/drawing2.xml")),
+        "xl/drawings/drawing2.xml": f"<c:userShapes {SPACES}><cdr:relSizeAnchor><cdr:sp><cdr:txBody>{drawn}</cdr:txBody></cdr:sp></cdr:relSizeAnchor></c:userShapes>"})
+
+
+def old_drawing(kind, content="", more=""):
+    return {"related": (("v1", "vmlDrawing", "../drawings/vmlDrawing1.vml"),), "parts": {"xl/drawings/vmlDrawing1.vml": (
+        f'<xml {SPACES}><v:shape id="_x0000_s1025"><v:textbox><div><font>{content}</font></div></v:textbox><x:ClientData ObjectType="{kind}">'
+        f"<x:Anchor>1, 0, 3, 0, 4, 0, 5, 0</x:Anchor>{more}</x:ClientData></v:shape></xml>")}}
+
+
+def control(properties, row=3, number=1025):
+    """A form control as Excel 2010 writes it: its anchor stands in a choice between versions."""
+    return drawing(versions(anchor(shape(id=number, hidden=1), row)), after=f'<controls><control shapeId="{number}" r:id="f1"/></controls>',
+                   related=(("f1", "ctrlProp", "../ctrlProps/ctrlProp1.xml"),),
+                   parts={"xl/ctrlProps/ctrlProp1.xml": f'<formControlPr xmlns="{MS}/spreadsheetml/2009/9/main" {properties}</formControlPr>'})
+
+
+def rich_value(keys, *values):
+    """A cell that shows a data type or a picture of the web; the file has #VALUE! there."""
+    return {"rows": '<row r="1"><c r="A1" t="e" vm="1"><v>#VALUE!</v></c></row>', "parts": {
+        "xl/metadata.xml": f'<metadata {MAIN}><futureMetadata name="XLRICHVALUE"><bk><extLst><ext><rich:rvb i="0"/></ext></extLst></bk></futureMetadata>'
+                           '<valueMetadata><bk><rc t="1" v="0"/></bk></valueMetadata></metadata>',
+        "xl/richData/rdrichvalue.xml": f"<rich:rvData {SPACES}><rich:rv s=\"0\">{''.join(f'<rich:v>{value}</rich:v>' for value in values)}</rich:rv></rich:rvData>",
+        "xl/richData/rdrichvaluestructure.xml": f"<rich:rvStructures {SPACES}><rich:s>{''.join(f'<rich:k n={chr(34)}{key}{chr(34)}/>' for key in keys)}</rich:s></rich:rvStructures>"}}
+
+
+FILE = {"names": '<externalReferences><externalReference r:id="x1"/></externalReferences>', "linked": (("x1", "externalLink", "externalLinks/externalLink1.xml"),),
+        "parts": {"xl/externalLinks/_rels/externalLink1.xml.rels": relations(("rId1", "externalLinkPath", "file:///C:/Data/KATA%201.xlsx"))}}
+MESSAGES = 'showInputMessage="1" showErrorMessage="1" promptTitle="KATA1" prompt="KATA2" errorTitle="KATA3" error="KATA4"'
+EQUATION = "<m:f><m:num><m:r><m:t>KATA1</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f>"
+FILLED = '<a:blipFill><a:blip r:embed="p1"/><a:stretch/></a:blipFill>'
+PLACES = {
+    "phonetic guide that the cell shows": ({"strings": ["<si><t>東京</t><rPh><t>KATA1</t></rPh></si>"],
+                                            "rows": '<row r="1"><c r="A1" t="s" ph="1"><v>0</v></c></row>'}, "東京(KATA1)"),
+    "text of a data type": (rich_value(("%cvi", "_DisplayString"), 7, "KATA1"), "\nKATA1\n"),
+    "picture of the web in a cell": (rich_value(("WebImageIdentifier", "Text"), 0, "KATA1"), "[Picture not included: KATA1]"),
+    "name of a linked workbook": ({**FILE, "rows": '<row r="1"><c r="A1"><f>[1]Mei!A1+\'[1]It\'\'s\'!B2+[1]!Rate&amp;"[1]x!"</f><v>5</v></c></row>'},
+                                  "`='[KATA 1.xlsx]Mei'!A1+'[KATA 1.xlsx]It''s'!B2+'KATA 1.xlsx'!Rate&\"[1]x!\"`"),
+    "a column named by a number is no linked workbook": ({**FILE, "rows": '<row r="1"><c r="A1"><f>SUM(T[1])*S!A2</f><v>5</v></c></row>'}, "`=SUM(T[1])*S!A2`"),
+    "input cells of a data table": ({"rows": '<row r="1"><c r="A1"><f t="dataTable" ref="A1:A3" dt2D="1" dtr="1" r1="H7" r2="J9"/><v>5</v></c></row>'}, "{=TABLE(H7,J9)}"),
+    "input cell of a data table in a column": ({"rows": '<row r="1"><c r="A1"><f t="dataTable" ref="A1:A3" r1="H7"/><v>5</v></c></row>'}, "{=TABLE(,H7)}"),
+    "messages of a cell": ({"after": f'<dataValidations><dataValidation type="whole" {MESSAGES} sqref="B2 C3"/></dataValidations>'},
+                           "- B2, C3: KATA1: KATA2\n- B2, C3: on a wrong value: KATA3: KATA4\n"),
+    "meaning of a name in choices": ({"after": '<dataValidations><dataValidation type="list" sqref="B2"><formula1>Cities</formula1></dataValidation></dataValidations>',
+                                      "names": '<definedNames><definedName name="Cities">KATA1!$A$1</definedName></definedNames>'}, "- Cities: `=KATA1!$A$1`"),
+    "scenario": ({"after": '<scenarios><scenario name="KATA1" user="KATA2" comment="KATA3"><inputCells r="A1" val="KATA4"/></scenario></scenarios>'},
+                 "- KATA1 (KATA2): A1 = KATA4; KATA3"),
+    "screen tip of a link": ({"after": '<hyperlinks><hyperlink ref="A1" r:id="l1" tooltip="KATA1"/></hyperlinks>',
+                              "related": (("l1", "hyperlink", "https://a.example/"),)}, "- A1 (screen tip): KATA1"),
+    "description of a table": ({"related": (("t1", "table", "../tables/table1.xml"),), "parts": {
+        "xl/tables/table1.xml": f'<table {MAIN} ref="A1:A2"><extLst><ext><x14:table altText="KATA1" altTextSummary="KATA2"/></ext></extLst></table>'}}, "- A1:A2: KATA1: KATA2"),
+    "title of a slicer": ({"related": (("t1", f"{MS}/2007/relationships/slicer", "../slicers/slicer1.xml"),), "parts": {
+        "xl/slicers/slicer1.xml": '<slicers><slicer name="a" caption="KATA1"/></slicers>'}}, "Slicers:\n- KATA1"),
+    "broken line in a shape": (drawing(anchor(shape(lines(["KATA1", "<a:br/>", "KATA2"], ["KATA3"])))), "- B4: KATA1 KATA2 KATA3"),
+    "equation in a shape": (drawing(anchor(versions(shape(lines(["Area ", f"<a14:m><m:oMath>{EQUATION}</m:oMath></a14:m>", " here"])), shape(lines(["KATA1/2"]))))),
+                            "- B4: Area $frac{KATA1}{2}$ here\n"),
+    "alternative texts": (drawing(anchor(shape(descr="KATA1")) + anchor(shape(lines(["Go"]), descr="KATA2", title="KATA3")) + anchor(
+        '<xdr:grpSp><xdr:nvGrpSpPr><xdr:cNvPr id="2" name="G" descr="KATA4"/></xdr:nvGrpSpPr></xdr:grpSp>') + anchor(
+        '<xdr:cxnSp><xdr:nvCxnSpPr><xdr:cNvPr id="3" name="C" descr="KATA5"/></xdr:nvCxnSpPr></xdr:cxnSp>')),
+        "- B4: Shape: KATA1\n- B4: Go (alternative text: KATA3: KATA2)\n- B4: Shape: KATA4\n- B4: Shape: KATA5"),
+    "links of shapes": (drawing(anchor(shape(lines(["Go"]), '<a:hlinkClick r:id="l1"/>')) + anchor(shape(lines(["Back"]), '<a:hlinkClick r:id="l2"/>'), 5),
+                                ("l1", "hyperlink", "https://kata1.example/"), ("l2", "hyperlink", "#KATA2!A1")),
+                        "- B4: [https://kata1.example/](<https://kata1.example/>)\n- B6: KATA2!A1\n"),
+    "a link that would run code": (drawing(anchor(shape(inside='<a:hlinkClick r:id="l1"/>')), ("l1", "hyperlink", "javascript:KATA1")), "- B4: javascript:KATA1\n"),
+    "picture that fills a shape": (drawing(anchor(shape(look=FILLED, descr="KATA1")), ("p1", "image", "../media/image1.png")), "Image anchored at B4:\n\n![S — B4: KATA1]"),
+    "SmartArt": (drawing(frame('<dgm:relIds r:dm="g1"/>', "KATA3"), ("g1", "diagramData", "../diagrams/data1.xml"), parts={"xl/diagrams/data1.xml": (
+        f'<dgm:dataModel {SPACES}><dgm:ptLst><dgm:pt modelId="1"><dgm:t>{lines(["KA", "TA1"])}</dgm:t></dgm:pt><dgm:pt modelId="2" type="sibTrans"><dgm:t>'
+        f"{lines(['KATA2'])}</dgm:t></dgm:pt></dgm:ptLst></dgm:dataModel>")}), "Diagram: KATA1; KATA2; alternative text: KATA3"),
+    "words of a chart": (chart(f"<c:scatterChart>{series('<c:trendline><c:name>KATA3</c:name></c:trendline>')}</c:scatterChart><c:valAx><c:dispUnits>"
+                               '<c:builtInUnit val="tenMillions"/><c:dispUnitsLbl/></c:dispUnits></c:valAx>', f"<c:title><c:tx><c:rich>{lines(['KATA1'], ['KATA2'])}</c:rich></c:tx></c:title>",
+                               "KATA5", lines(["KATA4"])), "KATA1 KATA2; Units; KATA3; Ten millions; KATA4; alternative text: KATA5 (data: `S!$A$1`)"),
+    "numbers typed into a chart": (chart(f'<c:barChart>{series()}<c:ser><c:tx><c:v>Goal</c:v></c:tx><c:val><c:numLit><c:pt idx="0"><c:v>7731</c:v></c:pt></c:numLit></c:val>'
+                                         "</c:ser></c:barChart>"), "| 1 | 5 | 7731 |"),
+    "labels of a chart from hidden cells": (chart(series("<c:extLst><c:ext><c15:datalabelsRange><c15:f>H!A1</c15:f><c15:dlblRangeCache>"
+                                                         '<c:pt idx="0"><c:v>KATA1</c:v></c:pt></c15:dlblRangeCache></c15:datalabelsRange></c:ext></c:extLst>')), "Units; KATA1 (data:"),
+    "check box beside its row": (control('objectType="CheckBox" checked="Checked">'), "- B4: ☑"),
+    "drop-down on the sheet": (control('objectType="Drop" sel="2"><itemLst><item val="KATA1"/><item val="KATA2"/></itemLst>'), "- B4: Choices: KATA1, KATA2 (chosen: KATA2)"),
+    "drop-down with choices from cells": ({**control('objectType="Drop" sel="1" fmlaRange="$A$1:$A$9">'), "rows": '<row r="1"><c r="A1" t="str"><v>KATA1</v></c></row>'},
+                                          "- B4: Choices: $A$1:$A$9 (chosen: KATA1)"),
+    "button of Excel 2007": (old_drawing("Button", "KATA1"), "- B4: KATA1"),
+    "check box of Excel 2007": (old_drawing("Checkbox", "KATA1", "<x:Checked>1</x:Checked>"), "- B4: ☑ KATA1"),
+    "label of a dialog sheet": ({**old_drawing("Label", "KATA1"), "kind": "dialogsheet"}, "- B4: KATA1"),
+    "texts of a chart sheet": ({**drawing(anchor(shape(lines(["KATA1"]))), after="<headerFooter><oddFooter>&amp;CKATA2</oddFooter></headerFooter>"), "kind": "chartsheet"},
+                               "Chart sheet\n\nText boxes:\n- B4: KATA1\n\nHeader and footer:\n- Footer: KATA2"),
+}
+
+
+@pytest.mark.parametrize("place", PLACES)
+def test_a_place_of_a_workbook(tmp_path, place):
+    parts, expected = PLACES[place]
+    markdown, _ = book(tmp_path, **parts)
+    assert expected in markdown
+
+
+def test_a_phonetic_guide_that_excel_hides_stays_out(tmp_path):
+    parts, _ = PLACES["phonetic guide that the cell shows"]
+    markdown, _ = book(tmp_path, **{**parts, "rows": '<row r="1"><c r="A1" t="s"><v>0</v></c></row>'})
+    assert "東京" in markdown and "KATA1" not in markdown
+
+
+def test_a_comment_in_a_hidden_row_is_counted(tmp_path):
+    comments = f'<comments {MAIN}><commentList><comment ref="A4"><text><t>KATA1</t></text></comment></commentList></comments>'
+    _, notes = book(tmp_path, FIVE + '<row r="4" hidden="1"/>', related=(("n1", "comments", "../comments1.xml"),), parts={"xl/comments1.xml": comments})
+    assert "Hidden rows or columns skipped in worksheet: S (1 row)" in notes
+
+
+def test_every_place_at_once(tmp_path):
+    """The words of ordinary places stand in the text as before."""
+    markdown, notes = book(tmp_path, '<row r="1"><c r="A1" t="inlineStr"><is><r><t>KA</t></r><r><t>TA1</t></r></is></c><c r="B1" t="b"><f>KATA2()</f><v>1</v></c></row>',
+                           '<headerFooter differentFirst="1"><oddHeader>KATA3</oddHeader><evenFooter>KATA4</evenFooter><firstHeader>KATA5</firstHeader></headerFooter>')
+    assert set(re.findall(r"KATA\d", markdown)) == {f"KATA{number}" for number in range(1, 6)} and not notes
+
+
+def old_shape(row, column, options=b""):
+    return art(0xF004, art(0xF00B, options, 1 << 4 | 3) + art(0xF010, pack("<9H", 0, column, 0, row, 0, 0, 0, 0, 0)) + art(0xF011, b""), 15)
+
+
+def old_object(kind, *parts):
+    return rec(0x5D, pack("<HHHHH", 0x15, 18, kind, kind, 0) + bytes(12) + b"".join(parts))
+
+
+def old_box(value):
+    return rec(0x1B6, pack("<HH6xHH4x", 0, 0, len(value), 0)) + rec(0x3C, b"\0" + value.encode())
+
+
+def old_validation(flags, texts, tokens):
+    return rec(0x1BE, pack("<I", flags) + b"".join(map(text, texts)) + pack("<HH", len(tokens), 0) + tokens + pack("<HH", 0, 0) + pack("<5H", 1, 1, 2, 1, 1))
+
+
+def old_name(name, tokens, flags=0):
+    return rec(0x18, pack("<HBBHHH4x", flags, 0, len(name), len(tokens), 0, 0) + b"\0" + name.encode() + tokens)
+
+
+NAME = b"\x23" + pack("<HH", 1, 0)
+LABEL = rec(0x1025) + rec(0x1033) + rec(0x100D, b"\0\0" + text("KATA1", 1)) + rec(0x1027, pack("<HHH", 4, 0, 0)) + rec(0x1034)
+OLD_PLACES = {
+    "choices": (old_validation(0xC0083, ["KATA1", "KATA3", "KATA2", "\0"], b"\x17" + text("KATA4\0KATA5", 1)), b"",
+                "Choices:\n- B2:B3: KATA4, KATA5\n\nInput messages:\n- B2:B3: KATA1: KATA2\n- B2:B3: on a wrong value: KATA3\n"),
+    "message without choices": (old_validation(0x40001, ["\0", "\0", "KATA1", "\0"], b""), b"", "Input messages:\n- B2:B3: KATA1\n"),
+    "meaning of a name": (rec(6, pack("<HHHd6xH", 0, 1, 0, 5.0, len(NAME)) + NAME), old_name("Rate", b"\x1e" + pack("<H", 7731)), "- Rate: `=7731`"),
+    "state of a check box": (rec(0xEC, old_shape(4, 2)) + old_object(11, pack("<HH4H", 0x12, 8, 1, 0, 0, 0)) + old_box("KATA1"), b"", "- C5: ☑ KATA1"),
+    "state of an option": (rec(0xEC, old_shape(4, 2)) + old_object(12, pack("<HH4H", 0x12, 8, 0, 0, 0, 0)), b"", "- C5: ☐"),
+    "alternative text of a shape": (rec(0xEC, old_shape(4, 2, pack("<HI", 0x8381, 12) + "KATA1\0".encode("utf-16-le"))) + old_object(2), b"", "- C5: Shape: KATA1"),
+    "typed label and text box of a chart": (rec(0xEC, old_shape(4, 2)) + old_object(5) + bof(0x20) + LABEL + old_object(6) + old_box("KATA2") + rec(0x0A), b"",
+                                            "Chart anchored at C5: KATA1; KATA2"),
+}
+
+
+@pytest.mark.parametrize("place", OLD_PLACES)
+def test_a_place_of_an_xls(tmp_path, place):
+    records, extra, expected = OLD_PLACES[place]
+    markdown, _ = shown(save(tmp_path / "book.xls", old_workbook([("S", 0, number(0, 0, 5.0) + records)], extra=extra)))
+    assert expected in markdown
+
+
+def test_names_and_choices_of_an_xml_spreadsheet(tmp_path):
+    path = tmp_path / "book.xls"
+    path.write_text(
+        '<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Names>'
+        '<NamedRange ss:Name="Rate" ss:RefersTo="=KATA1!R1C2"/></Names><Worksheet ss:Name="S"><Table><Row><Cell ss:Formula="=Rate*2"><Data ss:Type="Number">5</Data></Cell>'
+        '</Row></Table><DataValidation xmlns="urn:schemas-microsoft-com:office:excel"><Range>R2C1:R3C1</Range><Type>List</Type><CellRangeList/><Value>&quot;KATA2,KATA3&quot;</Value>'
+        "<InputTitle>KATA4</InputTitle><InputMessage>KATA5</InputMessage><ErrorMessage>KATA6</ErrorMessage></DataValidation></Worksheet></Workbook>", "utf-8")
+    markdown, _ = shown(path)
+    assert "- Rate: `=KATA1!$B$1`" in markdown and "- A2:A3: KATA2, KATA3\n" in markdown
+    assert "- A2:A3: KATA4: KATA5\n- A2:A3: on a wrong value: KATA6\n" in markdown
