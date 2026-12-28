@@ -4,7 +4,8 @@ Taken from Microsoft MarkItDown 0.1.9 (MIT, Copyright (c) Microsoft Corporation)
 from dwml (Apache-2.0, https://github.com/xiilei/dwml). Importing MarkItDown itself would load its
 file-type model and ONNX Runtime for every converted file. Changes here: both files joined, the
 unused loaders left out, and nothing dropped any more from scripts before a letter, boxes, phantoms,
-brackets with several parts, and runs with several texts. See THIRD_PARTY_NOTICES.md.
+brackets with several parts, runs with several texts, accents and group characters without a LaTeX
+name, and limits under any word. See THIRD_PARTY_NOTICES.md.
 """
 
 CHARS = ("{", "}", "_", "^", "#", "&", "$", "%", "~")
@@ -21,7 +22,7 @@ CHR = {
     "\u0302": "\\hat{{{0}}}",
     "\u0303": "\\tilde{{{0}}}",
     "\u0304": "\\bar{{{0}}}",
-    "\u0305": "\\overbar{{{0}}}",
+    "\u0305": "\\overline{{{0}}}",
     "\u0306": "\\breve{{{0}}}",
     "\u0307": "\\dot{{{0}}}",
     "\u0308": "\\ddot{{{0}}}",
@@ -33,6 +34,7 @@ CHR = {
     "\u0315": "\\ocommatopright{{{0}}}",
     "\u031a": "\\droang{{{0}}}",
     "\u0338": "\\not{{{0}}}",
+    "\u033f": "\\overline{{\\overline{{{0}}}}}",
     "\u20d0": "\\leftharpoonaccent{{{0}}}",
     "\u20d1": "\\rightharpoonaccent{{{0}}}",
     "\u20d2": "\\vertoverlay{{{0}}}",
@@ -286,6 +288,8 @@ LIM_FUNC = {
 
 LIM_TO = ("\\rightarrow", "\\to")
 
+LIM_LOW = "\\underset{{{lim}}}{{{text}}}"
+
 LIM_UPP = "\\overset{{{lim}}}{{{text}}}"
 
 M = "\\begin{{matrix}}{text}\\end{{matrix}}"
@@ -452,10 +456,11 @@ class oMath2Latex(Tag2Method):
         the accent function
         """
         c_dict = self.process_children_dict(elm)
-        latex_s = get_val(
-            c_dict["accPr"].chr, default=CHR_DEFAULT.get("ACC_VAL"), store=CHR
-        )
-        return latex_s.format(c_dict["e"])
+        sign = c_dict["accPr"].chr
+        latex_s = CHR_DEFAULT["ACC_VAL"] if sign is None else CHR.get(sign)
+        if latex_s:
+            return latex_s.format(c_dict["e"])
+        return "\\overset{{{0}}}{{{1}}}".format(escape_latex(sign), c_dict["e"]) if sign else c_dict["e"]
 
     def do_bar(self, elm):
         """
@@ -557,8 +562,14 @@ class oMath2Latex(Tag2Method):
         """
         c_dict = self.process_children_dict(elm)
         pr = c_dict["groupChrPr"]
-        latex_s = get_val(pr.chr, default=CHR_DEFAULT.get("GROUP_CHR_VAL"), store=CHR)
-        return pr.text + latex_s.format(c_dict["e"])
+        latex_s = CHR_DEFAULT["GROUP_CHR_VAL"] if pr.chr is None else CHR.get(pr.chr)
+        if latex_s:
+            return pr.text + latex_s.format(c_dict["e"])
+        if not pr.chr:
+            return c_dict["e"]
+        # The arrow of a reaction with words above or below it.
+        return ("\\underset{{{0}}}{{{1}}}" if pr.pos == "top" else "\\overset{{{0}}}{{{1}}}").format(
+            c_dict["e"], T.get(pr.chr, escape_latex(pr.chr)).strip())
 
     def do_rad(self, elm):
         """
@@ -578,7 +589,8 @@ class oMath2Latex(Tag2Method):
         """
         return ARR.format(
             text=BRK.join(
-                [t for stag, t, e in self.process_children_list(elm, include=("e",))]
+                # An ampersand only lines the rows up; Word never shows it.
+                [t.replace("\\&", "") for stag, t, e in self.process_children_list(elm, include=("e",))]
             )
         )
 
@@ -587,11 +599,8 @@ class oMath2Latex(Tag2Method):
         the Lower-Limit object
         """
         t_dict = self.process_children_dict(elm, include=("e", "lim"))
-        latex_s = LIM_FUNC.get(t_dict["e"])
-        if not latex_s:
-            raise NotImplementedError("Not support lim %s" % t_dict["e"])
-        else:
-            return latex_s.format(lim=t_dict.get("lim"))
+        latex_s = LIM_FUNC.get(t_dict["e"], LIM_LOW)
+        return latex_s.format(lim=t_dict.get("lim"), text=t_dict["e"])
 
     def do_limupp(self, elm):
         """

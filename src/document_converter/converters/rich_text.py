@@ -15,7 +15,7 @@ from ..core import progress
 from ..core.models import UnsupportedSource
 from .docx_structure import CODE_STYLE, _format, _Level, _Numbering, equation_markdown, m as math
 from .embedded import part_token
-from .legacy_word import (_CHARSETS, _CONTROLS, _DELETED, _FORMATS, _HIDDEN, _MAX_FIELDS, _Document, _Field, _filled, _Objects,
+from .legacy_word import (_CHARSETS, _CONTROLS, _DELETED, _EDGE, _FORMATS, _HIDDEN, _MAX_FIELDS, _Document, _Field, _filled, _Objects,
                           _Paragraph, _paragraphs, _placeable, _Table)
 from .office_package import DAMAGED
 from .open_documents import _page
@@ -506,10 +506,11 @@ class _RichText(_Document):
         return self.note_texts[kind, index]
 
     def text_box(self, *_):
+        self.shape = {**self.shape, "text": True}
         self.open_story(lambda _, blocks: self.current().after.extend(blocks), self.place or "box")
 
     def edge(self, footer, _):
-        self.open_story(lambda _, blocks: self.edges.append((footer, blocks)), "edge", True)
+        self.open_story(lambda _, blocks: self.edges.append((footer, blocks)), "edge", _EDGE)
 
     def header_parts(self):
         return [blocks for _, blocks in sorted(self.edges, key=lambda edge: edge[0])]
@@ -608,7 +609,7 @@ class _RichText(_Document):
     def picture_group(self, *_):
         data = self.leave()
         self.flush()
-        if data and not self.quiet and not self.full_look()["gone"]:
+        if data and self.quiet in {False, _EDGE} and not self.full_look()["gone"]:
             self.show("", self.optional(lambda: self.picture(data), ""))
 
     def picture(self, data, props=None):
@@ -668,15 +669,17 @@ class _RichText(_Document):
 
         def end():
             shape, self.shape = self.shape, outer
-            if self.quiet:
-                return
-            if shape.get("gtextUNICODE"):  # WordArt
+            if shape.get("gtextUNICODE"):  # WordArt, also as a watermark
                 self.show(" ".join(_plain(shape["gtextUNICODE"], self.codec).split()))
+            if self.quiet not in {False, _EDGE}:
+                return
             if b"\\pict" in shape.get("pib", b""):
                 picture = next((group for group in _groups(shape["pib"]) if b"\\pict" in group[:20]), b"")
                 self.show("", self.optional(lambda: self.picture(picture, shape), ""))
             elif shape.get("pibName"):
                 self.show("", self.image("", self.alternative(shape)))
+            elif not shape.keys() & {"text", "gtextUNICODE"}:
+                self.show(self.described(self.alternative(shape)))
         if self.at_end(end):
             self.shape = {}
 

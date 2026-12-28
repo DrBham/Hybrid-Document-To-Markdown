@@ -114,7 +114,7 @@ def object_file(data: bytes):
 
 def _package_suffix(data):
     with ZipFile(BytesIO(data)) as archive:
-        names = set(archive.namelist())
+        names = {re.sub(r"^word/document\d+\.xml$", "word/document.xml", name) for name in archive.namelist()}  # of Word on the web
         if "mimetype" in names:
             kind = archive.read("mimetype")[:80].decode("ascii", "replace")
             return next((suffix for word, suffix in (("opendocument.text", ".odt"), ("opendocument.spreadsheet", ".ods"),

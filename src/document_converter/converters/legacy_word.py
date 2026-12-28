@@ -18,11 +18,12 @@ import olefile
 
 from ..core import progress
 from ..core.models import UnsupportedSource
+from ..core.serialization import without_path
 from ..embedded_media.converter import encode_image_data_uri
 from ..embedded_media.pictures import MAX_UNZIPPED_BYTES, as_png
 from . import embedded
 from .docx_structure import (CAPTION, CODE_FONTS, CODE_LINE, CODE_STYLE, COURIER, DRAWN_FIELDS, FIELD_ARGUMENT, LINK_FIELD, NATIVE_ORDERED,
-                             NUMERIC_LABEL, PAGE_NUMBER, SECTION_NAME, SECTION_TITLE, _format, _Level, _meaningful_alt, _Numbering)
+                             NUMERIC_LABEL, PAGE_NUMBER, SECTION_NAME, SECTION_TITLE, drawn_field, _format, _Level, _meaningful_alt, _Numbering)
 from .embedded import part_markdown, part_token
 from .local_html_converter import url_scheme
 from .office_package import DAMAGED, LOCKED
@@ -88,6 +89,7 @@ _ODD = re.compile("[\ud800-\udfff\ue000-\uf8ff\ufffe\uffff]")
 _FIELD_MARKS = re.compile("[\x13-\x15]")
 _STRONG = re.compile("</?strong>")
 _NO_ALT = 'alt="\0"'
+_EDGE = "edge"  # headers and footers: no notes and no embedded files, but their pictures
 _CODE = "\0code"
 _PAGE = "\0page"
 _PAGE_FIELDS = {"PAGE", "NUMPAGES", "SECTIONPAGES", "SECTION"}
@@ -845,7 +847,8 @@ class _Document:
                     self.put(paragraph, look, "\u2011")
                 elif match[0] == "\x01" and look.get("data") and self.fields:
                     self.fields[-1].form = look.get("location")
-                elif match[0] == "\x01" and look.get("location") is not None and look.get("special") and not self.quiet:
+                elif match[0] == "\x01" and look.get("location") is not None and look.get("special") and (
+                        not self.quiet or self.quiet == _EDGE and not look.get("object")):
                     show = self.old_object if self.old and look.get("object") else self.inline_picture
                     self.put(paragraph, look, "", self.optional(lambda: show(look["location"], paragraph, look), ""))
                 elif match[0] == "\x08" and look.get("special"):
@@ -899,13 +902,23 @@ class _Document:
         """What floats at this place: pictures in the text, text boxes after the paragraph."""
         shapes, boxes = self.floating
         for number, props in self.shapes.get(shapes.get(cp), ()):
-            if number in boxes:
+            told = number in boxes
+            if told:
                 paragraph.after += self.box(boxes.pop(number))
             if isinstance(props.get(0x00C0), bytes):  # WordArt
                 self.put(paragraph, look, " ".join(props[0x00C0].decode("utf-16-le", "replace").split("\0")[0].split()))
-            if 0 < props.get(0x0104, 0) <= len(self.blips) and not self.quiet:
-                self.put(paragraph, look, "", self.optional(
-                    lambda: self.image(self.blip(*self.blips[props[0x0104] - 1]), props), ""))
+            if 0 < props.get(0x0104, 0) <= len(self.blips):
+                if self.quiet in {False, _EDGE}:
+                    self.put(paragraph, look, "", self.optional(
+                        lambda: self.image(self.blip(*self.blips[props[0x0104] - 1]), props), ""))
+            elif not isinstance(props.get(0x00C0), bytes) and not told:
+                self.put(paragraph, look, self.described(props), plain=True)
+
+    @staticmethod
+    def described(props):
+        """The alternative text of a drawing of which nothing else can be shown, such as an arrow."""
+        alt = " ".join(props[0x0381].decode("utf-16-le", "replace").split("\0")[0].split()) if isinstance(props.get(0x0381), bytes) else ""
+        return f"[Drawing not included: {without_path(alt)}]" if _meaningful_alt(alt) else ""
 
     def box(self, story):
         """The text of a box, which stands outside the line it is anchored in."""
@@ -937,16 +950,15 @@ class _Document:
                 self.put(paragraph, look, f"[Embedded object: {entry.object}]")
             elif name in {"FORMCHECKBOX", "FORMDROPDOWN"} and entry.form is not None and not entry.shown:
                 self.put(paragraph, look, self.optional(lambda: self.form_value(entry.form), ""))
-            elif name in {"MACROBUTTON", "GOTOBUTTON"} and not separated:
+            elif name in {"MACROBUTTON", "GOTOBUTTON"} and not entry.shown:
                 self.put(paragraph, entry.look or look, (entry.code.split(None, 2) + ["", ""])[2].strip())
-            elif name == "SYMBOL" and not separated:
+            elif name == "SYMBOL" and not entry.shown:
                 words = [quoted or word for quoted, word in FIELD_ARGUMENT.findall(entry.code)]
                 font = words[words.index("\\f") + 1] if "\\f" in words[:-1] else ""
                 if len(words) > 1 and words[1].isdigit() and int(words[1]) < 0x10000:
                     self.put(paragraph, look, _symbol(font, int(words[1])), plain=True)
-
-            elif name in DRAWN_FIELDS and not separated:
-                self.put(paragraph, look, f"[Field: {' '.join(entry.code.split())}]", plain=True)
+            elif name in DRAWN_FIELDS and not entry.shown:
+                self.put(paragraph, look, drawn_field(entry.code), plain=True)
 
     def link(self, code):
         """The target of a HYPERLINK field, unless a click on it would run something."""
@@ -1342,9 +1354,12 @@ class _Document:
 
     def header_lines(self):
         """Lines of headers, then of footers, each once."""
-        self.quiet, lines = True, {}
+        self.quiet, lines = _EDGE, {}
         for part in self.header_parts():
             for paragraph in _paragraphs(part):
+                for span in paragraph.spans:
+                    if span.html and not span.text:  # a logo
+                        lines[span.html.replace(_NO_ALT, 'alt="Word document image"')] = True
                 text = " ".join(paragraph.text.split())
                 if any(span.text.strip(" \t-\u2013") and span.font != _PAGE for span in paragraph.spans):  # not just a page number
                     lines[escape(text, quote=False)] = True
