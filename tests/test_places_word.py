@@ -7,8 +7,10 @@ from zipfile import ZipFile
 from PIL import Image
 import pytest
 
+from test_legacy_powerpoint import record, shape as art
 from test_legacy_word import SPECIAL, convert as convert_doc, location, plc, word
 from test_rich_text import convert as convert_rtf
+from document_converter.converters.embedded import _package_suffix
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
 
@@ -126,6 +128,8 @@ LISTS = ('<w:numbering><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:s
          '<w:lvlText w:val="(%1)"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>')
 ITEM = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'
 SIGNS = '<w:r><w:t>one</w:t><w:noBreakHyphen/><w:t>two</w:t><w:sym w:font="Wingdings" w:char="F0FC"/></w:r>'
+CHECKED = field("FORMCHECKBOX").replace('"begin"/>', '"begin"><w:ffData><w:checkBox><w:default w:val="0"/><w:checked/></w:checkBox></w:ffData></w:fldChar>')
+LINK = field('HYPERLINK "https://a.org/x" \\o "tip"', r("site"))
 BOUND = ('<w:sdt><w:sdtPr><w:dataBinding w:prefixMappings="xmlns:n=\'urn:x\'" w:xpath="/n:form[1]/n:name[1]" w:storeItemID="{{1A}}"/>{}<w:text/></w:sdtPr>'
          "<w:sdtContent>{}</w:sdtContent></w:sdt>")
 STORE = {"customXml__item1": '<n:form xmlns:n="urn:x"><n:name>KATA</n:name></n:form>', "customXml__itemProps1": '<ds:datastoreItem ds:itemID="{1a}"/>'}
@@ -168,6 +172,11 @@ PLACES = {
     "equation and signs in a comment": (p(r("a")), {
         "word__comments": '<w:comments><w:comment w:id="0" w:author="Ann">' + p(r("KATA "), equation("x+1"), SIGNS) + "</w:comment></w:comments>"},
         "(Ann): KATA $x+1$one\u2011two\u2713"),
+    "check box and links in a header": (p(r("a")), {"word__header1": "<w:hdr>" + p(CHECKED, r(" KATA "), LINK, r(" "), field(
+        'HYPERLINK "http://www.b.org/"', r("www.b.org"))) + "</w:hdr>"}, "- \u2611 KATA site (https://a.org/x) www.b.org"),
+    "check box and link in a comment": (p(r("a")), {
+        "word__comments": f'<w:comments><w:comment w:id="0" w:author="Ann">{p(CHECKED, r(" KATA "), LINK)}</w:comment></w:comments>'},
+        "(Ann): \u2611 KATA site (https://a.org/x)"),
     "main part with another name": (p(r("text"), properties=ITEM), {
         "main": "word/document2.xml", "word__header1": f"<w:hdr>{p(r('KATA'))}</w:hdr>", "word__numbering2": LISTS}, "(c) text\n\n---\n\n## Headers and footers\n\n- KATA"),
     "header in a folder of its own": (p(r("a")), {"word__parts__header1": f"<w:hdr>{p(r('KATA'), inline(PICTURE))}</w:hdr>"}, "- KATA"),
@@ -188,6 +197,11 @@ def test_content_of_every_place_of_a_word_file_is_kept(tmp_path, place):
     assert shown in result.markdown
     assert "Click here" not in result.markdown and not re.search("HDM(?:LIST|MATH)", result.markdown)
     assert not any("unrecognised element" in warning for warning in result.warnings)
+
+
+def test_the_address_of_a_link_in_a_header_is_kept(tmp_path):
+    part = f'<w:hdr>{p('<w:hyperlink r:id="to">', r("KATA"), "</w:hyperlink>")}</w:hdr>'
+    assert "- KATA (https://a.org/x)" in convert(tmp_path, p(r("a")), links=[("to", "hyperlink", "https://a.org/x")], word__header1=part).markdown
 
 
 def test_what_a_header_cannot_show_as_text_is_noted(tmp_path):
@@ -248,7 +262,10 @@ RTF_PICTURE = r"{\pict{\*\picprop{\sp{\sn wzDescription}{\sv KATA logo}}}\pngbli
     ("a " + shape(wzDescription="KATA arrow") + r"\par", "a [Drawing not included: KATA arrow]"),
     (r"{\field{\*\fldinst DISPLAYBARCODE KATA QR}{\fldrslt }}\par", "[Field: DISPLAYBARCODE KATA QR]"),
     (r"{\field{\*\fldinst EQ \\* jc2 \\o\\ad(\\s\\up 9(KATA),Tokyo)}{\fldrslt }}\par", "Tokyo(KATA)"),
-], ids=["watermark", "logo", "description of an arrow", "bar code", "reading above words"])
+    (r"{\footer\pard {\field{\*\fldinst HYPERLINK https://a.org/x}{\fldrslt KATA}}\par}a\par", "- KATA (https://a.org/x)"),
+    (r"a{\*\atnauthor Ann}\chatn{\*\annotation {\field{\*\fldinst HYPERLINK https://a.org/x}{\fldrslt KATA}}\par}\par", "KATA (https://a.org/x)"),
+    (r"{\mmath{\*\moMath{\mphant{\mphantPr{\mshow 0}}{\me{\mr KATA}}}}}\par", r"$\phantom{KATA}$"),
+], ids=["watermark", "logo", "description of an arrow", "bar code", "reading above words", "link in a footer", "link in a comment", "phantom"])
 def test_content_of_every_place_of_an_rtf_file_is_kept(tmp_path, body, shown):
     markdown = convert_rtf(tmp_path, body).markdown
     assert shown in markdown and markdown.count("KATA") == 1
@@ -261,3 +278,16 @@ def test_a_logo_and_an_empty_field_of_a_doc_file_are_kept(tmp_path):
     result = convert_doc(tmp_path, word(formula, data=data, stories={"headers": ["\r" * 6, ("\1", SPECIAL + location(16)), "\r"]},
                                         tables={11: plc((0, 1, 2, 3, 4, 5, 6, 6, 8, 8, 8, 8, 8, 8))}))
     assert result.markdown.startswith("[Field: EQ \\f(KATA,2)]") and "- ![Word document image](data:image/png" in result.markdown
+
+
+def test_the_description_of_an_arrow_of_a_doc_file_is_kept(tmp_path):
+    drawing = record(0xF002, record(0xF003, art(properties=[(0x0381, "KATA arrow")])))
+    result = convert_doc(tmp_path, word(["a ", ("\x08", SPECIAL), "\r"], tables={40: plc((2, 3), [struct.pack("<I22x", 1)]), 50: drawing}))
+    assert result.markdown == "a [Drawing not included: KATA arrow]"
+
+
+def test_a_file_of_word_on_the_web_inside_another_file_is_known():
+    package = BytesIO()
+    with ZipFile(package, "w") as archive:
+        archive.writestr("word/document2.xml", "")
+    assert _package_suffix(package.getvalue()) == ".docx"

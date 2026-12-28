@@ -1163,6 +1163,34 @@ def _simplify_link_fields(root):
                 codes[0].text = f" HYPERLINK {target} "
 
 
+def with_address(words, address):
+    """The words of a link for a plain list, which has no links: its address follows, unless they name it."""
+    bare = re.sub(r"^(?:https?://(?:www\.)?|mailto:)|/$", "", address, flags=re.I).lower()
+    return f"{words} ({address})" if words.strip() and re.match("https?:|mailto:", address, re.I) and bare not in words.lower() else words
+
+
+def _write_addresses(part, relations):
+    links = {key: target for key, kind, target, inside in relations if kind == "hyperlink" and not inside}
+    for link in part.iter(w("hyperlink")):
+        words = "".join(node.text or "" for node in link.iter(w("t")))
+        link.append(_run(with_address(words, links.get(link.get(f"{{{RELATION}}}id")) or "")[len(words):]))
+    _simplify_link_fields(part)
+    stack = []  # [code, words of the result]
+    for node in list(part.iter(w("fldChar"), w("instrText"), w("t"))):
+        kind = node.get(w("fldCharType"))
+        if kind == "begin":
+            stack.append(([], []))
+        elif stack and kind == "end":
+            code, words = map("".join, stack.pop())
+            if stack:
+                stack[-1][1].append(words)
+            target = re.fullmatch(r'\s*HYPERLINK "(.*)"\s*', code)
+            if target and node.getparent().tag == w("r"):
+                node.getparent().addnext(_run(with_address(words, target[1])[len(words):]))
+        elif stack and node.tag != w("fldChar"):
+            stack[-1][node.tag == w("t")].append(node.text or "")
+
+
 # Fields that Word draws by itself; the file holds no text for them.
 DRAWN_FIELDS = {"EQ", "LISTNUM", "AUTONUM", "AUTONUMLGL", "AUTONUMOUT", "DISPLAYBARCODE", "MERGEBARCODE"}
 RUBY_FIELD = re.compile(r"\s*EQ\b.*\\o\s*\\ad\s*\(\s*\\s\s*\\up\s*\d+\s*\((.*)\)\s*[,;](.*)\)\s*", re.I | re.S)
@@ -1170,7 +1198,7 @@ RUBY_FIELD = re.compile(r"\s*EQ\b.*\\o\s*\\ad\s*\(\s*\\s\s*\\up\s*\d+\s*\((.*)\)
 
 def drawn_field(code):
     """What stands for such a field; the reading above Japanese or Chinese words follows them, as for w:ruby."""
-    ruby = RUBY_FIELD.fullmatch(code)
+    ruby = RUBY_FIELD.fullmatch(code[:300])  # a longer one is no reading, and would take the pattern long
     return f"{ruby[2].strip()}({ruby[1].strip()})" if ruby else f"[Field: {' '.join(code.split())}]"
 
 
@@ -1747,11 +1775,17 @@ def _place_objects(parts, labels, archive, names, objects):
 
 def _side_parts(archive, names, root, styles, include_hidden, damaged, numbering, result):
     """Headers, footers and comments live outside document.xml; list them after the body."""
-    def prepare(part):
+    def prepare(part, name):
         etree.strip_elements(part, w("del"), w("moveFrom"), with_tail=False)
         _resolve_alternates(part)
         _describe_drawings(part)
         _remove_hidden_text(part, styles, include_hidden)
+        _write_addresses(part, _relations(archive, name, names, damaged))
+        for box in list(part.iter(w("checkBox"))):
+            state, run = box.find(w("checked")), next(box.iterancestors(w("r")), None)
+            state = box.find(w("default")) if state is None else state
+            if run is not None:
+                run.addnext(_run("\u2610" if state is None or not _on(state) else "\u2611"))
 
     def finish(part):
         nonlocal fell_back
@@ -1768,14 +1802,14 @@ def _side_parts(archive, names, root, styles, include_hidden, damaged, numbering
         part = _part(archive, name, damaged)
         if part is None:
             continue
-        prepare(part)
+        prepare(part, name)
         _mark_page_numbers(part)
         if next(part.iter(c("chart"), CHART_EX, dgm("relIds")), None) is not None:
             warnings.append("Charts and diagrams in headers and footers were left out.")
         if next(part.iter(OLE_OBJECT, w("altChunk")), None) is not None:
             warnings.append(NOT_CONVERTED)
-        empty = [paragraph for paragraph in part.iter(w("p")) if not _own_text(paragraph).strip()
-                 and next(paragraph.iter(m("oMath"), w("sym"), w("noBreakHyphen"), w("fldChar"), w("ddList")), None) is None]
+        empty = {paragraph for paragraph in part.iter(w("p")) if not _own_text(paragraph).strip()
+                 and next(paragraph.iter(m("oMath"), w("sym"), w("noBreakHyphen"), w("fldChar"), w("ddList")), None) is None}
         finish(part)
         edges += [text for text in (_without_page_number(_own_text(paragraph)) for paragraph in part.iter(w("p"))
                                     if paragraph not in empty) if text.strip()]
@@ -1798,7 +1832,7 @@ def _side_parts(archive, names, root, styles, include_hidden, damaged, numbering
                         anchors[key] = anchors[key][:500] + "…"
                         active.discard(key)
         notes = []
-        prepare(comments)
+        prepare(comments, "word/comments.xml")
         finish(comments)
         for comment in comments.iter(w("comment")):
             text = " ".join(t for t in map(_own_text, comment.iter(w("p"))) if t.strip())

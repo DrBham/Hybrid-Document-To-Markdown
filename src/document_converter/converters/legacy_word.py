@@ -23,7 +23,8 @@ from ..embedded_media.converter import encode_image_data_uri
 from ..embedded_media.pictures import MAX_UNZIPPED_BYTES, as_png
 from . import embedded
 from .docx_structure import (CAPTION, CODE_FONTS, CODE_LINE, CODE_STYLE, COURIER, DRAWN_FIELDS, FIELD_ARGUMENT, LINK_FIELD, NATIVE_ORDERED,
-                             NUMERIC_LABEL, PAGE_NUMBER, SECTION_NAME, SECTION_TITLE, drawn_field, _format, _Level, _meaningful_alt, _Numbering)
+                             NUMERIC_LABEL, PAGE_NUMBER, SECTION_NAME, SECTION_TITLE, drawn_field, _format, _Level, _meaningful_alt, _Numbering,
+                             with_address)
 from .embedded import part_markdown, part_token
 from .local_html_converter import url_scheme
 from .office_package import DAMAGED, LOCKED
@@ -186,6 +187,11 @@ class _Paragraph:
     @property
     def text(self):
         return "".join(span.text for span in self.spans)
+
+    @property
+    def listed(self):
+        """Its text for a plain list."""
+        return "".join(with_address("".join(span.text for span in spans), link) for link, spans in groupby(self.spans, lambda span: span.link))
 
 
 @dataclass
@@ -1360,7 +1366,7 @@ class _Document:
                 for span in paragraph.spans:
                     if span.html and not span.text:  # a logo
                         lines[span.html.replace(_NO_ALT, 'alt="Word document image"')] = True
-                text = " ".join(paragraph.text.split())
+                text = " ".join(paragraph.listed.split())
                 if any(span.text.strip(" \t-\u2013") and span.font != _PAGE for span in paragraph.spans):  # not just a page number
                     lines[escape(text, quote=False)] = True
         self.quiet = False
@@ -1383,7 +1389,7 @@ class _Document:
         for index, entry in enumerate(entries):
             if index + 1 >= len(positions):
                 break
-            text = " ".join(" ".join(paragraph.text.split())
+            text = " ".join(" ".join(paragraph.listed.split())
                             for paragraph in _paragraphs(self.story(base + positions[index], base + positions[index + 1]))).strip()
             if not text:
                 continue

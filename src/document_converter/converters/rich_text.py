@@ -526,7 +526,7 @@ class _RichText(_Document):
 
     def comment(self, *_):
         def finish(_, blocks):
-            text = " ".join(" ".join(paragraph.text.split()) for paragraph in _paragraphs(blocks)).strip()
+            text = " ".join(" ".join(paragraph.listed.split()) for paragraph in _paragraphs(blocks)).strip()
             if text:
                 self.remarks.append((self.reference, author, text))
         author, self.author, self.reference = self.author, "", None
@@ -880,7 +880,7 @@ class _RichText(_Document):
 _R = _RichText
 _EQUATION = ("oMath oMathPara r f fPr num den type e sSup sSub sSubSup sPre sup sub rad radPr radicand deg degHide nary naryPr chr limLoc subHide "
              "supHide grow d dPr begChr endChr sepChr func fName acc accPr bar barPr pos groupChr groupChrPr vertJc limLow limUpp lim "
-             "m mPr mr eqArr eqArrPr box boxPr borderBox borderBoxPr phant").split()
+             "m mPr mr eqArr eqArrPr box boxPr borderBox borderBoxPr phant phantPr show").split()
 _WORDS = {
     **{"m" + name: (_R.equation, name) for name in _EQUATION},
     **{word: (_R.symbol, text) for word, text in _SYMBOLS.items()}, **{word: (_R.toggle, name) for word, name in _TOGGLES.items()},
