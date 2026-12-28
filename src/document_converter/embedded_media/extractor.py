@@ -7,6 +7,7 @@ import re
 import posixpath
 import zlib
 from collections.abc import Callable
+from ctypes import create_string_buffer
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -66,6 +67,34 @@ def _scanned_page(page, prefix: Path, max_pixels: int) -> Path | None:
             bitmap.close()
     except (pdfium.PdfiumError, OSError, ValueError):
         return None
+
+
+def _descriptions(page, raw):
+    """{number of the marked content: description} of the figures on a page of a tagged PDF."""
+    tree, found = raw.FPDF_StructTree_GetForPage(page), {}
+    if not tree:
+        return found
+    try:
+        todo = [(raw.FPDF_StructTree_GetChildAtIndex(tree, index), "", 0) for index in range(min(raw.FPDF_StructTree_CountChildren(tree), 2000))]
+        for _ in range(5000):  # a damaged tree can lead in circles
+            if not todo:
+                break
+            element, text, depth = todo.pop()
+            if not element or depth > 50:
+                continue
+            size = raw.FPDF_StructElement_GetAltText(element, None, 0)
+            if 2 < size < 4000:
+                buffer = create_string_buffer(size)
+                raw.FPDF_StructElement_GetAltText(element, buffer, size)
+                text = " ".join(buffer.raw.decode("utf-16-le", "ignore").replace("\0", " ").split()) or text
+            if text:
+                for index in range(min(raw.FPDF_StructElement_GetMarkedContentIdCount(element), 2000)):
+                    found[raw.FPDF_StructElement_GetMarkedContentIdAtIndex(element, index)] = text
+            todo += ((raw.FPDF_StructElement_GetChildAtIndex(element, index), text, depth + 1)
+                     for index in range(min(raw.FPDF_StructElement_CountChildren(element), 2000)))
+    finally:
+        raw.FPDF_StructTree_Close(tree)
+    return found
 
 
 def _on_page(obj):
@@ -282,6 +311,7 @@ class DocumentImageExtractor:
                             if picture_path is not None:
                                 extracted.append(ExtractedImage(picture_path, f"Page {page_index + 1}", page_index + 1))
                                 continue
+                        described = _descriptions(page, raw)
                         for index, obj in enumerate(page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE]), 1):
                             label = f"PDF page {page_index + 1}, image {index}"
                             # JPEG 2000 is never embedded, and PDFium's JPX decoder can abort the
@@ -338,7 +368,8 @@ class DocumentImageExtractor:
                                 bbox = _as_shown(page, left, bottom, right, top)
                                 extracted.append(ExtractedImage(
                                     image_path,
-                                    label,
+                                    # The marks inside a form have numbers of their own.
+                                    obj.container is None and described.get(raw.FPDFPageObj_GetMarkedContentID(obj)) or label,
                                     page_index + 1,
                                     bbox,
                                 ))

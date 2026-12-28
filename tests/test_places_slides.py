@@ -321,6 +321,17 @@ def test_vertical_writing_is_read_down_its_columns(tmp_path):
     assert "\n\n".join(lines) in markdown
 
 
+def test_description_of_a_figure_stands_at_its_picture(tmp_path):
+    figure = b"<< /Type /StructElem /S /Figure /P 22 0 R /Pg 6 0 R /K 0 /Alt (KATA ]\\(x) >>"
+    markdown = pdf(
+        tmp_path / "figure.pdf", b"/Figure << /MCID 0 >> BDC q 80 0 0 80 60 400 cm /I Do Q EMC q 80 0 0 80 60 200 cm /J Do Q",
+        resources=b"/XObject << /I 21 0 R /J 24 0 R >>", page=b"/StructParents 0", catalog=b"/MarkInfo << /Marked true >> /StructTreeRoot 22 0 R",
+        objects={number: stream(b"/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8", shade * 64)
+                 for number, shade in ((21, b"\x80"), (24, b"\x90"))} | {
+            22: b"<< /Type /StructTreeRoot /K 23 0 R /ParentTree << /Nums [0 [23 0 R]] >> >>", 23: figure}).markdown
+    assert re.findall(r"!\[(.*)\]\[", markdown) == ["KATA )(x", "PDF page 1, image 2"]
+
+
 @pytest.mark.parametrize("parts, expected", [
     (note(b"Screen", b"/T (film)"), "Embedded audio and video were left out."),
     ({"catalog": b"/NeedsRendering true /AcroForm << /Fields [] /XFA 21 0 R >>",
