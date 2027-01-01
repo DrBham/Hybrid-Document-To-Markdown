@@ -1,4 +1,5 @@
 """Turn pictures that browsers cannot show into PNG: Office stores charts, formulas and drawings as EMF or WMF."""
+from contextlib import suppress
 from io import BytesIO
 import math
 import re
@@ -37,10 +38,14 @@ def as_png(data: bytes) -> bytes | None:
         return None
 
 
+_NO_DRAWING = b'<svg xmlns="http://www.w3.org/2000/svg"/>'
+
+
 def without_metadata(data: bytes) -> bytes:
     """A picture without what nobody sees in it: place, camera, author, comments, scripts, a second picture behind the first.
 
-    Pixels, colour profile and the way a photo is turned stay as they are. A damaged picture comes back unchanged.
+    Pixels, colour profile and the way a photo is turned stay as they are. A damaged picture comes back unchanged, a damaged
+    drawing empty: it could hold a script.
     """
     try:
         if data[:2] == b"\xff\xd8":
@@ -50,7 +55,10 @@ def without_metadata(data: bytes) -> bytes:
         if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
             return _plain_webp(data)
         if re.match(rb"(?:\xef\xbb\xbf)?\s*<|\xff\xfe|\xfe\xff", data):
-            return _plain_svg(data)
+            from lxml import etree
+            with suppress(ValueError, etree.LxmlError):
+                return _plain_svg(data)
+            return _NO_DRAWING
     except (struct.error, IndexError, AttributeError):
         pass
     return data
@@ -142,7 +150,7 @@ def _plain_svg(data):
     if root is None:
         return data
     if etree.QName(root).localname != "svg":  # a page would run as one, whatever its file is called
-        return b'<svg xmlns="http://www.w3.org/2000/svg"/>'
+        return _NO_DRAWING
     for node in list(root.iter()):
         if not isinstance(node.tag, str):  # an entity of another file
             continue

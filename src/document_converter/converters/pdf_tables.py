@@ -207,7 +207,7 @@ def _render_table(table: _TableBlock, metadata_mode: str) -> str:
         cells = []
         tag = "th" if number < table.headers else "td"
         for cell in row:
-            text = html.escape(cell.text).replace("\n", "<br>")
+            text = "<br>".join(html.escape(cell.text).splitlines())  # a bare "\r" would end the HTML in a viewer
             if cell.media_tokens:
                 separator = "<br>" if text else ""
                 text += separator + "<br>".join(cell.media_tokens)
@@ -336,14 +336,15 @@ def _cut_around(cells, words):
             continue
         if len(inner) > 12 or 10 * (len(cells) - len(inner)) < 9 * len(cells):
             return cells
+        held = [w for w in words if w["x0"] < x1 and x0 < w["x1"] and w["top"] < bottom and top < w["bottom"]]
         levels = sorted({top, bottom, *(y for c in inner for y in c[1::2])})
         for above, below in zip(levels, levels[1:]):
             beside = [c for c in inner if c[1] < below - 1 and above + 1 < c[3]]
             edges = sorted({x0, x1, *(x for c in beside for x in c[::2])})
             whole += [(a, above, b, below) for a, b in zip(edges, edges[1:])
                       if b - a > 1 and below - above > 1 and not any(c[0] < (a + b) / 2 < c[2] for c in beside)]
-            if any(w["x0"] < x - 1 and w["x1"] > x + 1 and above < (w["top"] + w["bottom"]) / 2 < below for x in edges for w in words) or any(
-                    w["top"] < below - 2 and w["bottom"] > below + 2 and x0 < (w["x0"] + w["x1"]) / 2 < x1 for w in words if below < bottom):
+            if any(w["x0"] < x - 1 and w["x1"] > x + 1 and above < (w["top"] + w["bottom"]) / 2 < below for x in edges for w in held) or any(
+                    w["top"] < below - 2 and w["bottom"] > below + 2 and x0 < (w["x0"] + w["x1"]) / 2 < x1 for w in held if below < bottom):
                 return cells  # text runs through the cuts
     return whole
 
@@ -567,18 +568,21 @@ def _few_numbers(words):
     return 4 * sum(any(c.isdigit() for c in w["text"]) for w in words) < len(words)
 
 
+_NEAR = 20  # bands that show the columns around a place: to look at all of them each time takes minutes for a few hundred
+
+
 def _tables_in_frame(run, x0, x1):
     """Part a run of bands at a title between rules when other columns follow below it, and at text that runs across the columns."""
     start = 0
     for at in range(1, len(run)):
         lines = run[at][2]
-        gutters = _gutters([line for band in run[start:at] for line in band[2]]) if len(lines) > 4 else ()
+        gutters = _gutters([line for band in run[max(start, at - _NEAR):at] for line in band[2]]) if len(lines) > 4 else ()
         if len(gutters) > 1 and 2 * sum(any(piece[0]["x0"] < a - 1 and b + 1 < piece[-1]["x1"] for piece in _pieces(line) for a, b in gutters)
                                         for line in lines) > len(lines):
             yield run[start:at], x0, x1
             start = at
         elif at < len(run) - 1 and all(len(_pieces(line)) == 1 for line in run[at][2]):
-            above, below = (len(_gutters([line for band in part for line in band[2]])) for part in (run[start:at], run[at + 1:]))
+            above, below = (len(_gutters([line for band in part for line in band[2]])) for part in (run[max(start, at - _NEAR):at], run[at + 1:at + 1 + _NEAR]))
             if above != below:
                 yield run[start:at], x0, x1
                 start = at
@@ -694,7 +698,7 @@ def _framed_table(bands, short, sides=()):
     spans = [(piece[0]["x0"], piece[-1]["x1"]) for line in head for piece in _pieces(line)]
     labelled = sum(len(_pieces(line)) > 1 and line[0]["x0"] < min(row[0]["x0"] for row in head + body) + 9 for line in head)
     values = sum(2 * sum(bool(_PLAIN_NUMBER.fullmatch(w["text"])) for w in line) > len(line) for line in head)
-    if len(head) > 15 or any(sum(a < (c + d) / 2 < b for a, b in spans) > 6 for c, d in spans) or labelled > 2 or values > 1:
+    if len(head) > 15 or len(spans) > 200 or any(sum(a < (c + d) / 2 < b for a, b in spans) > 6 for c, d in spans) or labelled > 2 or values > 1:
         head, body = [], head + body
     parts = bands[1:] if head else bands
 
@@ -1304,13 +1308,16 @@ def _table_blocks(page, number, words, counts, options):
 def _without_halves(rows):
     """The rows without those that only go on with the row above: shading that stands behind the text alone parts a row in two."""
     whole: list[list[_Cell]] = []
+    reaching = []  # cells that go on below the last row, and the row where they end
     for row in rows:
         above = {cell.bbox[::2] for cell in whole[-1] if cell.text and cell.rowspan == 1 and cell.bbox} if whole else ()
-        spanning = [(cell, number + cell.rowspan - len(whole)) for number, line in enumerate(whole) for cell in line]
-        if any(left > 0 for _cell, left in spanning) and all(not cell.text and cell.bbox and cell.bbox[::2] in above for cell in row):
-            for cell, left in spanning:
-                cell.rowspan -= left > 0
+        reaching = [(cell, end) for cell, end in reaching if end > len(whole)]
+        if reaching and all(not cell.text and cell.bbox and cell.bbox[::2] in above for cell in row):
+            for cell, _end in reaching:
+                cell.rowspan -= 1
+            reaching = [(cell, end - 1) for cell, end in reaching]
         else:
+            reaching += [(cell, len(whole) + cell.rowspan) for cell in row if cell.rowspan > 1]
             whole.append(row)
     return whole
 

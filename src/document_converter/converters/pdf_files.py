@@ -12,7 +12,7 @@ from .pdf_speed import readable  # first: it stands in for a library that pdfmin
 from pdfminer.pdfdocument import PDFDocument
 from pdfminer.pdfpage import PDFPage
 from pdfminer.pdfparser import PDFParser
-from pdfminer.pdftypes import PDFObjRef, PDFStream, resolve1
+from pdfminer.pdftypes import PDFStream, resolve1
 
 from .embedded import MAX_OBJECTS, Objects, _file_name
 from .pdf_text import decoded
@@ -22,6 +22,7 @@ from ..core.validator import MAX_FILE_SIZE_BYTES, SUPPORTED_FORMATS
 from ..embedded_media.converter import _PDF_NOTE, MIME_TYPES
 
 MAX_LISTED, MAX_DESCRIPTION = 1000, 10_000
+MAX_NOTES = 1_000_000  # on all pages: a small PDF can give each of its pages the same long list
 _READ = {*SUPPORTED_FORMATS, *MIME_TYPES, ".emf", ".wmf"}
 _KEYS = ("UF", "F", "Unix", "Mac", "DOS")
 NO_TEXT = "No text was found in this file."
@@ -60,11 +61,12 @@ def with_files(result, source, options):
 def _saved(source, folder, options):
     """(name, description, path of its content or None, what is wrong with that) of every attached file."""
     import pypdfium2
-    files, seen, saved, room = [], set(), 0, options.max_uncompressed_bytes
+    files, seen, saved = [], set(), 0
     with closing(pypdfium2.PdfDocument(str(source))) as pdf:
         file = readable(source, pdf)
         with source.open("rb") if file is source else file as stream:
             for name, about, content in _found(stream, pdf):
+                progress.alive()
                 place = getattr(content, "objid", name)
                 # The settings of the program that printed the PDF are no part of the document.
                 if place in seen or not name and content is None or name.lower().endswith(".joboptions"):
@@ -75,10 +77,10 @@ def _saved(source, folder, options):
                     suffix = _suffix(name, content)
                     if content is not None and suffix in _READ:
                         path = folder / f"{len(files)}{suffix}"
-                        note = _save(stream, resolve1(content), path, min(room, MAX_FILE_SIZE_BYTES)) if saved < MAX_OBJECTS else _FULL
+                        room = options.max_uncompressed_bytes - progress.used["attached bytes"]  # shared with PDFs inside this one
+                        note = _save(stream, resolve1(content), path, min(room, MAX_FILE_SIZE_BYTES)) if room > 0 and saved < MAX_OBJECTS else _FULL
                         saved += 1
-                        room -= path.stat().st_size if path.exists() else 0  # also of one that is too large: fifty of them cost time
-                        progress.alive()
+                        progress.used["attached bytes"] += path.stat().st_size if path.exists() else 0  # also of one that is too large: fifty of them cost time
                 except Exception as error:  # pdfminer has no common error for damaged files
                     if getattr(error, "errno", None) == ENOSPC:  # the disk is full
                         raise
@@ -168,27 +170,31 @@ def _found(stream, pdf):
 def _on_list(document):
     """(file specification, name) of every file in the list of the document, which is a tree."""
     names = resolve1(document.catalog.get("Names"))
-    nodes, seen = [names.get("EmbeddedFiles")] if isinstance(names, dict) else [], set()
+    nodes, seen = [names.get("EmbeddedFiles")] if isinstance(names, dict) else [], {}
     while nodes:
-        node = nodes.pop()
-        if isinstance(node, PDFObjRef):
-            if node.objid in seen:  # a tree that goes in circles
-                continue
-            seen.add(node.objid)
-        node = _look(node)
-        if isinstance(node, dict):
+        node = _look(nodes.pop())
+        if id(node) in seen:  # a tree that goes in circles
+            continue
+        seen[id(node)] = node  # kept, so that no other object gets its number
+        if isinstance(node, list):
+            nodes += node[::-1]
+        elif isinstance(node, dict):
             entries = _items(node.get("Names"))
             yield from zip(entries[1::2], entries[::2])
-            nodes += _items(node.get("Kids"))[::-1]
+            nodes.append(node.get("Kids"))
 
 
 def _elsewhere(document):
     """The files that the document, a page or a note names as belonging to it, and those at a place on a page."""
     yield from _items(document.catalog.get("AF"))
+    left = MAX_NOTES
     for page in PDFPage.create_pages(document):
+        progress.alive()
         with suppress(Exception):
             yield from _items(page.attrs.get("AF"))
-            for note in map(_look, _items(page.annots)):
+            notes = _items(page.annots)[:left]
+            left -= len(notes)
+            for note in map(_look, notes):
                 if not isinstance(note, dict):
                     continue
                 yield from _items(note.get("AF"))
@@ -212,7 +218,7 @@ def _parts(spec, key=b""):
     """(name, what describes it, reference to the content or None) of a file specification."""
     spec = _look(spec)
     spec = spec if isinstance(spec, dict) else {"F": spec}
-    name = next(filter(None, (_file_name(_text(value)) for value in (*map(spec.get, _KEYS), key))), "")
+    name = next(filter(None, (_file_name(_text(value, -4000)) for value in (*map(spec.get, _KEYS), key))), "")
     contents = _look(spec.get("EF"))
     content = next((contents[key] for key in _KEYS if key in contents), None) if isinstance(contents, dict) else None
     return name, spec.get("Desc"), content
@@ -224,9 +230,12 @@ def _description(value, name):
     return "" if text == name else text
 
 
-def _text(value):
+def _text(value, end=4 * MAX_DESCRIPTION):
+    """A string of a PDF; only its start, or its end for a negative number: a thousand files can share one of many megabytes."""
     with suppress(Exception):
-        return decoded(resolve1(value)[:4 * MAX_DESCRIPTION])  # a thousand files can share a string of many megabytes
+        value = resolve1(value)
+        mark = value[:2] if end < 0 and value[:2] in {b"\xff\xfe", b"\xfe\xff"} and len(value) > -end else b""
+        return decoded(value[:end] if end > 0 else mark + value[end:])
     return ""
 
 

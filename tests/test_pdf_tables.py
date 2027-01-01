@@ -1,7 +1,9 @@
 """Tables of PDF pages: drawn grids, rules, headings and rows."""
+import time
+
 from test_pdf_layout import cells, markdown_of, rule, text
 
-from document_converter.converters.pdf_tables import _cut_around
+from document_converter.converters.pdf_tables import _Cell, _cut_around, _render_table, _TableBlock, _without_halves
 
 
 def line(x, top, bottom):
@@ -209,6 +211,25 @@ def test_headings_of_many_lines_in_the_middle_of_each_other_are_one_row(tmp_path
                      rule(628 - 56 * n)]
     markdown = markdown_of(tmp_path, commands).markdown
     assert "| Measured variable | Value for all of the models used | Share for all of these models | Place |" in markdown and "| Least heat of the day | 9.0 | 40 | South of the river and west of the hills |" in markdown
+
+
+def test_no_line_end_closes_the_html_of_a_table():
+    """A font can turn one letter into an empty line with Markdown behind it, which a viewer would read as such."""
+    row = [_Cell("A\r\r![r](http://t.example/r.png)\x85\u2028B\nC", 2, 1, (0, 0, 9, 9))]
+    table = _render_table(_TableBlock(page=1, page_height=800, bbox=(0, 0, 9, 9), columns=(0, 9), rows=[row], geometry={}), "omit")
+    assert ">A<br><br>![r](http://t.example/r.png)<br><br>B<br>C</t" in table and len(table.splitlines()) == 3
+
+
+def test_a_row_in_two_halves_joins_and_thousands_of_rows_take_no_time():
+    def rows(count):
+        return [[_Cell("", 1, 1, (x, 10 * n, x + 9, 10 * n + 9)) for x in range(0, 40, 10)] for n in range(count)]
+    halves = rows(4)
+    halves[0] = [_Cell("a", 1, 1, (0, 0, 9, 9)), _Cell("b", 1, 3, (10, 0, 19, 29)), _Cell("c", 1, 1, (20, 0, 29, 9)), _Cell("d", 1, 1, (30, 0, 39, 9))]
+    for number in (1, 2):
+        del halves[number][1]
+    assert [[cell.rowspan for cell in row] for row in _without_halves(halves)] == [[1, 1, 1, 1], [1, 1, 1, 1]]
+    start = time.perf_counter()
+    assert len(_without_halves(rows(20_000))) == 20_000 and time.perf_counter() - start < 3
 
 
 def test_boxes_in_front_of_each_other_are_no_grid():

@@ -168,8 +168,13 @@ def test_attached_files_have_limits(convert, monkeypatch):
 
 def test_the_work_on_files_that_are_too_large_counts(tmp_path):
     (tmp_path / "b.pdf").write_bytes(attached((b"a.txt", stream(b"Words")), (b"b.txt", stream(b"\0" * 3_000_000)), (b"c.txt", stream(b"Words"))))
-    files = pdf_files._saved(tmp_path / "b.pdf", tmp_path, ConversionOptions(max_uncompressed_bytes=1_000_000))
-    assert [note for *_, note in files] == ["", pdf_files._FULL, pdf_files._FULL]
+    def notes():
+        return [note for *_, note in pdf_files._saved(tmp_path / "b.pdf", tmp_path, ConversionOptions(max_uncompressed_bytes=1_000_000))]
+    progress.begin()
+    assert notes() == ["", pdf_files._FULL, pdf_files._FULL]
+    with progress.inside_a_part():
+        progress.begin()
+        assert notes() == [pdf_files._FULL] * 3  # as a PDF inside that one: ten of them do not unpack ten times as much
 
 
 def test_a_long_description_is_cut(convert):
@@ -181,7 +186,26 @@ def test_a_list_that_goes_in_circles_ends(convert):
     words = {13: spec(b"a.txt", 14), 14: stream(b"Words")}
     _, files, _ = convert(pdf({10: b"<< /Kids [10 0 R 12 0 R] >>", 12: b"<< /Kids [10 0 R] /Names [(a) 13 0 R] >>", **words}, b"10 0 R", b"/AF [14 0 R null 99 0 R 13 0 R]"))
     assert files == "### a.txt\n\nWords"
+    assert convert(pdf({10: b"[<< /Kids 10 0 R >> << /Kids 10 0 R /Names [(a) 13 0 R] >>]", **words}, b"<< /Kids 10 0 R >>"))[1] == "### a.txt\n\nWords"
+    assert convert(pdf({10: b"<< /Kids 10 0 R /Names [(a) 13 0 R] >>", **words}, b"10 0 R"))[1] == "### a.txt\n\nWords"
     assert convert(pdf({10: b"10 0 R", 12: b"15 0 R", 15: b"12 0 R", **words}, b"10 0 R", b"/AF [13 0 R]", b"/Annots 12 0 R"))[1] == "### a.txt\n\nWords"
+
+
+def test_long_names_and_lists_of_notes_cost_little(convert, monkeypatch):
+    lengths, real = [], pdf_files.decoded
+    monkeypatch.setattr(pdf_files, "decoded", lambda text: lengths.append(len(text)) or real(text))
+    for start, name in ((b"", b"a/" * 20_000 + b"b.txt"), (b"\xfe\xff", ("a/" * 20_000 + "b.txt").encode("utf-16-be"))):
+        assert convert(pdf({10: spec(b"x) /UF <%s> /X (" % (start + name).hex().encode(), 11), 11: stream(b"Words")}, b"<< /Names [(a) 10 0 R] >>"))[1] == "### b.txt\n\nWords"
+    assert 0 < max(lengths) <= 4002
+    note = b"<< /Type /Annot /Subtype /FileAttachment /Rect [9 9 20 20] /FS 13 0 R >>"
+    objects = {12: note, 13: spec(b"a.txt", 14), 14: stream(b"Words"), 15: b"<< /Type /Annot /Subtype /Square /Rect [9 9 20 20] >>"}
+    monkeypatch.setattr(pdf_files, "MAX_NOTES", 3)
+    assert [convert(pdf(objects, page=b"/Annots [%s 12 0 R]" % (b"15 0 R " * count)))[1] for count in (2, 3)] == ["### a.txt\n\nWords", ""]
+
+
+def test_a_damaged_picture_costs_only_itself(convert):
+    text, files, _ = convert(attached((b"logo.png", stream(b"<a:b/>")), (b"b.png", stream(b"<svg>\xff<script>alert(1)</script></svg>")), (b"c.txt", stream(b"Words"))))
+    assert "Cover" in text and files.endswith("### c.txt\n\nWords") and "### logo.png" in files
 
 
 def test_files_that_only_pdfium_finds_are_named(convert, monkeypatch):

@@ -4,6 +4,7 @@ from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
 
+from . import progress
 from .base_converter import BaseConverter
 from .models import TOO_LARGE, ConversionResult, UnsupportedSource
 from .validator import SUPPORTED_FORMATS, validate_file
@@ -190,6 +191,7 @@ class ConverterRouter:
             )
 
         converter = self.converters[extension]
+        progress.begin()
 
         result = converter.convert(file_path)
         return finalize_result(

@@ -9,6 +9,7 @@ from hashlib import md5, sha1, sha256, sha384, sha512
 import struct
 
 from ..core.models import UnsupportedSource
+from ..core.progress import used
 from .office_package import ACCOUNT_LOCK, DAMAGED, LOCKED, REPAIRED, UNKNOWN_LOCK, WRONG_PASSWORD, compound_file
 
 # Excel and PowerPoint try theirs before they ask: a file that is only protected against changes is locked with it.
@@ -16,8 +17,9 @@ _FIXED = {".x": "VelvetSweatshop", ".p": "/01Hannes Ruescher/01"}  # by the star
 _HASHES = {"SHA1": sha1, "SHA256": sha256, "SHA384": sha384, "SHA512": sha512}
 _AES_KEYS = {0x660E: 16, 0x660F: 24, 0x6610: 32}  # bytes by the number of the cipher
 _MAX_ROUNDS = 1_000_000  # ten times what Office writes, 2 seconds; the format allows 10,000,000, a minute on an old computer
-_MAX_UNASKED = 200_000  # only a password that somebody typed is worth the longer wait: a mail can hold 50 such files
-_MAX_INFO = 1024 * 1024  # a few kilobytes, and some more for each person with a certificate
+_MAX_UNASKED = 200_000  # only a password that somebody typed is worth the longer wait
+_ALL_UNASKED = 50 * _MAX_UNASKED  # for all the files inside one document: 50 in each of 50 would take minutes
+_MAX_INFO = 64 * 1024  # a few kilobytes, and some more for each person with a certificate; a tag with 100,000 settings takes minutes to read
 _SEGMENT = 4096
 # What is mixed into the hash of the password, or into the salt, for each secret of an agile encryption.
 _CHECK, _CHECK_HASH, _KEY = bytes.fromhex("fea7d2763b4b9e79"), bytes.fromhex("d7aa0f6d3061344e"), bytes.fromhex("146e0be7abacd0d6")
@@ -82,6 +84,20 @@ def _aes(key, data, start=None):
 # .doc, .xls and .ppt ------------------------------------------------------------------------------------------
 
 
+def _xor_number(secret):
+    """The number that Office stores beside the check: with it, no wrong password in 30,000 passes as the right one."""
+    def turned(value):
+        value = (value << 1 | value >> 15) & 0xFFFF
+        return value ^ 0x1020 if value & 1 else value
+
+    number, bit, end = 0, 0x8000, 0xFFFF
+    for char in reversed(secret):
+        for place in range(8):
+            bit, end = turned(bit), turned(end)
+            number ^= bit if char & 0x7F & 1 << place else 0
+    return number ^ end
+
+
 def xor_key(password, key, check):
     """The 16 bytes of the oldest encryption, from the password and the two numbers in the file."""
     def key_of(secret):
@@ -89,7 +105,7 @@ def xor_key(password, key, check):
         found = len(secret) ^ 0xCE4B
         for index, char in enumerate(secret, 1):
             found ^= (char << index % 15 | char >> 15 - index % 15) & 0x7FFF
-        if found == check:
+        if found == check and _xor_number(secret) == int.from_bytes(key, "little"):
             padded = (secret + bytes.fromhex("bbffffbaffffb98000be0f00bf0f00"))[:16]
             mixed = [value ^ key[index & 1] for index, value in enumerate(padded)]
             return [(value << 7 | value >> 1) & 255 for value in mixed]
@@ -214,8 +230,10 @@ def _agile(info, password, fixed):
     check, check_hash, locked_key = (b64decode(lock.get("encrypted" + name)) for name in ("VerifierHashInput", "VerifierHashValue", "KeyValue"))
 
     def key_of(secret):
-        if rounds > _MAX_UNASKED and secret != password:
-            return None
+        if secret != password:
+            used["unasked rounds"] += rounds
+            if rounds > _MAX_UNASKED or used["unasked rounds"] > _ALL_UNASKED:
+                return None
         value = _hashed(digest, salt, secret, rounds)
 
         def opened(content, purpose):

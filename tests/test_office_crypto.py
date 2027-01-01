@@ -132,6 +132,7 @@ def test_the_oldest_encryption_opens_too(tmp_path):
         expected = convert(path)
         path.write_bytes(locked)
         assert refusal(path) == LOCKED and refusal(path, "Abc") == WRONG_PASSWORD
+        assert refusal(path, "hof46xw2k7c") == WRONG_PASSWORD  # the same check as "abc", and another number beside it
         assert convert(path, "abc") == expected
 
 
@@ -160,7 +161,7 @@ def test_the_fixed_passwords_of_office_are_tried_without_asking(tmp_path, monkey
     ('hashAlgorithm="SHA512"', 'hashAlgorithm="WHIRLPOOL"', UNKNOWN_LOCK), ("encryptedKeyValue=", "other=", DAMAGED),
     ("p:encryptedKey", "encryptedKey", ACCOUNT_LOCK), ('encryptedKeyValue="', 'encryptedKeyValue="AAAA', DAMAGED),
     ('saltValue="', 'saltValue="' + "AAAA" * 30_000, DAMAGED), ("</encryption>", "", DAMAGED),
-    ("</encryption>", "<a/>" * 300_000 + "</encryption>", DAMAGED), ("<keyData", "<keyDatum", DAMAGED)])
+    ("</encryption>", "<a/>" * 17_000 + "</encryption>", DAMAGED), ("<keyData", "<keyDatum", DAMAGED)])
 def test_a_lock_that_makes_no_sense_is_refused(tmp_path, old_text, new_text, words):
     path = tmp_path / "a.docx"
     path.write_bytes(agile(package(tmp_path).read_bytes(), PASSWORD, change=lambda info: info.replace(old_text, new_text)))
@@ -257,6 +258,20 @@ def test_locked_files_inside_others_ask_nothing(tmp_path):
     path.write_bytes(mail.as_bytes())
     result = convert(path, PASSWORD)
     assert f"locked.docx: {LOCKED}" in result.warnings and result.markdown.count(WORDS) == 1
+
+
+def test_the_passwords_that_nobody_typed_share_a_limit(tmp_path, monkeypatch):
+    from email.message import EmailMessage
+    monkeypatch.setattr(office_crypto, "_ALL_UNASKED", 1500)  # each of these files has 1,000 rounds
+    mail = EmailMessage()
+    mail.set_content("Isi")
+    for name in ("a.xlsx", "b.xlsx"):
+        mail.add_attachment(agile(package(tmp_path, ".xlsx").read_bytes(), "VelvetSweatshop"), maintype="application", subtype="octet-stream", filename=name)
+    path = tmp_path / "a.eml"
+    path.write_bytes(mail.as_bytes())
+    for _ in range(2):  # the next document starts from nothing
+        result = convert(path)
+        assert result.markdown.count(WORDS) == 1 and f"b.xlsx: {LOCKED}" in result.warnings
 
 
 def test_the_password_reaches_the_worker_for_office_files(tmp_path):
