@@ -10,6 +10,14 @@
   brackets with more than one part, such as P(A|B), and tracked changes inside an equation were lost without a note.
 - An equation that cannot be written as LaTeX in full is now written as plain text, with a note.
 - The app starts when an unused Windows DLL, such as `EdgeAngle.dll` or `dpnet.dll`, lies beside it.
+- Word, Excel, and PowerPoint files with a password open when you type it in their row, old and new formats alike. Files
+  under rights management or locked with a certificate get a clear message.
+- Files attached to a PDF are converted and stand at the end of the result under "Embedded files". Before, they were only
+  named.
+- PDF tables: more tables without a full grid are found, rows and headings of several lines stay whole, and values stay
+  below their own heading.
+- Text recognition: more words are found in forms and receipts, above all between ruled lines, in lone digits, and in dark
+  photos. Check boxes are recognized.
 
 Content in rare places of a file that was lost without a note, or came out wrong, is now kept:
 

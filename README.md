@@ -6,7 +6,7 @@
 
 A Windows desktop app that turns Word, PDF, Excel, PowerPoint, mail, scans, and other files into Markdown text, on your own computer.
 
-[![Tests](https://img.shields.io/badge/tests-1822%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
+[![Tests](https://img.shields.io/badge/tests-1938%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
 [![Python](https://img.shields.io/badge/python-3.13-3776AB?style=flat-square&logo=python&logoColor=white)](#-run-from-source)
 [![PySide6](https://img.shields.io/badge/PySide6-6.12-41CD52?style=flat-square&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Release](https://img.shields.io/github/v/release/DrBham/Hybrid-Document-To-Markdown?include_prereleases&style=flat-square&color=B59A68)](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases)
@@ -28,11 +28,11 @@ The app turns a document, such as a Word report or a scanned letter, into a Mark
 - Reads files with 35 different extensions, from Word, PDF, Excel, and PowerPoint to e-mail, e-books, and Office files from the 1990s. Microsoft Office is not needed.
 - Reads printed text in scans and pictures offline. The picture stays in the result, so you can check the text against it.
 - Keeps headings, numbered lists, tables, footnotes, links, comments, and Word equations.
-- Converts files inside files, such as a sheet in a Word document or an attachment of a mail, up to 50 for each document.
+- Converts files inside files, such as a sheet in a Word document or an attachment of a mail or a PDF, up to 50 for each document.
 - Takes whole folders and any mix of file types in one list. A file that fails does not stop the others.
 - Shows the result before you save it, with a list of the places to check.
 - Saves pictures inside the Markdown file or in a folder beside it.
-- Opens a locked PDF with its password, typed in its row. The password is not kept.
+- Opens a locked PDF, Word, Excel, or PowerPoint file with its password, typed in its row. The password is not kept.
 - Leaves out hidden sheets, slides, and text, and tells you what it left out.
 
 > [!NOTE]
@@ -87,9 +87,9 @@ The four scenarios take about 10 minutes with your own files.
 4. Click **Text only**, beside **Copy**.\
    ✅ The text is on your clipboard. A note such as *[Picture: Page 1]* stands where a picture was.
 
-### Scenario 3: Open a locked PDF
+### Scenario 3: Open a locked file
 
-1. Add a PDF that needs a password, and click **Convert 1 file**.\
+1. Add a PDF or an Office file that needs a password, and click **Convert 1 file**.\
    ✅ The row says *Failed* and *Needs a password*, and a field opens in it.
 2. Type the password and press **Enter**.\
    ✅ The headline says *1 file converted*. If the password was wrong, the row says *Wrong password*, and you can type it again.
@@ -132,7 +132,7 @@ Growth rate: $\frac{new}{old}$
 | Windows says "Windows protected your PC" | Choose **More info**, then **Run anyway**. The app is not code-signed yet. |
 | A row says *Failed* | Click it. The tab **What happened** gives the reason and the next step. |
 | A row says *1 to check* | The file is converted, and the tab **To check** lists what to compare with the original. Almost every PDF gets such a note, because the app has to work out its reading order and tables. |
-| *Needs a password. Add a copy without one.* | The app unlocks PDF files only. Save a copy without the password in Word, Excel, or PowerPoint, and add that. |
+| *Needs a password. Add a copy without one.* | The app cannot open this kind of lock. Save a copy without the password in the program of the file, and add that. |
 | *Stopped: no progress for a long time.* | The file gave no new page for 120 seconds, or longer on a slow computer. Open it in its own program, save a new copy, and add that. |
 | The text of a scan has mistakes | Compare it with the picture. A straight and sharp scan of printed text gives the best result. |
 | *Files with these names exist* | Choose **Replace**, **Save only new names**, or **Cancel**. |
@@ -144,7 +144,7 @@ To start over, click **Clear all**. Saved files stay in the output folder until 
 | Kind | File types | What carries over |
 |---|---|---|
 | Word | `.docx` `.docm` `.doc` | Headings, list numbers, tables, equations, notes, comments, pictures |
-| PDF | `.pdf` | Text in reading order, tables, links, form values, comments, pictures, printed text of scanned pages |
+| PDF | `.pdf` | Text in reading order, tables, links, form values, comments, pictures, printed text of scanned pages, attached files |
 | PowerPoint | `.pptx` `.pptm` `.ppsx` `.ppsm` `.ppt` `.pps` | Slide text, nested lists, tables, speaker notes, chart data, pictures |
 | Excel | `.xlsx` `.xlsm` `.xls` | Cells as Excel shows them, formulas, links, comments, drop-down choices, chart data, pictures |
 | Rich text | `.rtf` | Text, headings, lists, tables, notes, pictures |
@@ -178,7 +178,7 @@ The gold key at the bottom right does the next step: convert, save, or open the 
 
 - The app connects to the internet only when you press **Update**. It then contacts GitHub, which sees your IP address as with any download, and sends nothing from your documents. The app never opens links, web pictures, or linked files in a document, and the process that reads documents blocks Python network access.
 - Text in a document that looks like an HTML tag, such as `<script>`, is written as `\<script>`, so a Markdown viewer shows it and does not run it. Pictures on the web become links, so opening the result contacts no server. The app removes location, camera, and author data from photos.
-- The app reads only the files you add and writes Markdown only when you press **Save**. While it works, temporary copies are in the TEMP folder of your Windows user, for a locked PDF also an unlocked copy. The app deletes them, at the latest when it closes or, after a crash, at the next start. The password itself is never written to the disk.
+- The app reads only the files you add and writes Markdown only when you press **Save**. While it works, temporary copies are in the TEMP folder of your Windows user, for a locked file also an unlocked copy, and for a PDF with attached files copies of those. The app deletes them, at the latest when it closes or, after a crash, at the next start. The password itself is never written to the disk.
 - The app stores one setting in the Windows registry: where pictures go.
 - From v0.1.0-beta.2 on, [GitHub Actions](.github/workflows/release.yml) builds each release from the tagged source, runs the tests, tries the finished app, and publishes a signed record of the build.
 
@@ -191,12 +191,12 @@ gh attestation verify .\HybridDocToMarkdown-0.1.0-beta.9-windows-x64.zip --repo 
 ## ⚠️ Limitations
 
 > [!WARNING]
-> Text recognition makes mistakes. On 40 scanned test pages it found 93.7 % of the words, on forms 81 %. Handwriting and poor photos are worse. Always compare names and amounts with the picture.
+> Text recognition makes mistakes. It found 96.5 % of the words on 40 scanned letters, magazines, newspapers, and reports, 84.9 % on 50 scanned forms, some filled in by hand, and 88.4 % on 24 photos of receipts. Handwriting and poor photos are worse. Always compare names and amounts with the picture.
 
 - Text recognition knows Latin and Greek letters, Chinese, and Japanese. Other scripts, such as Arabic and Cyrillic, are not read. It needs a processor with SSE4.1; without it, scans keep their picture and get a note.
-- Compare the tables of a PDF with the original. On 188 benchmark pages, 697 of 1,020 table checks passed.
-- Locked Word, Excel, and PowerPoint files, and e-books with copy protection (DRM), cannot be opened.
-- Files attached to a PDF are named in the result, not converted.
+- Compare the tables of a PDF with the original. On 188 benchmark pages, 776 of 1,020 table checks passed. Most of these pages were used to improve the app; of the 186 checks on the 36 pages that were not, 140 passed.
+- Files that are locked to an account (rights management) or with a certificate, and e-books with copy protection (DRM), cannot be opened. A locked file inside another file is named, not opened. Opening `.docx`, `.xlsx`, and `.pptx` files with a password was tested with files made for the tests, not with files saved by Office.
+- Files attached to a PDF are converted up to 100 MB each and 256 MB together. Kinds the app does not read, such as `.zip`, are named.
 - A file that makes no progress for 120 seconds is stopped; a slow computer gets more time.
 - Files over 100 MB, PDF files over 500 pages, and workbooks over 1,000,000 cells are refused. Split them first.
 - One conversion may use half of the installed memory, at least 768 MB and at most 2 GB. These limits were tested on a fast computer, not yet on an old one with 2 GB.
@@ -319,7 +319,7 @@ python -m pytest -q
 Expected last line, with the time your computer needs:
 
 ```text
-1822 passed
+1938 passed
 ```
 
 The benchmark converts a generated set of files in fresh processes and exits with an error if any check fails:
