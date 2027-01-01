@@ -226,7 +226,7 @@ class ProcessConverter:
     def convert(self, source: Path, *, cancelled: Event | None = None, on_progress=None, password: str | None = None):
         """Convert one file; ``on_progress(done, total)`` follows its pages, slides or sheets.
 
-        ``password`` opens a locked PDF. Only the pipe to the worker carries it, never a file or a command line.
+        ``password`` opens a locked PDF or Office file. Only the pipe to the worker carries it, never a file or a command line.
         """
         cancelled = cancelled if cancelled is not None else Event()
         try:

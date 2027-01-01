@@ -75,7 +75,7 @@ class MainWindow(QMainWindow):
         self._pictures: dict[str, tuple[bool, int]] = {}  # of saved files: in a folder beside it, and how many
         self._beside = QSettings().value("window/pictures") == "beside"
         self._noted: dict[str, tuple[Path, int]] = {}  # the files with places worth a look, and how many
-        self._locked: dict[str, bool] = {}  # PDF files that wait for their password
+        self._locked: dict[str, bool] = {}  # files that wait for their password
         self._states: Counter = Counter()  # how many rows are in each state; counting them again takes too long
         self._bytes = 0
         self._running: dict[str, tuple[str, int, int]] = {}  # name, parts done, all parts
@@ -652,7 +652,7 @@ class MainWindow(QMainWindow):
 
     @Slot(object, str)
     def _unlock(self, item: QTreeWidgetItem, password: str) -> None:
-        """Convert this PDF with its password, which nothing here keeps."""
+        """Convert this file with its password, which nothing here keeps."""
         if not self._busy():
             path = self._item_path(item)
             self._batch_converter.unlock(path, password)
@@ -769,9 +769,8 @@ class MainWindow(QMainWindow):
             self._outcomes.pop(key, None)
         else:
             self._outcomes[key] = outcome
-            wrong = "password was not right" in (outcome.error or "")
-            if wrong or "This PDF is password-protected" in (outcome.error or ""):
-                self._locked[key] = wrong
+            if wording.takes_password(outcome.error):
+                self._locked[key] = "password was not right" in outcome.error
             if outcome.succeeded and outcome.result.warnings:
                 self._noted[key] = outcome.source_path, len(outcome.result.warnings)
         self._show_state(key)

@@ -21,12 +21,14 @@ _VARIANT_TYPE = re.compile(
     rb"|openxmlformats-officedocument\.presentationml\.slideshow)\.main\+xml")
 # Strict Open XML (ISO 29500) is the same schema under other namespace names.
 _STRICT = re.compile(rb"http://purl\.oclc\.org/ooxml/(\w+)/")
+_BROKEN = BadZipFile, NotImplementedError, OSError, EOFError, UnicodeDecodeError, zlib.error  # what damage in one member of a package raises
 _OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 ZIPPED = frozenset({*VARIANTS, ".docx", ".xlsx", ".pptx", ".epub"})
 _SAME_KIND = {**VARIANTS, ".pps": ".ppt", ".mhtml": ".mht"}
 _SHEETS = frozenset({".xls", ".xlsx", ".xlsm"})
 _WORDS = frozenset({".doc", ".docx", ".docm", ".rtf"})
-_STREAMS = (("EncryptedPackage", None), ("WordDocument", ".doc"), ("Workbook", ".xls"), ("Book", ".xls"),
+ENCRYPTED = ".encrypted"  # a package that is locked with a password
+_STREAMS = (("EncryptedPackage", ENCRYPTED), ("WordDocument", ".doc"), ("Workbook", ".xls"), ("Book", ".xls"),
             ("PowerPoint Document", ".ppt"), ("__properties_version1.0", ".msg"))
 _PARTS = (("word/", ".docx"), ("ppt/", ".pptx"), ("xl/", ".xlsx"))
 _PAGE_START = re.compile(r"(?:<\?xml[^>]*>|<!--.*?-->|\s)*+<(?:!doctype\s+html|html|head|meta|title|style|body|table|div|p|font|center|h[1-6])\b",
@@ -34,23 +36,33 @@ _PAGE_START = re.compile(r"(?:<\?xml[^>]*>|<!--.*?-->|\s)*+<(?:!doctype\s+html|h
 MAX_REPAIRED_XML = 32 * 1024 * 1024  # a larger part is more likely an attack than an accident
 REPAIRED = "This file is damaged. What could still be read was converted; compare it with the original."
 LOCKED = "This file is password-protected. Remove the password in Office, save it, and convert again."
+WRONG_PASSWORD = "The password was not right. Type it again."
+UNKNOWN_LOCK = "This file is password-protected in a way this app does not know. Save a copy without the password and convert again."
+ACCOUNT_LOCK = ("This file is locked to certain accounts or a certificate (rights management), not with a password. "
+                "Open it in Office, save a copy without the protection, and convert that.")
 DAMAGED = ("This file is damaged or incomplete, or is not the type its extension says. "
            "Try a fresh copy, or open and save it again in its own app.")
 
 
+def compound_file(source):
+    """An OLE compound file, open. Its streams end at its own length: in a hostile one the sectors go in a circle."""
+    import olefile
+    container = olefile.OleFileIO(source)
+    for entry in filter(None, container.direntries):
+        entry.size = min(entry.size, container._filesize)
+    return container
+
+
 def _compound_format(source):
     """The format of an OLE compound file, the container of Office 97-2003 and Outlook."""
-    import olefile
     try:
-        with olefile.OleFileIO(str(source)) as container:
+        with compound_file(str(source)) as container:
             names = {entry[0].lower() for entry in container.listdir()}
     except Exception as exc:  # olefile fails in many ways on damaged containers
         raise UnsupportedSource(DAMAGED) from exc
-    for stream, kind in _STREAMS:
-        if stream.lower() in names:
-            if kind is None:
-                raise UnsupportedSource(LOCKED)
-            return kind
+    if "\tdrmcontent" in names or "encryptedpackage" in names and "encryptioninfo" not in names:
+        raise UnsupportedSource(ACCOUNT_LOCK)  # the rest of an old file is only a page that says so
+    return next((kind for stream, kind in _STREAMS if stream.lower() in names), None)
 
 
 def _package_format(source):
@@ -133,7 +145,7 @@ def _salvaged(archive, entry):
             stream._expected_crc = None  # zipfile would keep the last block to itself
             while block := stream.read(65536):
                 data += block
-    except (BadZipFile, NotImplementedError, OSError, EOFError, zlib.error):
+    except _BROKEN:
         pass
     return bytes(data)
 
@@ -167,7 +179,7 @@ def repaired_package(source: Path, folder: Path) -> Path | None:
         for entry in archive.infolist():
             try:
                 data = archive.read(entry)
-            except (BadZipFile, NotImplementedError, OSError, EOFError, zlib.error):
+            except _BROKEN:
                 data, damaged = _salvaged(archive, entry), True
             if entry.filename.endswith((".xml", ".rels", ".opf")):
                 data = _STRICT.sub(rb"http://schemas.openxmlformats.org/\1/2006/", data)

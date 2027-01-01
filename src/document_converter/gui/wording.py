@@ -188,11 +188,14 @@ _STOPPED = Failure("Stopped before it was finished.", "This file was stopped", (
 _FAILURES: tuple[tuple[str, Failure], ...] = (  # a part of the error text, in lower case; the first that fits counts
     ("result is gone", _LOST),
     ("password was not right", Failure("Wrong password", "That password was not right", _TYPE, True)),
-    ("this pdf is password-protected", Failure("Needs a password", "This file needs a password", _TYPE, True)),
+    *((words, Failure("Needs a password", "This file needs a password", _TYPE, True))
+      for words in ("this pdf is password-protected", "password-protected. remove the password in office")),
     ("password-protected", Failure("Needs a password. Add a copy without one.", "This file needs a password", (
         "Open it in its own program and save a copy without the password.", "Add that copy."), True)),
     ("protected by drm", Failure("Protected by DRM. The app cannot read it.", "This book is protected", (
         "Only the reading app of its shop can open it. Add a copy without DRM, if you have one.",))),
+    ("locked to certain accounts", Failure("Locked to an account, not with a password.", "This file is locked to an account", (
+        "Open it in Office with that account and save a copy without the protection.", "Add that copy."))),
     ("not there any more", _GONE), ("filenotfounderror", _GONE),
     ("in onedrive", Failure("Windows could not read it. Check the drive.", "Windows could not read this file", (
         "Is it in OneDrive, on a network or on a USB drive? Check the connection, then press Try again.",
@@ -246,7 +249,7 @@ def failure(error: str | None, name: str = "") -> Failure:
 
 
 def takes_password(error: str | None) -> bool:
-    """Whether the list has a field for the password of this file: the app opens locked PDF files, no others."""
+    """Whether the list has a field for the password of this file: the app opens locked PDF and Office files."""
     return failure(error).steps == _TYPE
 
 

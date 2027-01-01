@@ -3,6 +3,7 @@ import os
 import time
 import weakref
 from collections import Counter
+from io import BytesIO
 from pathlib import Path
 from threading import Event
 
@@ -17,6 +18,7 @@ from PySide6.QtGui import QDesktopServices, QDragEnterEvent, QDragMoveEvent, QDr
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QFileDialog, QLineEdit, QTreeWidgetItem
 
+from document_converter.converters.office_package import ACCOUNT_LOCK, LOCKED, UNKNOWN_LOCK, WRONG_PASSWORD
 from document_converter.core.validator import SUPPORTED_FORMATS
 from document_converter.core.models import (
     BatchConversionResult,
@@ -1256,11 +1258,23 @@ def _locked_pdf(path: Path, password: str) -> None:
     path.write_bytes(out)
 
 
-def test_a_locked_pdf_asks_for_its_password_and_forgets_it(window, app, tmp_path):
-    _locked_pdf(tmp_path / "plan.pdf", "s3cret")
+def _locked_word(path: Path, password: str) -> None:
+    from docx import Document
+    from office_lock import agile
+
+    plain = BytesIO()
+    document = Document()
+    document.add_paragraph("The secret plan")
+    document.save(plain)
+    path.write_bytes(agile(plain.getvalue(), password))
+
+
+@pytest.mark.parametrize("name, lock", [("plan.pdf", _locked_pdf), ("plan.docx", _locked_word)])
+def test_a_locked_file_asks_for_its_password_and_forgets_it(window, app, tmp_path, name, lock):
+    lock(tmp_path / name, "s3cret")
     window._batch_converter._process.scratch_root = tmp_path / "work"
     window.show()
-    window.add_files([tmp_path / "plan.pdf"])
+    window.add_files([tmp_path / name])
     window._next()
     finish(window, app)
     field = window.list.findChild(QLineEdit)
@@ -1284,11 +1298,13 @@ def test_a_locked_pdf_asks_for_its_password_and_forgets_it(window, app, tmp_path
     assert not [path for path in (tmp_path / "work").rglob("*") if path.is_file()]
 
 
-def test_a_locked_office_file_has_no_password_field(window, tmp_path):
+def test_only_a_lock_that_the_app_knows_has_a_password_field(window, tmp_path):
     window.add_files(create_files(tmp_path, "locked.docx"))
-    window._conversion_finished(BatchConversionResult(".docx", (_failed(
-        window._files[0], "UnsupportedSource: This file is password-protected. Remove the password in Office, save it, and convert again."),)))
-    assert window.list.findChild(QLineEdit) is None and window.footer.next.text() == "Try 1 again"
+    for words, asks in ((ACCOUNT_LOCK, False), (UNKNOWN_LOCK, False), ("This file is password-protected. Remove the password and convert again.", False),
+                        (LOCKED, True), (WRONG_PASSWORD, True)):
+        window._conversion_finished(BatchConversionResult(".docx", (_failed(window._files[0], words),)))
+        assert (window.list.findChild(QLineEdit) is not None) == asks
+        assert window.footer.next.text() == ("Enter password" if asks else "Try 1 again")
 
 
 def test_python_clears_away_objects_only_in_the_thread_of_the_window(app):

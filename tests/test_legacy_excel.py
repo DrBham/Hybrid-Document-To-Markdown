@@ -8,10 +8,9 @@ import xlsxwriter
 from compound_file import compound_file
 from PIL import Image
 
-from document_converter.converters import biff_workbook
 from document_converter.converters.excel_formulas import from_r1c1
 from document_converter.converters.legacy_excel import Book, Sheet, _write
-from document_converter.converters.office_package import DAMAGED, LOCKED
+from document_converter.converters.office_package import DAMAGED
 from document_converter.converters.cell_format import number_text
 from document_converter.core.models import UnsupportedSource
 from document_converter.core.options import ConversionOptions
@@ -167,28 +166,6 @@ def test_merged_cells_of_old_workbooks_span_their_columns(tmp_path):
                     '<Cell><Data ss:Type="String">Second</Data></Cell></Row><Row><Cell><Data ss:Type="Number">2003</Data></Cell>'
                     '<Cell><Data ss:Type="Number">5</Data></Cell><Cell><Data ss:Type="Number">6</Data></Cell></Row></Table></Worksheet></Workbook>')
     assert head in convert(path).markdown
-
-
-def test_only_the_fixed_password_of_excel_opens_a_file(tmp_path, monkeypatch):
-    plain = workbook([("S", 0, label(0, 0, 0))], ["open sesame"])
-    salt, verifier = bytes(range(16)), bytes(16)
-    password = "VelvetSweatshop".encode("utf-16-le")
-    secret = biff_workbook.md5((biff_workbook.md5(password).digest()[:5] + salt) * 16).digest()[:5]
-    key = biff_workbook.md5(secret + bytes(4)).digest()
-    check = biff_workbook._xor(verifier + biff_workbook.md5(verifier).digest(), biff_workbook._rc4(key, 32))
-    body = pack("<HHH", 1, 1, 1) + salt + check
-    shift = len(rec(0x2F, body))  # the sheet moves by the record that is put in
-    at = plain.index(rec(0x85, b"")[:2], 20)
-    start = int.from_bytes(plain[at + 4:at + 8], "little") + shift
-    stream = plain[:20] + rec(0x2F, body) + plain[20:at + 4] + pack("<I", start) + plain[at + 8:]
-    locked = biff_workbook._decrypted(stream, body, 8).replace(b"\xff\xff" + pack("<H", len(body)), rec(0x2F, body)[:4], 1)
-    assert b"sesame" not in locked
-    path = save(tmp_path / "book.xls", locked)
-    assert "open sesame" in convert(path).markdown
-    monkeypatch.setattr(biff_workbook, "_PASSWORD", "another")
-    with pytest.raises(UnsupportedSource) as caught:
-        convert(path)
-    assert str(caught.value) == LOCKED
 
 
 def test_damaged_workbooks_keep_what_can_be_read(tmp_path):

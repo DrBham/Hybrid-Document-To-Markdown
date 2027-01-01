@@ -21,7 +21,8 @@ from ..core.serialization import without_path
 from ..embedded_media.pictures import as_png
 from .docx_structure import CODE_FONTS
 from .embedded import part_markdown, part_token
-from .office_package import DAMAGED, LOCKED
+from .office_crypto import rc4, rc4_key
+from .office_package import DAMAGED, compound_file
 from .cell_format import BUILTIN, number_text
 from .open_documents import _page
 from .pptx_source import HIDDEN_WARNING, _label, _link, in_reading_order, inline_html, symbol_text
@@ -33,7 +34,7 @@ EXTERNALS, DRAWING_GROUP, DRAWING, FONTS, FONT = 0x409, 0x40B, 0x40C, 0x7D5, 0xF
 OUTLINE_REF, TEXT_HEADER, TEXT_CHARS, TEXT_STYLE = 0xF9E, 0xF9F, 0xFA0, 0xFA1
 MASTER_STYLE, TEXT_BYTES, NUMBERING = 0xFA3, 0xFA8, 0xFAC
 STRING, HYPERLINK, HYPERLINK_ID, HEADERS, HEADERS_FLAGS, LINK_RANGE = 0xFBA, 0xFD7, 0xFD3, 0xFD9, 0xFDA, 0xFDF
-SLIDE_LIST, ACTION, ACTION_ATOM, USER_EDIT, PERSIST_DIRECTORY = 0xFF0, 0xFF2, 0xFF3, 0xFF5, 0x1772
+SLIDE_LIST, ACTION, ACTION_ATOM, USER_EDIT, PERSIST_DIRECTORY, LOCK = 0xFF0, 0xFF2, 0xFF3, 0xFF5, 0x1772, 0x2F14
 OBJECT_REF, PLACEHOLDER, NEW_PLACEHOLDER = 0xBC1, 0xBC3, 0x420
 OBJECT_ATOM, MEDIA_ATOM, STORAGE = 0xFC3, 0x1004, 0x1011
 TAGS, BINARY_TAG, TAG_DATA, COMMENT = 0x1388, 0x138A, 0x138B, 0x2EE0
@@ -319,13 +320,15 @@ class _Shape:
 class _Deck:
     """The live records of one presentation."""
 
-    def __init__(self, streams, folder, options):
+    def __init__(self, streams, folder, options, password=None):
         self.folder, self.options = folder, options
         self.stream, self.pictures, user = (
             _Record(streams[name], end=len(streams[name])) for name in ("PowerPoint Document", "Pictures", "Current User"))
-        if user.number(12) == 0xF3D1C4DF:
-            raise UnsupportedSource(LOCKED)
+        self.key = None
         self.places, document = self.directory(user.number(16))
+        if user.number(12) == 0xF3D1C4DF:
+            self.key = rc4_key(self.live(self.record(user.number(16)).number(28), LOCK).body(), password)
+            self.sealed = self.stream.end + self.pictures.end  # bytes still to open: no record of a sound file is in two places
         self.document = self.live(document, DOCUMENT)
         if not self.document:
             raise UnsupportedSource(DAMAGED)
@@ -363,8 +366,25 @@ class _Deck:
 
     def live(self, number, *kinds):
         """The newest version of a persist object, or an empty record."""
-        record = self.record(self.places[number]) if number in self.places else _Record()
+        if number not in self.places:
+            return _Record()
+        record = self.opened(self.stream, self.places[number], number) if self.key else self.record(self.places[number])
         return record if record.kind in kinds else _Record()
+
+    def opened(self, stream, place, number, picture=False):
+        """A locked record. A picture is locked in parts: its head, each digest, what stands before its content, and the content."""
+        key = self.key(number)
+        head = rc4(key, stream.data[place:place + 8])
+        data = stream.data[place:place + 8 + int.from_bytes(head[4:], "little")]
+        if len(data) > self.sealed or len(head) < 8:
+            return _Record()
+        self.sealed -= len(data)
+        cuts = [0, len(data)]
+        if picture:
+            digests = 8, 24, *((40,) if head[0] & 16 else ())
+            cuts[1:1] = *digests, digests[-1] + (34 if head[2] in {0x1A, 0x1B, 0x1C} else 1)
+        data = b"".join(rc4(key, data[start:end]) for start, end in zip(cuts, cuts[1:]))
+        return next(iter(_Record(data, end=len(data))), _Record())
 
     def unzip(self, data):
         """Unpacked data, empty where it is damaged or the file unpacks to more than the app allows."""
@@ -725,7 +745,7 @@ class _Deck:
         if record.instance == 1:  # compressed behind its size
             data = self.unzip(data[4:])
         try:
-            with olefile.OleFileIO(BytesIO(data)) as container:
+            with compound_file(BytesIO(data)) as container:
                 def stream(*names):
                     return next((container.openstream(name).read() for name in names if container.exists(name)
                                  and container.get_type(name) == olefile.STGTY_STREAM), b"")
@@ -784,7 +804,8 @@ class _Deck:
         """(data, suffix) of the picture at a place in its stream, or (None, "")."""
         if place is None:
             return None, ""
-        record = next(iter(_Record(self.pictures.data, start=place, end=self.pictures.end)), _Record())
+        record = (self.opened(self.pictures, place, 0, picture=True) if self.key
+                  else next(iter(_Record(self.pictures.data, start=place, end=self.pictures.end)), _Record()))
         if not 0xF01A <= record.kind <= 0xF02A:
             return None, ""
         at = record.start + (32 if record.instance & 1 else 16)
@@ -843,8 +864,8 @@ class _Deck:
             page = self.masters.get(atom.number(12))
             if not page or not atom.number(20, "<H") & 1:
                 return
-            if page.start not in self.backdrops:
-                self.backdrops.add(page.start)
+            if page not in self.backdrops:
+                self.backdrops.add(page)
                 collect(in_reading_order(self.shapes(page, [])))
 
     def furniture(self, headers, master=None):
@@ -852,11 +873,11 @@ class _Deck:
         flags = headers.find(HEADERS_FLAGS).number(2, "<H")
         texts = {part.instance: _clean(part.text()) for part in headers if part.kind == STRING}
         if master and flags & 32 and not texts.get(2):
-            if master.start not in self.footers:
-                self.footers[master.start] = next((
+            if master not in self.footers:
+                self.footers[master] = next((
                     _clean(shape.text.text) for shape in self.shapes(master, [])
                     if shape.placeholder == FOOTER and shape.text is not None and not shape.text.fields), "")
-            texts[2] = self.footers[master.start]
+            texts[2] = self.footers[master]
         for which, flag in ((0, 4), (1, 16), (2, 32)):
             words = " ".join(texts.get(which, "").split())
             self.edges += [escape(words, quote=False)] if words and flags & flag else []
@@ -1012,7 +1033,7 @@ def _streams(source):
     """{name: content} of the streams a presentation needs, empty where one is missing."""
     names = "PowerPoint Document", "Pictures", "Current User", "Header", "PP40"
     try:
-        with olefile.OleFileIO(str(source)) as container:
+        with compound_file(str(source)) as container:
             root = "PP97_DUALSTORAGE/" if container.exists("PP97_DUALSTORAGE") else ""  # beside a copy for PowerPoint 95
             return {name: container.openstream(root + name).read()
                     if container.get_type(root + name) == olefile.STGTY_STREAM else b"" for name in names}
@@ -1020,7 +1041,7 @@ def _streams(source):
         raise UnsupportedSource(DAMAGED) from exc
 
 
-def ppt_to_html(source, folder, options):
+def ppt_to_html(source, folder, options, password=None):
     streams = _streams(source)
     if streams["PP40"]:
         raise UnsupportedSource("This file was saved by PowerPoint 4 or older. "
@@ -1030,6 +1051,6 @@ def ppt_to_html(source, folder, options):
         if not blocks:
             raise UnsupportedSource(DAMAGED)
         return _page("", blocks, folder), [WARNING_95], parts
-    deck = _Deck(streams, folder, options)
+    deck = _Deck(streams, folder, options, password)
     blocks = deck.convert()
     return _page("", blocks, folder), deck.warnings, deck.parts

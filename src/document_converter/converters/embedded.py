@@ -17,6 +17,7 @@ from ..core import progress
 from ..core.models import UnsupportedSource
 from ..core.serialization import escape_inline
 from ..core.validator import SUPPORTED_FORMATS
+from .office_package import compound_file
 
 _FOREIGN_LINK = re.compile(r"(?:\](?=\()|^ {0,3}\[[^\]\n]+\](?=:))(?![(:]\s*<?(?:https?:|mailto:|#))", re.I | re.M)
 MAX_DEPTH = 3
@@ -91,7 +92,7 @@ def object_file(data: bytes):
         import olefile
         if not data.startswith(olefile.MAGIC):
             return None
-        with olefile.OleFileIO(BytesIO(data)) as container:
+        with compound_file(BytesIO(data)) as container:
             names = {"/".join(entry) for entry in container.listdir()}
             if "\x01Ole10Native" in names:
                 return _dropped_file(container.openstream("\x01Ole10Native").read())
@@ -183,8 +184,7 @@ def _shown_sheets(suffix, data):
             view = root.find(f"{MAIN}bookViews/{MAIN}workbookView")
             active = 0 if view is None else int(view.get("activeTab", "0"))
         elif suffix == ".xls":
-            import olefile
-            with olefile.OleFileIO(BytesIO(data)) as container:
+            with compound_file(BytesIO(data)) as container:
                 stream = container.openstream("Workbook").read() if container.exists("Workbook") else b""
             for kind, body in _records(stream, 0):
                 if kind == 0x3D:

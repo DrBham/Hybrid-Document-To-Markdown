@@ -5,7 +5,7 @@ import json
 from zipfile import ZipFile
 
 WORDS = "Rencana kerja 2025"
-LOCKED, PASSWORD = "locked.pdf", "s3cret"
+LOCKED, PASSWORD = {"locked.pdf", "locked.docx"}, "s3cret"
 OFFICE, MICROSOFT = "application/vnd.openxmlformats-officedocument.", "application/vnd.ms-"
 VARIANTS = {
     ".docx": (OFFICE + "wordprocessingml.document.main+xml", {
@@ -26,6 +26,7 @@ def build(folder):
     from pptx import Presentation
 
     from compound_file import compound_file
+    from office_lock import agile
     from test_embedded import insert, workbook as embedded_workbook
     from test_gui import _locked_pdf
     from test_legacy_excel import label, save, workbook
@@ -81,12 +82,13 @@ def build(folder):
     for extension in ("png", "jpg", "jpeg", "tif", "tiff", "bmp", "webp", "gif"):
         scan.save(add("scan." + extension))
     scan.save(add("scan.pdf"), resolution=100)
-    _locked_pdf(add(LOCKED, holds="The secret plan"), PASSWORD)
+    _locked_pdf(add("locked.pdf", holds="The secret plan"), PASSWORD)
 
     document = Document()
     document.add_heading(WORDS, 1)
     document.add_picture(str(folder / "scan.png"))
     document.save(add("a.docx"))
+    add("locked.docx", agile((folder / "a.docx").read_bytes(), PASSWORD))
     document = Document()
     insert(document, document.add_paragraph("Before"), embedded_workbook("Shown"))
     document.save(add("embedded.docx", holds="| Pen Shown | 2500 |"))

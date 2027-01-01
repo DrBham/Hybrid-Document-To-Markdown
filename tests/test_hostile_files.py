@@ -562,6 +562,16 @@ def test_a_damaged_part_does_not_cost_the_document(tmp_path, name, part, change,
     assert kept in result.markdown and any("damaged" in warning for warning in result.warnings)
 
 
+def test_a_part_whose_name_cannot_be_read_does_not_cost_the_document(tmp_path):
+    path = damaged(tmp_path, "name.docx", "word/styles.xml", bytes)
+    data = bytearray(path.read_bytes())
+    name = data.rindex(b"word/styles.xml", 0, data.rindex(b"word/styles.xml"))  # in front of the part, not in the directory
+    data[name - 30 + 7], data[name] = 8, 0xCE  # it is UTF-8, says the header
+    path.write_bytes(data)
+    result = convert(path)
+    assert "First words" in result.markdown and any("damaged" in warning for warning in result.warnings)
+
+
 def test_a_document_without_readable_parts_is_called_damaged(tmp_path):
     with pytest.raises(UnsupportedSource) as told:
         convert(damaged(tmp_path, "lost.docx", "word/document.xml", lambda data: b"\0" * len(data)))

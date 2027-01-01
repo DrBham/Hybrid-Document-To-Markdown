@@ -27,7 +27,8 @@ from .docx_structure import (CAPTION, CODE_FONTS, CODE_LINE, CODE_STYLE, COURIER
                              with_address)
 from .embedded import part_markdown, part_token
 from .local_html_converter import url_scheme
-from .office_package import DAMAGED, LOCKED
+from .office_crypto import opened_document
+from .office_package import DAMAGED, UNKNOWN_LOCK, compound_file
 from .open_documents import _page
 
 # Tables of the file: their pair in FibRgFcLcb97, and the offset of that pair in the header of Word 6 and 95.
@@ -227,7 +228,7 @@ class _Document:
         self.controls = _OLD_CONTROLS if self.old else _CONTROLS
         self.codec = "mac_roman" if _u16(main, 0x14) == 256 else _LANGUAGES.get(language & 0x3FF, "cp1252")
         if flags & 0x100:
-            raise UnsupportedSource(LOCKED)
+            raise UnsupportedSource(UNKNOWN_LOCK)  # before Word 6
         if self.old:
             self.table = self.data = main
             counts = struct.unpack_from("<8i", main, 0x34)
@@ -1617,7 +1618,7 @@ def _macintosh(data):
     return bytes(head) + text
 
 
-def doc_to_html(source, folder, options):
+def doc_to_html(source, folder, options, password=None):
     data = source.read_bytes()
     try:
         if data[:2] in {b"\x9b\xa5", b"\xdb\xa5", b"\xdc\xa5"}:
@@ -1627,15 +1628,17 @@ def doc_to_html(source, folder, options):
         elif not data.startswith(olefile.MAGIC):
             raise UnsupportedSource(DAMAGED)
         else:
-            container = olefile.OleFileIO(data)
+            container = compound_file(data)
 
             def stream(name):
                 return container.openstream(name).read() if container.exists(name) else b""
             main = stream("WordDocument")
             if len(main) < 512:
                 raise UnsupportedSource(DAMAGED)
-            document = _Document(main, stream("1Table" if _u16(main, 10) & 0x200 else "0Table"), stream("Data"), folder, options,
-                                 _Objects(data, container))
+            streams = main, stream("1Table" if _u16(main, 10) & 0x200 else "0Table"), stream("Data")
+            if _u16(main, 10) & 0x100:
+                streams = opened_document(*streams, password)
+            document = _Document(*streams, folder, options, _Objects(data, container))
         blocks = document.convert()
     except (OSError, struct.error, IndexError) as exc:
         raise UnsupportedSource(DAMAGED) from exc

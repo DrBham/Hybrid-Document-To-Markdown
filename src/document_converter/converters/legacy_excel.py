@@ -137,13 +137,13 @@ class Book:
                 self.unread = True
 
 
-def workbook_to_xlsx(source, folder, options):
+def workbook_to_xlsx(source, folder, options, password=None):
     """Write ``workbook.xlsx`` into ``folder``; see router._reader for the contract."""
     with source.open("rb") as stream:
         head = stream.read(4)
     if head.startswith(b"\xd0\xcf\x11\xe0") or head[:1] == b"\x09" and head[1:2] in b"\0\2\4\x08":
         from .biff_workbook import BiffBook
-        book = BiffBook(source, options)
+        book = BiffBook(source, options, password)
     else:
         book = _XmlBook(source, options)
     if not book.sheets:

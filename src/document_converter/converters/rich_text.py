@@ -17,7 +17,7 @@ from .docx_structure import CODE_STYLE, _format, _Level, _Numbering, equation_ma
 from .embedded import NOT_CONVERTED, PICTURES, part_token
 from .legacy_word import (_CHARSETS, _CONTROLS, _DELETED, _EDGE, _FORMATS, _HIDDEN, _MAX_FIELDS, _Document, _Field, _filled, _Objects,
                           _Paragraph, _paragraphs, _placeable, _Table)
-from .office_package import DAMAGED
+from .office_package import DAMAGED, compound_file
 from .open_documents import _page
 
 _TOKEN = re.compile(rb"\\([a-zA-Z]{1,32})(?:(-?\d{1,10})\d*)? ?|\\'([0-9a-fA-F]{2})|([{}])|([^\\{}\r\n\0]+)|\\(.)|[\r\n\0]+", re.S)
@@ -130,7 +130,7 @@ class _Object(_Objects):
             position += 4 + struct.unpack_from("<I", data, position)[0]
         self.size = data[position:position + 4]
         data = data[position + 4:]
-        super().__init__(data, olefile.OleFileIO(data) if data.startswith(olefile.MAGIC) else None)
+        super().__init__(data, compound_file(data) if data.startswith(olefile.MAGIC) else None)
 
     @staticmethod
     def place(number):

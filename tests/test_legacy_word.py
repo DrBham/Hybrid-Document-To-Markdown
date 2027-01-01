@@ -8,7 +8,7 @@ from PIL import Image
 import pytest
 
 from compound_file import compound_file
-from document_converter.converters.office_package import DAMAGED, LOCKED
+from document_converter.converters.office_package import DAMAGED
 from document_converter.core.models import UnsupportedSource
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
@@ -242,8 +242,8 @@ def test_older_versions(tmp_path):
     assert convert(tmp_path, head.ljust(0x100, b"\0") + text).markdown == "Macintosh \u201chi\u201d"
 
 
-def test_locked_and_damaged_files_say_what_to_do(tmp_path):
-    with pytest.raises(UnsupportedSource, match=LOCKED[:30]):
+def test_damaged_files_say_what_to_do(tmp_path):
+    with pytest.raises(UnsupportedSource, match=DAMAGED[:30]):  # locked, it says, but nothing tells how
         convert(tmp_path, word(["secret\r"], flags=0x100))
     with pytest.raises(UnsupportedSource, match=DAMAGED[:30]):
         convert(tmp_path, compound_file({"WordDocument": b"\xec\xa5\xc1\0" + bytes(600)}))

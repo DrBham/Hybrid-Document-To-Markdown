@@ -44,11 +44,12 @@ def _check_pdf(source, options, password, folder):
     With a note that names the files attached to it.
     """
     import pypdfium2
+    from ..converters.office_package import WRONG_PASSWORD
     try:
         document = pypdfium2.PdfDocument(str(source), password=password)
     except pypdfium2.PdfiumError as exc:
         raise UnsupportedSource(
-            "The password was not right. Type it again."
+            WRONG_PASSWORD
             if password and "password" in str(exc).lower() else
             "This PDF is password-protected. Save a copy without the password and convert again."
             if "password" in str(exc).lower() else
@@ -114,13 +115,16 @@ class _LazyConverter:
     def convert(self, path):
         if self.extension in PLAIN:
             return self._parse(path, self.extension, self.options)
-        from ..converters.office_package import DAMAGED, LOCKED, REPAIRED, ZIPPED, check_archive, real_format, repaired_package
+        from ..converters.office_package import DAMAGED, ENCRYPTED, LOCKED, REPAIRED, ZIPPED, check_archive, real_format, repaired_package
         kind, source, notes, options = real_format(path, self.extension), path, [], self.options
         with TemporaryDirectory(prefix="hybrid-source-", ignore_cleanup_errors=True) as folder:  # a parser that failed may hold a file
+            if kind == ENCRYPTED:
+                from ..converters.office_crypto import unlocked_package
+                source, notes = unlocked_package(path, Path(folder), self.password)
+                kind = real_format(source, self.extension)
             if kind != self.extension:
-                source = Path(folder) / ("source" + kind)
-                copyfile(path, source)
-                notes = [f"This {self.extension} file holds {kind} content and was read as {kind}."]
+                source = Path(copyfile(source, Path(folder) / ("source" + kind)))
+                notes += [f"This {self.extension} file holds {kind} content and was read as {kind}."]
             if kind in ZIPPED:
                 check_archive(source, options)
             elif kind == ".pdf":
@@ -153,7 +157,8 @@ class _LazyConverter:
         from ..converters.office_package import ZIPPED, plain_package
         read, notes, parts = _reader(kind), (), {}
         if read is not None:
-            source, notes, *finished = read(source, folder, options)
+            secret = (self.password,) if kind in {".doc", ".ppt", ".pps", ".xls"} else ()
+            source, notes, *finished = read(source, folder, options, *secret)
             parts = finished[0] if finished else {}
             options = replace(options, encoding="utf-8-sig")  # the page we just wrote
         elif kind in ZIPPED:

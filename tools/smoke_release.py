@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory(prefix="hdm-smoke-", ignore_cleanup_errors=True
     environment = {**{name: value for name, value in environment.items() if name.upper() != "PATH"}, "PATH": str(windows / "System32")}
     (work / "in").mkdir()
     samples = release_samples.build(work / "in")
-    passwords = {path: release_samples.PASSWORD if path.name == release_samples.LOCKED else None for path in samples}
+    passwords = {path: release_samples.PASSWORD if path.name in release_samples.LOCKED else None for path in samples}
 
     began = time.perf_counter()
     code = start("--self-test", timeout=90)

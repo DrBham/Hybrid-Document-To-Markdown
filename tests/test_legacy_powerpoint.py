@@ -67,8 +67,9 @@ def page(*shapes, kind=0x3EE, master=0, notes=0, extra=b""):
 
 
 def deck(tmp_path, *slides, outlines=(), notes=(), master=b"", document=b"", objects=(), pictures=b"", name="deck.ppt", encrypted=False):
-    """Save a presentation; objects get the persist numbers from 100 on."""
+    """Save a presentation with one master or a list of them; objects get the persist numbers from 100 on."""
     stream, places = b"", {}
+    masters = [master] * bool(master) if isinstance(master, bytes) else master
 
     def store(key, data):
         nonlocal stream
@@ -80,8 +81,8 @@ def deck(tmp_path, *slides, outlines=(), notes=(), master=b"", document=b"", obj
                    for index in range(count)]
         return record(0xFF0, *entries, instance=instance)
 
-    store(1, record(0x3E8, document, pages(1, 90, 1) if master else b"", pages(0, 10, len(slides), outlines), pages(2, 60, len(notes))))
-    for first, items in ((10, slides), (60, notes), (90, [master] if master else []), (100, objects)):
+    store(1, record(0x3E8, document, pages(1, 90, len(masters)), pages(0, 10, len(slides), outlines), pages(2, 60, len(notes))))
+    for first, items in ((10, slides), (60, notes), (90, masters), (100, objects)):
         for index, item in enumerate(items):
             store(first + index, item)
     table = len(stream)
@@ -222,8 +223,8 @@ def test_powerpoint_95_text(tmp_path):
     assert "PowerPoint 95" in result.warnings[0]
 
 
-def test_locked_and_damaged_files_say_so(tmp_path):
-    with pytest.raises(UnsupportedSource, match="password-protected"):
+def test_damaged_files_say_so(tmp_path):
+    with pytest.raises(UnsupportedSource, match="damaged"):  # locked, it says, but nothing tells how
         convert(deck(tmp_path, page(), encrypted=True))
     path = tmp_path / "cut.ppt"
     path.write_bytes(compound_file({"PowerPoint Document": b"\x0f\0\xe8\3\xff\xff\xff\xff", "Current User": b""}))

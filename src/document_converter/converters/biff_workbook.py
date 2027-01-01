@@ -1,6 +1,5 @@
 """Read .xls workbooks: a stream of BIFF records, version 2 to 8 (MS-XLS), with OfficeArt drawings (MS-ODRAW)."""
 from functools import lru_cache
-from hashlib import md5, sha1
 import re
 from struct import error, iter_unpack, unpack_from
 import zlib
@@ -12,14 +11,14 @@ from ..embedded_media.pictures import MAX_UNZIPPED_BYTES, as_png
 from .cell_format import number_text
 from .excel_formulas import ERRORS, Unreadable, formula_text, plain_name, sheet_prefix
 from .legacy_excel import BROKEN, FORMATS, VISIBLE, Book, Sheet, font_parts, rich_text
-from .office_package import DAMAGED, LOCKED
+from .office_crypto import rc4_blocks, rc4_key, xor_key
+from .office_package import DAMAGED, compound_file
 from .worksheets import MAX_CHART_COLUMNS, MAX_CHART_ROWS, _area
 
 _BOF = {0x009, 0x209, 0x409, 0x809}
 _CODE_PAGES = {367: "ascii", 1200: "utf-16-le", 10000: "mac-roman", 32768: "mac-roman", 32769: "cp1252"}
 _BUILTIN_NAMES = ("Consolidate_Area Auto_Open Auto_Close Extract Database Criteria Print_Area Print_Titles Recorder "
                   "Data_Form Auto_Activate Auto_Deactivate Sheet_Title _FilterDatabase").split()
-_PASSWORD = "VelvetSweatshop"  # Excel tries it before it asks: files that are only protected against changes use it
 _PLAIN_RECORDS = {0x809, 0x2F, 0xE1, 0x194, 0x195, 0x196, 0x138}  # never encrypted
 _CHART, _NOTE = 5, 0x19
 _CHECKS = dict.fromkeys((11, 12), {1: "\u2611 ", 2: "\u2612 "})  # the state of a check box or an option
@@ -50,86 +49,20 @@ def _records(data, position=0):
         yield kind, data[start:start + length], more, position
 
 
-def _rc4(key, count):
-    """``count`` bytes of the RC4 stream."""
-    state, j, output = list(range(256)), 0, bytearray()
-    for i in range(256):
-        j = (j + state[i] + key[i % len(key)]) & 255
-        state[i], state[j] = state[j], state[i]
-    j = 0
-    for i in range(1, count + 1):
-        i &= 255
-        value = state[i]
-        j = (j + value) & 255
-        state[i] = other = state[j]
-        state[j] = value
-        output.append(state[(value + other) & 255])
-    return output
-
-
-def _xor(data, key):
-    return (int.from_bytes(data, "little") ^ int.from_bytes(key[:len(data)], "little")).to_bytes(len(data), "little")
-
-
-def _xor_key(password, key):
-    """The 16 bytes of the oldest Excel encryption, and the check value stored in the file."""
-    check = len(password) ^ 0xCE4B
-    for index, char in enumerate(password, 1):
-        check ^= (char << index % 15 | char >> 15 - index % 15) & 0x7FFF
-    padded = (password + bytes.fromhex("bbffffbaffffb98000be0f00bf0f00"))[:16]
-    mixed = [value ^ key[index & 1] for index, value in enumerate(padded)]
-    return [(value << 7 | value >> 1) & 255 for value in mixed], check
-
-
-def _decrypted(data, body, version):
-    """The stream as Excel reads it after its own fixed password; LOCKED when the user chose another one."""
-    password = _PASSWORD.encode("utf-16-le")
+def _decrypted(data, body, version, password):
+    """The stream as Excel reads it once it has the password."""
     if version < 8 or body[:2] == b"\0\0":
         key, check = body[:2] if version < 8 else body[2:4], unpack_from("<H", body, 2 if version < 8 else 4)[0]
-        table, expected = _xor_key(_PASSWORD.encode(), key)
-        if check != expected:
-            raise UnsupportedSource(LOCKED)
-        turned = [[(value ^ byte) << 3 & 255 | (value ^ byte) >> 5 for value in range(256)] for byte in table]
+        turned = [[(value ^ byte) << 3 & 255 | (value ^ byte) >> 5 for value in range(256)] for byte in xor_key(password, key, check)]
 
         def plain(start, clear, content):
             first = start + len(content) + 2 * clear  # the key turns with the end of the whole record
             return bytes(turned[(first + index) & 15][value] for index, value in enumerate(content))
     else:
-        if unpack_from("<H", body, 4)[0] == 1:
-            secret = md5((md5(password).digest()[:5] + body[6:22]) * 16).digest()[:5]
-            verifier, stored = body[22:38], body[38:54]
-
-            def block_key(number):
-                return md5(secret + number.to_bytes(4, "little")).digest()
-            digest = md5
-        else:
-            header = unpack_from("<I", body, 10)[0]
-            bits = unpack_from("<I", body, 14 + 16)[0] or 40
-            position = 14 + header
-            secret = sha1(body[position + 4:position + 20] + password).digest()
-            verifier, stored = body[position + 20:position + 36], body[position + 40:position + 60]
-
-            def block_key(number):
-                key = sha1(secret + number.to_bytes(4, "little")).digest()[:min(bits, 128) // 8]
-                return key + bytes(11) if bits == 40 else key
-            digest = sha1
-        opened = _xor(verifier + stored, _rc4(block_key(0), len(verifier + stored)))
-        if not stored or digest(opened[:16]).digest() != opened[16:]:
-            raise UnsupportedSource(LOCKED)
-        blocks = {}
+        opened = rc4_blocks(data, 1024, rc4_key(body[2:], password))
 
         def plain(start, clear, content):
-            start += clear
-            output, end = b"", start + len(content)
-            while start < end:
-                number, offset = divmod(start, 1024)
-                if number not in blocks:
-                    blocks.clear()  # records follow each other: only the current block is needed
-                    blocks[number] = _rc4(block_key(number), 1024)
-                piece = content[:1024 - offset]
-                output += _xor(piece, blocks[number][offset:])
-                content, start = content[len(piece):], start + len(piece)
-            return output
+            return opened[start + clear:start + clear + len(content)]
 
     result, position = bytearray(), 0
     while position + 4 <= len(data):
@@ -367,9 +300,9 @@ class _ChartNames:
 
 
 class BiffBook(Book):
-    def __init__(self, source, options):
+    def __init__(self, source, options, password=None):
         super().__init__(options)
-        self.data = self._stream(source)
+        self.data, self.password = self._stream(source), password
         if len(self.data) < 8 or unpack_from("<H", self.data)[0] not in _BOF:
             raise UnsupportedSource(DAMAGED)
         opcode, _, version, kind = unpack_from("<4H", self.data)
@@ -397,13 +330,12 @@ class BiffBook(Book):
             progress.report(number + 1, len(self.sheets) + 1)
 
     def _stream(self, source):
-        import olefile
         with source.open("rb") as stream:
             if stream.read(1) == b"\x09":
                 stream.seek(0)
                 return stream.read()
         try:
-            with olefile.OleFileIO(str(source)) as container:
+            with compound_file(str(source)) as container:
                 names = {"/".join(entry).lower(): entry for entry in container.listdir()}
                 embedded = {entry[0] for entry in container.listdir() if entry[0].upper().startswith("MBD")}
                 if embedded:
@@ -446,7 +378,7 @@ class BiffBook(Book):
         for kind, body, more, after in _records(self.data):
             try:
                 if kind == 0x2F:
-                    self.data = _decrypted(self.data, body, self.version)
+                    self.data = _decrypted(self.data, body, self.version, self.password)
                     self.sheets.clear()
                     return self._globals(name)
                 if kind in _BOF:
@@ -511,6 +443,8 @@ class BiffBook(Book):
             except (error, *BROKEN) as exc:
                 if isinstance(exc, UnsupportedSource):
                     raise
+                if kind == 0x2F:  # nothing after it can be read
+                    raise UnsupportedSource(DAMAGED) from exc
                 self.notes.append("A part of this workbook is damaged and was left out.")
         return starts
 
