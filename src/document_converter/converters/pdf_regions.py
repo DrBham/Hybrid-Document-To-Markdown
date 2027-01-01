@@ -272,10 +272,8 @@ def _crosses_columns(words, bbox, prose=True):
     if len(sides) < 2 or not all(_is_prose_band(lines, lines and max(line[-1]["x1"] for line in lines) - min(
             line[0]["x0"] for line in lines)) for lines in around):
         return False
-    rows: dict[int, set] = {}
-    for w in inside:
-        rows.setdefault(round(w["bottom"] / 2), set()).add(sum(box[0] <= (w["x0"] + w["x1"]) / 2 for box in sides))
-    return sum(len(row) > 1 for row in rows.values()) < 0.8 * len(rows)  # a real table has cells on both sides
+    rows = [{sum(box[0] <= (w["x0"] + w["x1"]) / 2 for box in sides) for w in row} for row in _text_rows(inside)]
+    return sum(len(row) > 1 for row in rows) < 0.8 * len(rows)  # a real table has cells on both sides
 
 
 def _slanted(char):

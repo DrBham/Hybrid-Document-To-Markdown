@@ -27,7 +27,7 @@ from pdfminer import pdftypes
 from pdfminer.cmapdb import CMapDB
 from pdfminer.layout import LTContainer
 from pdfminer.encodingdb import EncodingDB
-from pdfminer.pdffont import PDFSimpleFont, PDFUnicodeNotDefined
+from pdfminer.pdffont import PDFSimpleFont, PDFType1Font, PDFUnicodeNotDefined
 from pdfminer.pdfinterp import LITERALS_ASCII85_DECODE, PDFPageInterpreter
 from pdfminer.pdftypes import PDFStream, resolve1, stream_value
 from pdfminer.utils import decode_text
@@ -489,28 +489,50 @@ _PLAINER = str.maketrans("\U0001f5f6\U0001f5f4\U0001f5d9\U0001f5f8\U0001f5f7\U00
 _WINGDINGS = tuple(zip((0x20, 0x55, 0x6C, 0x6D, 0x6E, 0x6F, 0x71, 0x72, 0x73, 0x75, 0x76, 0x77, 0x78, 0x7B, 0x7D, 0x80, 0x96, 0x9E, 0xA0, 0xA1, 0xA7, 0xA8, 0xA9, 0xB4, 0xFB, 0xFF),
                        (-29, -25, 14, 20, 22, 23, 24, 22, 25, 22, 35, 19, -25, -38, -42, -30, -63, -38, -30, -38, -36, -35, -27, -26, -195, -30)))
 _WINGDINGS = {code + shift: code for code in range(0x20, 0x100) if code != 0x7F for shift in (next(shift for start, shift in reversed(_WINGDINGS) if start <= code),)}
+# Math fonts of journals that number their signs as TeX does: a minus without a name would be lost.
+_TEX_SIGNS = re.compile(r"\+Adv(?:P4C4E74|MacMthSyN)$")
+_TEX_NAMES = dict(zip(("C0", "C1", "C2", "C3", "C6", "C14", "C20", "C21", "C24"), "\u2212\u00b7\u00d7*\u00b1\u00b0\u2264\u2265~"))
+# Their first sign is the minus, and the table of characters that many journals add begins at the second.
+_TEX_MINUS = re.compile(r"(?:^|\+)(?:TeX_CM_Maths_Symbols|CMSY\d+)$")
 _read_font = PDFSimpleFont.__init__
 
 
 def _read_named_signs(self, descriptor, widths, spec):
     _read_font(self, descriptor, widths, spec)
     found, encoding = _SIGN_FONT.match(str(getattr(self, "basefont", ""))), resolve1(spec.get("Encoding"))
-    if found and not found[1] and not found[2] and isinstance(encoding, dict):
+    signs = _DINGBAT_NAMES if found and not found[1] and not found[2] else _TEX_NAMES if _TEX_SIGNS.search(str(getattr(self, "basefont", ""))) else {}
+    if signs and isinstance(encoding, dict):
         code, names = 0, resolve1(encoding.get("Differences"))
         for item in names if isinstance(names, list) else ():
             if isinstance(item, int):
                 code = item
                 continue
-            self.cid2unicode[code] = _DINGBAT_NAMES.get(getattr(item, "name", ""), self.cid2unicode.get(code, ""))
+            name = getattr(item, "name", "")
+            if signs is _DINGBAT_NAMES or name in signs:
+                self.cid2unicode[code] = signs.get(name, self.cid2unicode.get(code, ""))
             code += 1
 
 
 PDFSimpleFont.__init__ = _read_named_signs
+_read_letters = PDFType1Font.__init__
+
+
+def _read_standard_letters(self, rsrcmgr, spec):
+    """pdfminer looks for the letters that a font file names and finds none when it only says that it has the usual ones."""
+    _read_letters(self, rsrcmgr, spec)
+    if not self.cid2unicode and b"/Encoding StandardEncoding" in self.fontfile.get_data():
+        self.cid2unicode = EncodingDB.get_encoding("StandardEncoding")
+
+
+PDFType1Font.__init__ = _read_standard_letters
 
 
 def _sign(font, cid, text):
     """What a font of signs draws; its letters are only places in the font: "m" in Symbol is the Greek one in "\u03bcg"."""
-    found = _SIGN_FONT.match(str(getattr(font, "basefont", font.fontname)))
+    name = str(getattr(font, "basefont", font.fontname))
+    if text == "(cid:0)" and isinstance(font, PDFSimpleFont) and _TEX_MINUS.search(name):
+        return "\u2212"
+    found = _SIGN_FONT.match(name)
     if found is None or not text.strip():
         return text
     code = None

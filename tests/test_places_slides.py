@@ -276,11 +276,23 @@ def simple_font(name, more=b""):
     (simple_font(b"ZapfDingbats"), b"4 8 \xb7", "✔ ✘ ❷"),
     (simple_font(b"ZapfDingbats", b"/Encoding << /Differences [65 /a20 /a24 /a121] >>"), b"A B C", "✔ ✘ ②"),
     (simple_font(b"Wingdings"), b"x\xfb\xfe", "⌧✗☑"),
+    (simple_font(b"ABCDEF+AdvP4C4E74", b"/Encoding << /Differences [65 /C0 /C6] >>"), b"A B", "\u2212 \u00b1"),
+    (simple_font(b"ABCDEF+TeX_CM_Maths_Symbols"), b"\\0005", "\u22125"),
     (simple_font(b"Helvetica"), b"5 mg", "5 mg"),
-], ids=["Symbol", "Symbol with letters declared", "ZapfDingbats", "ZapfDingbats by name", "Wingdings", "letters stay"])
+], ids=["Symbol", "Symbol with letters declared", "ZapfDingbats", "ZapfDingbats by name", "Wingdings", "signs numbered as in TeX", "minus at the first place", "letters stay"])
 def test_signs_of_symbol_fonts_in_a_pdf(tmp_path, font, value, expected):
     """These fonts draw signs in the places of letters: 5 mg is not 5 \u03bcg."""
     assert expected in pdf(tmp_path / "signs.pdf", words(b"Dose", top=380) + b"BT /X 11 Tf 1 0 0 1 90 380 Tm (" + value + b") Tj ET\n", font).markdown
+
+
+def test_a_font_file_with_the_usual_letters_keeps_the_layout(tmp_path):
+    """Such a font neither names its letters in the PDF nor in its file: the page was read as plain text, its tables too."""
+    file = b"%!PS-AdobeFont-1.0: Foo\n/Encoding StandardEncoding def\ncurrentdict end\n"
+    font = {**simple_font(b"Foo", b"/FontDescriptor 11 0 R /FirstChar 32 /Widths [%s]" % b" ".join([b"500"] * 96)),
+            11: b"<< /Type /FontDescriptor /FontName /Foo /Flags 32 /FontFile 12 0 R >>", 12: stream(b"/Length1 %d" % len(file), file)}
+    content = b"".join(words(value, b"X", 400 - 14 * row).replace(b" 60 ", b" %d " % x) for row, line in enumerate((
+        (b"Town", b"Rain", b"Days"), (b"Minot", b"12", b"31"), (b"Fargo", b"15", b"28"), (b"Hope", b"9", b"17"))) for x, value in zip((60, 200, 340), line))
+    assert "| Town | Rain | Days |\n| --- | --- | --- |\n| Minot | 12 | 31 |" in pdf(tmp_path / "letters.pdf", content, font).markdown
 
 
 def two_bytes(name):

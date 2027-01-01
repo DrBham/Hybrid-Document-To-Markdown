@@ -34,6 +34,7 @@ class _TableBlock:
     suppressed: bool = False
     merged_into: _TableBlock | None = None
     segments: list[dict] = field(default_factory=list)
+    headers: int = 1  # rows of headings
     text: str = ""  # finished Markdown of a table whose rows are not drawn
 
     def root(self) -> _TableBlock:
@@ -43,18 +44,19 @@ class _TableBlock:
 _PLAIN_NUMBER = re.compile(r"[\d.,:/%+$€£()-]+")
 
 
-def _repair_cell_text(value: str) -> tuple[str, int]:
+def _repair_cell_text(value: str, full=None) -> tuple[str, int]:
     """Repair line wraps that split one structured token inside a table cell.
 
     Stacked values ("73.2", "76.4") and sentences or labels that end a line are
     separate lines, not halves of one token, so they are never glued together.
+    ``full`` tells for each line whether it reaches the side of the cell: digits are only broken there, or inside code.
     """
     lines = value.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     if len(lines) < 2:
         return value, 0
     repaired = lines[0]
     changes = 0
-    for right in lines[1:]:
+    for number, right in enumerate(lines[1:]):
         left = repaired.rstrip()
         right_stripped = right.lstrip()
         if not left or not right_stripped:
@@ -63,8 +65,9 @@ def _repair_cell_text(value: str) -> tuple[str, int]:
         left_token, right_token = left.split()[-1], right_stripped.split()[0]
         left_char, right_char = left[-1], right_stripped[0]
         stacked = _PLAIN_NUMBER.fullmatch(left_token) or _PLAIN_NUMBER.fullmatch(right_token)
-        digit_fragment = left_char.isdigit() and right_char.isdigit() and not _PLAIN_NUMBER.fullmatch(left_token)
         structured = len(left_token) > 5 and re.search(r"[._:@=/{\"]", left_token[:-1])
+        digit_fragment = left_char.isdigit() and right_char.isdigit() and not _PLAIN_NUMBER.fullmatch(left_token) and (
+            not full or full[number] or structured)
         punctuation_fragment = (
             left_char in "_@={[("
             or (left_char in ".:" and structured and (right_char.islower() or right_char.isdigit()))
@@ -80,20 +83,35 @@ def _repair_cell_text(value: str) -> tuple[str, int]:
     return repaired, changes
 
 
-def _unwrapped(value, cell, words):
-    """The text of a cell with the lines joined that only end because the next word did not fit."""
+def _cell_lines(cell, words):
     x0, top, x1, bottom = cell
-    lines = _text_rows([w for w in words if x0 <= (w["x0"] + w["x1"]) / 2 < x1 and top <= (w["top"] + w["bottom"]) / 2 < bottom])
-    texts = value.split("\n")
-    if len(lines) != len(texts):
-        return value
+    return _text_rows([w for w in words if x0 <= (w["x0"] + w["x1"]) / 2 < x1 and top <= (w["top"] + w["bottom"]) / 2 < bottom])
+
+
+def _by_baselines(value, lines):
+    """The text of a cell with the words of several sizes on one line in their order; their tops differ."""
+    same = len(lines) <= value.count("\n") and sorted(c for line in lines for w in line for c in w["text"]) == sorted("".join(value.split()))
+    return "\n".join(" ".join(w["text"] for w in line) for line in lines) if same else value
+
+
+def _line_rooms(value, cell, lines):
+    """The lines of words in a cell, each with the width it leaves free; nothing when they are not the lines of its text."""
+    if len(lines) != value.count("\n") + 1:
+        return []
+    x0, _top, x1, _bottom = cell
     left, right = min(line[0]["x0"] for line in lines), max(line[-1]["x1"] for line in lines)
     height = statistics.median(w["bottom"] - w["top"] for line in lines for w in line)
     room = x1 - x0 - 2 * max(0, min(left - x0, x1 - right, 0.8 * height))
+    return [(line, room - line[-1]["x1"] + line[0]["x0"]) for line in lines]
+
+
+def _unwrapped(value, lines):
+    """The text of a cell with the lines joined that only end because the next word did not fit."""
+    texts = value.split("\n")
     joined = texts[0]
-    for line, after, text in zip(lines, lines[1:], texts[1:]):
+    for (line, room), (after, _room), text in zip(lines, lines[1:], texts[1:]):
         word = after[0]
-        needed = line[-1]["x1"] - line[0]["x0"] + 0.2 * (word["bottom"] - word["top"]) + word["x1"] - word["x0"]
+        needed = 0.2 * (word["bottom"] - word["top"]) + word["x1"] - word["x0"]
         numbers = _PLAIN_NUMBER.fullmatch(line[-1]["text"]) and _PLAIN_NUMBER.fullmatch(word["text"])
         if needed < room or numbers or word["text"] in _BULLETS or _LIST_MARKER.match(text + " "):
             joined += "\n" + text
@@ -185,8 +203,9 @@ def _render_table(table: _TableBlock, metadata_mode: str) -> str:
                                                for row in table.rows for cell in row):
         return _pipe([[cell.text for cell in row] for row in table.rows])
     content = ["<table>"]
-    for row in table.rows:
+    for number, row in enumerate(table.rows):
         cells = []
+        tag = "th" if number < table.headers else "td"
         for cell in row:
             text = html.escape(cell.text).replace("\n", "<br>")
             if cell.media_tokens:
@@ -194,7 +213,7 @@ def _render_table(table: _TableBlock, metadata_mode: str) -> str:
                 text += separator + "<br>".join(cell.media_tokens)
             spans = (f' colspan="{cell.colspan}" rowspan="{cell.rowspan}"'
                      if cell.colspan > 1 or cell.rowspan > 1 else "")
-            cells.append(f"<td{spans}>{text}</td>")
+            cells.append(f"<{tag}{spans}>{text}</{tag}>")
         content.append("<tr>" + "".join(cells) + "</tr>")
     content.append("</table>")
     if metadata_mode == "embedded":
@@ -249,7 +268,9 @@ def _ruled_tables(page, drawn, words):
                     cells[-1] = (last[0], last[1], cell[2], cell[3])
                 else:
                     cells.append(cell)
-        cells = _joined_lines(cells)
+        cells = _joined_lines(cells, words)
+        if _nested(cells):
+            cells = _cut_around(cells, words)
         found.append((Table(page, cells), _nested(cells)))
     strips = [table.cells for table, _nested in found if len(table.rows) == 1]
     for cells in _row_rule_grids(page, words, strips):
@@ -261,21 +282,25 @@ def _ruled_tables(page, drawn, words):
     return found
 
 
-def _joined_lines(cells):
-    """The cells without the slivers between the two lines of a double border."""
-    def snap(values, gap):
-        places, last = {}, None
+def _joined_lines(cells, words):
+    """The cells without the slivers between the two lines of a double border, or between a border and the shading of the text."""
+    def snap(values, gap, room=0, used=()):
+        places, last, before = {}, None, 0
         for value in sorted(values):
-            if last is None or value - last > gap:
+            if last is None or value - last > gap and not (
+                    value - before < 7 and value - last < room and not any(before < place < value for place in used)):
                 last = value
             places[value] = last
+            before = value
         return places
 
-    xs = snap({x for cell in cells for x in (cell[0], cell[2])}, 6)
+    top, bottom = min((cell[1] for cell in cells), default=0), max((cell[3] for cell in cells), default=0)
+    middles = [(w["x0"] + w["x1"]) / 2 for w in words if top < w["bottom"] and w["top"] < bottom]
+    xs = snap({x for cell in cells for x in (cell[0], cell[2])}, 6, 15, middles)
     ys = snap({y for cell in cells for y in (cell[1], cell[3])}, 3)
     joined = [(xs[x0], ys[top], xs[x1], ys[bottom]) for x0, top, x1, bottom in cells]
     joined = [cell for cell in dict.fromkeys(joined) if cell[0] < cell[2] and cell[1] < cell[3]]
-    return joined if len(joined) < len(cells) else cells
+    return joined if 0 < len(joined) < len(cells) else cells
 
 
 def _nested(cells):
@@ -287,6 +312,40 @@ def _nested(cells):
         (a != b or inner is not outer) and b[0] - 1 < a[0] and a[1] < b[1] + 1
         for (top, bottom), inner in rows.items() for (above, below), outer in rows.items()
         if above - 1 < top and bottom < below + 1 for a in inner for b in outer)
+
+
+def _cut_around(cells, words):
+    """The grid with the few cells cut up that reach around others: the rest of a row whose total alone is boxed."""
+    if len(cells) > 1000:
+        return cells
+
+    def within(outer):
+        x0, top, x1, bottom = outer
+        return [c for c in cells if c is not outer and x0 - 1 < c[0] and c[2] < x1 + 1 and top - 1 < c[1] and c[3] < bottom + 1]
+
+    middles = sorted([((w["top"] + w["bottom"]) / 2, (w["x0"] + w["x1"]) / 2) for w in words])
+    if 2 * sum(any(x0 < x < x1 for _y, x in middles[bisect_right(middles, (top, 1e6)):bisect_left(middles, (bottom,))])
+               for x0, top, x1, bottom in cells) < len(cells):
+        return cells  # a drawing
+    whole = []
+    for outer in cells:
+        x0, top, x1, bottom = outer
+        inner = within(outer)
+        if not inner:
+            whole.append(outer)
+            continue
+        if len(inner) > 12 or 10 * (len(cells) - len(inner)) < 9 * len(cells):
+            return cells
+        levels = sorted({top, bottom, *(y for c in inner for y in c[1::2])})
+        for above, below in zip(levels, levels[1:]):
+            beside = [c for c in inner if c[1] < below - 1 and above + 1 < c[3]]
+            edges = sorted({x0, x1, *(x for c in beside for x in c[::2])})
+            whole += [(a, above, b, below) for a, b in zip(edges, edges[1:])
+                      if b - a > 1 and below - above > 1 and not any(c[0] < (a + b) / 2 < c[2] for c in beside)]
+            if any(w["x0"] < x - 1 and w["x1"] > x + 1 and above < (w["top"] + w["bottom"]) / 2 < below for x in edges for w in words) or any(
+                    w["top"] < below - 2 and w["bottom"] > below + 2 and x0 < (w["x0"] + w["x1"]) / 2 < x1 for w in words if below < bottom):
+                return cells  # text runs through the cuts
+    return whole
 
 
 def _row_rule_grids(page, words, strips):
@@ -357,6 +416,7 @@ def _open_tables(page, drawn, words):
     rules = [(y, x0, x1) for y, spans in levels for x0, x1 in _merge_spans(spans, 2)]
     if len(rules) > 400:
         return []
+    upright = [(round(e["x0"]), e["top"], e["bottom"]) for e in page.edges if e["orientation"] == "v" and e["bottom"] - e["top"] > 5]
     stacks: list[list] = []
     for rule in rules:
         if rule[2] - rule[1] < 90 or rule[2] - rule[1] > 0.97 * page.width:  # short, or the edge of a slide
@@ -378,7 +438,8 @@ def _open_tables(page, drawn, words):
             table = bool(lines) and not _is_prose_band(lines, x1 - x0) and not any(
                 w["x0"] < side - 3 and w["x1"] > side + 3 for side in (x0, x1) for w in words
                 if top < (w["top"] + w["bottom"]) / 2 < bottom
-            ) and not (len(lines) > 8 and _few_numbers(held) and _is_text_columns(held, (x0, top, x1, bottom)))
+            ) and not (len(lines) > 8 and _few_numbers(held) and _is_text_columns(held, (x0, top, x1, bottom))
+                       and not (run and _has_headings(run[-1][2], lines)))
             if table and not (run and _CAPTION.match(lines[0][0]["text"])):
                 run.append([top, bottom, lines])
                 continue
@@ -391,7 +452,6 @@ def _open_tables(page, drawn, words):
             found.append((run, x0, x1))
     tables = []
     visible = {round(e["top"]) + step for e in drawn.edges if e["orientation"] == "h" for step in (-1, 0, 1)}
-    upright = [(round(e["x0"]), e["top"], e["bottom"]) for e in page.edges if e["orientation"] == "v" and e["bottom"] - e["top"] > 5]
     for run, x0, x1 in (part for run, x0, x1 in found for part in _tables_in_frame(run, x0, x1)):
         while len(run) > 1 and (all(len(_pieces(line)) == 1 for line in run[0][2]) or _CAPTION.match(run[0][2][0][0]["text"])):
             run = run[1:]  # a title between rules
@@ -407,8 +467,16 @@ def _open_tables(page, drawn, words):
         for x, start, end in upright:
             if x0 + 4 < x < x1 - 4 and run[0][1] + 2 < end < bottom + 2 and top - 2 < start:
                 sides.setdefault(x, []).append((start, end))
-        if any(sum(b - a for a, b in _merge_spans(spans, 2)) < 0.3 * (bottom - top) for spans in sides.values()):
+        upper = {x: _merge_spans(spans, 2) for x, spans in sides.items()}  # from the headings down without a gap
+        upper = {x for x, spans in upper.items() if len(spans) == 1 and spans[0][0] < run[0][1] + 3}
+        reach = {x: sum(b - a for a, b in _merge_spans(spans, 2)) / (bottom - top) for x, spans in sides.items()}
+        if any(part < 0.3 and x not in upper for x, part in reach.items()):
             continue  # boxes or a chart
+        borders: list[float] = []
+        for x in sorted(upper.union(x for x, part in reach.items() if part > 0.6)):
+            if (not borders or x - borders[-1] > 4) and not any(
+                    w["x0"] < x - 2 and w["x1"] > x + 2 for w in inside if w["top"] > run[0][1]):
+                borders.append(x)
         # Lines of cells right outside the rules belong to the table: only some of its rows are shaded or parted.
         gutters = _gutters([line for band in run for line in band[2]])
         height = statistics.median(w["bottom"] - w["top"] for w in inside) if inside else 0
@@ -416,38 +484,79 @@ def _open_tables(page, drawn, words):
                               and not top < (w["top"] + w["bottom"]) / 2 < bottom]) if gutters else []
 
         def fits(line):
+            pieces = _pieces(line)
+            if len(pieces) > max(2, 0.8 * len(gutters)) and len({
+                    sum(a + b < piece[0]["x0"] + piece[-1]["x1"] for a, b in gutters) for piece in pieces}) == len(pieces):
+                return True  # titles in the middle over values at the right
             return sum(any(a["x1"] - 1 <= left and right <= b["x0"] + 1 for a, b in zip(line, line[1:]))
                        for left, right in gutters) >= max(1, len(gutters) / 2)
 
         above = []
         for line in reversed([line for line in beside if line[0]["bottom"] < top + 0.4 * height]):
-            if line[0]["bottom"] < top - 1.5 * height or not fits(line):
+            away, middle = top - line[0]["bottom"], (line[0]["x0"] + line[-1]["x1"]) / 2
+            # A title over a rule names the group of the columns below it.
+            named = above and away < 2.5 * height and any(
+                line[0]["bottom"] - 2 < y < top and x0 - 3 < a < middle < b < x1 + 3 for y, a, b in rules)
+            if not named and (away > 1.5 * height or not (fits(line) or above and len(_pieces(line)) > 2)):
                 break
             top = min(w["top"] for w in line) - 0.5
             above.insert(0, line)
         if above:
             run.insert(0, [top, above[-1][0]["bottom"], above])
-        for line in (line for line in beside if line[0]["top"] > bottom - 0.4 * height):
-            if line[0]["top"] > bottom + height or not fits(line):
+        taken, rows, end = [], 0, bottom  # a row whose cells have no common lines counts as a whole
+        below = [line for line in beside if line[0]["top"] > bottom - 0.4 * height]
+        for line in below:
+            if line[0]["top"] > end + height or any(
+                    piece[0]["x0"] < a - 1 and b + 1 < piece[-1]["x1"] for a, b in gutters for piece in _pieces(line)):
                 break
-            bottom = max(w["bottom"] for w in line) + 0.5
-            run.append([line[0]["top"], bottom, [line]])
+            taken.append(line)
+            end = max(w["bottom"] for w in line)
+            if fits(line) or rows and line[0]["x0"] > gutters[0][0]:
+                rows = len(taken)
+        taken = taken[:rows]
+        for part in [[line] for line in taken] if all(map(fits, taken)) else [taken]:
+            bottom = max(w["bottom"] for w in part[-1]) + 0.5
+            run.append([part[0][0]["top"], bottom, part])
+        inside = [w for band in run for line in band[2] for w in line]
         short = [rule for rule in rules if top + 3 < rule[0] < bottom - 3 and rule[1] > x0 - 3 and rule[2] < x1 + 3
                  and rule[2] - rule[1] < x1 - x0 - 8]
         fonts = [_font_style(c.get("fontname", ""))[1] for c in page.chars
                  if x0 < c["x0"] < x1 and top < c["top"] < bottom and c["text"].strip()]
         if 2 * sum(fonts) > len(fonts) and _few_numbers(inside):
             continue  # code, no typewriter
-        text, count = _framed_table([band[2] for band in run], short)
-        if text and sum(len(line) for band in run for line in band[2]) == sum(
+        if len(run) == 1:  # rules under the headings of each group of columns part them from the rows
+            for y in sorted({rule[0] for rule in short}, reverse=True):
+                under = sum(b - a for a, b in _merge_spans([rule[1:] for rule in short if abs(rule[0] - y) < 1], 0))
+                head = [line for line in run[0][2] if line[0]["top"] < y]
+                if under > 0.8 * (x1 - x0) and 0 < len(head) < 5 and len(head) < len(run[0][2]):
+                    run = [[top, y, head], [y, bottom, run[0][2][len(head):]]]
+                    break
+        text, count = _framed_table([band[2] for band in run], short, borders)
+        if text and len(inside) == sum(
                 x0 - 1 <= (w["x0"] + w["x1"]) / 2 <= x1 + 1 and top <= (w["top"] + w["bottom"]) / 2 <= bottom for w in words) and not (
-                _few_numbers(inside) and _is_text_columns(words, (x0, top, x1, bottom))):
-            tables.append((len(run), (x0 - 1, top, x1 + 1, bottom), text, count))
+                _few_numbers(inside) and _is_text_columns(words, (x0, top, x1, bottom))
+                and not (len(run) > 1 and _has_headings(run[0][2], [line for band in run[1:] for line in band[2]]))):
+            tables.append((count, len(run), (x0 - 1, top, x1 + 1, bottom), text, count))
     kept: list[tuple] = []
-    for _bands, *table in sorted(tables, reverse=True):  # frames of several widths can hold the same text
+    for _columns, _bands, *table in sorted(tables, reverse=True):  # frames of several widths can hold the same text
         if not any(_overlap(table[0], other[0]) for other in kept):
             kept.append(table)
     return kept
+
+
+def _has_headings(head, lines):
+    """Whether columns of text are those of a table: each has its heading, and one holds short labels."""
+    gutters = _gutters(lines)
+    if len(gutters) < 2 or len(head) > 3:
+        return False
+
+    def columns(line):
+        return {sum((a + b) / 2 < (piece[0]["x0"] + piece[-1]["x1"]) / 2 for a, b in gutters) for piece in _pieces(line)}
+
+    held = [columns(line) for line in lines]
+    crossed = any(piece[0]["x0"] < a and b < piece[-1]["x1"] for line in head for piece in _pieces(line) for a, b in gutters)
+    return not crossed and len(set().union(*map(columns, head))) >= len(gutters) and any(
+        sum(n in row for row in held) < 0.7 * len(lines) for n in range(len(gutters) + 1))
 
 
 def _overlap(first, second):
@@ -459,10 +568,16 @@ def _few_numbers(words):
 
 
 def _tables_in_frame(run, x0, x1):
-    """Part a run of bands at a title between rules when other columns follow below it."""
+    """Part a run of bands at a title between rules when other columns follow below it, and at text that runs across the columns."""
     start = 0
-    for at in range(1, len(run) - 1):
-        if all(len(_pieces(line)) == 1 for line in run[at][2]):
+    for at in range(1, len(run)):
+        lines = run[at][2]
+        gutters = _gutters([line for band in run[start:at] for line in band[2]]) if len(lines) > 4 else ()
+        if len(gutters) > 1 and 2 * sum(any(piece[0]["x0"] < a - 1 and b + 1 < piece[-1]["x1"] for piece in _pieces(line) for a, b in gutters)
+                                        for line in lines) > len(lines):
+            yield run[start:at], x0, x1
+            start = at
+        elif at < len(run) - 1 and all(len(_pieces(line)) == 1 for line in run[at][2]):
             above, below = (len(_gutters([line for band in part for line in band[2]])) for part in (run[start:at], run[at + 1:]))
             if above != below:
                 yield run[start:at], x0, x1
@@ -545,6 +660,30 @@ def _gutters(lines, head=()):
     return sorted(gutters)
 
 
+def _without_empty_halves(gutters, head, body, sides):
+    """The gutters without those between two neighbours that no line fills both: a title beside the values of its column.
+
+    Where borders are drawn between the columns, the titles do not prove any other gutter.
+    """
+    centres = [[[(piece[0]["x0"] + piece[-1]["x1"]) / 2 for piece in _pieces(line)] for line in lines] for lines in (head, body)]
+
+    def filled(lines):
+        middles = [(a + b) / 2 for a, b in gutters]
+        return [{bisect_right(middles, x) for x in line} for line in lines]
+
+    drawn = [len(sides) > 1 and any(a - 2 < side < b + 2 for side in sides) for a, b in gutters]
+    for bordered in (False, True):
+        at = 0 if len(sides) > 1 else 1  # many a label stands beside no value, and its values one line lower
+        while at < len(gutters):
+            titled = bordered or len(sides) < 2
+            if drawn[at] != bordered or titled and {at, at + 1} <= set().union(*filled(centres[0])) or any(
+                    {at, at + 1} <= columns for columns in filled(centres[1])):
+                at += 1
+            else:
+                del gutters[at], drawn[at]
+    return gutters
+
+
 def _framed_table(bands, short, sides=()):
     """Markdown and number of columns of the lines between the rules of a table, or (None, 0).
 
@@ -552,15 +691,28 @@ def _framed_table(bands, short, sides=()):
     """
     head = bands[0] if len(bands) > 1 else []
     body = [line for band in bands[1:] for line in band] if head else bands[0]
-    if len(head) > 6 or sum(len(_pieces(line)) > 1 and line[0]["x0"] < min(row[0]["x0"] for row in head + body) + 9
-                            for line in head) > 2 or sum(
-            2 * sum(bool(_PLAIN_NUMBER.fullmatch(w["text"])) for w in line) > len(line) for line in head) > 1:
+    spans = [(piece[0]["x0"], piece[-1]["x1"]) for line in head for piece in _pieces(line)]
+    labelled = sum(len(_pieces(line)) > 1 and line[0]["x0"] < min(row[0]["x0"] for row in head + body) + 9 for line in head)
+    values = sum(2 * sum(bool(_PLAIN_NUMBER.fullmatch(w["text"])) for w in line) > len(line) for line in head)
+    if len(head) > 15 or any(sum(a < (c + d) / 2 < b for a, b in spans) > 6 for c, d in spans) or labelled > 2 or values > 1:
         head, body = [], head + body
-    gutters = _gutters(body, head) or _gutters(head + body)
-    for side in sides:
-        if not any(a - 2 < side < b + 2 for a, b in gutters):
+    parts = bands[1:] if head else bands
+
+    def over_columns(piece, lines):
+        """Whether a title stands over a rule with several titles below it: it names their group, not a column."""
+        middle, bottom = (piece[0]["x0"] + piece[-1]["x1"]) / 2, piece[0]["bottom"]
+        return any(-2 < y - bottom < 12 and left < middle < right and any(
+            sum(left < (other[0]["x0"] + other[-1]["x1"]) / 2 < right for other in _pieces(line)) > 1 for line in lines) for y, left, right in short)
+
+    titles = [piece for n, line in enumerate(head) for piece in _pieces(line) if not over_columns(piece, [*head[n + 1:], *body[:1]])]
+    gutters = _gutters(body, titles) or _gutters(head + body)
+    for side, before in zip(sides, [-1e6, *sides]):
+        at = next((n for n, (a, b) in enumerate(gutters) if a - 2 < side < b + 2), None)
+        if at is None:
             gutters.append((side, side))
-    gutters.sort()
+        elif gutters[at][0] - 2 < before and any(before < piece[0]["x0"] and piece[-1]["x1"] < side for line in head for piece in _pieces(line)):
+            gutters[at:at + 1] = [(gutters[at][0], before), (side, gutters[at][1])]  # only a title stands between the two
+    gutters = _without_empty_halves(sorted(gutters), head, body, sides) if head else sorted(gutters)
     count = len(gutters) + 1
     if count < 2 or len(body) < (2 if count > 2 or head else 3) and not (head and count > 2):
         return None, 0
@@ -580,10 +732,10 @@ def _framed_table(bands, short, sides=()):
             parts = [[piece[0]]]
             for before, word in zip(piece, piece[1:]):
                 gap = word["x0"] - before["x1"]
-                if not header and gap > 0.3 * (word["bottom"] - word["top"]) and any(
+                if gap > 0.3 * (word["bottom"] - word["top"]) and (any(before["x1"] < side < word["x0"] for side in sides) or not header and any(
                     before["x1"] - 1 <= a and b <= word["x0"] + 1 or before["x1"] <= (a + b) / 2 <= word["x0"] and word["x1"] > b
                     for a, b in gutters  # a word inside the gap ends a long label
-                ):
+                )):
                     parts.append([word])
                 else:
                     parts[-1].append(word)
@@ -605,7 +757,10 @@ def _framed_table(bands, short, sides=()):
                             first = min(first, sum(middle < left + 2 for middle in middles))
                             last = max(last, sum(middle < right - 2 for middle in middles))
                             break
-                text = " ".join(w["text"] for w in part)
+                    under = [n for n, (a, b) in enumerate(gutters) for side in sides if a - 2 < side < b + 2 and x0 + 2 < side < x1 - 2]
+                    if under:  # the title stands over a border that begins below it
+                        first, last = min(first, under[0]), max(last, under[-1] + 1)
+                text = _phrase(part, part[-1] is not line[-1])
                 if first in cells:
                     cells[first] = [max(last, cells[first][0]), cells[first][1] + " " + text]
                 else:
@@ -637,24 +792,72 @@ def _framed_table(bands, short, sides=()):
     header_rows = len(rows)
     steps = [b[0]["bottom"] - a[0]["bottom"] for a, b in zip(body, body[1:])]
     pitch = statistics.median(steps) if steps else 0
-    tight = 1.15 * min(steps, default=0)
-    # Lines set closer than the rows are, never in all columns and seldom with a value, go on with the row above.
-    close_lines = [place(line, False) for step, line in zip(steps, body[1:]) if step <= tight]
-    values = sum(any(at and _PLAIN_NUMBER.fullmatch(text) for at, (_last, text) in cells.items()) for cells in close_lines)
-    spaced = sum(step > 1.2 * tight for step in steps) > 0.25 * len(steps) and 2 * values <= len(close_lines) and not any(
-        len(cells) == count for cells in close_lines)
-    # Between rules that part single rows, everything in a band is one row.
-    single = head and len(bands) > 2 and all(sum(len(place(line, False)) > 1 for line in band) < 2 for band in bands[1:])
-    starts = {id(band[0]) for band in bands[1:]}
-    before = None
+    height = statistics.median(w["bottom"] - w["top"] for line in body for w in line)
+    held = []  # the stretches of a line in each column: {column: (left edge, right edge, width of the first word)}
     for line in body:
-        cells = {first: [first, text] for first, (_last, text) in place(line, False).items()}
-        close = before is not None and line[0]["bottom"] - before[0]["bottom"] < 1.3 * pitch
+        held.append({})
+        for piece in _pieces(line):
+            at = sum(middle < piece[0]["x0"] + 1 for middle in middles)
+            held[-1].setdefault(at, (piece[0]["x0"], max(w["x1"] for w in piece), piece[0]["x1"] - piece[0]["x0"]))
+    rights = [max((spans[at][1] for spans in held if at in spans), default=0) for at in range(count)]
+    lefts = []  # where the entries of each column start, if most start at one place
+    for at in range(count):
+        starts = [round(spans[at][0]) for spans in held if at in spans]
+        left = statistics.mode(starts or [0])
+        lefts.append(left if 2 * starts.count(left) > len(starts) else 1e6)
+    placed = {id(line): place(line, False) for line in body}
+    above: dict[int, tuple] = {}
+    close_lines, gaps = [], []  # how far each line stands below the last one of its columns
+    for line, spans in zip(body, held):
+        y = line[0]["bottom"]
+        gaps.append(min((y - above[at][0] for at in spans if at in above), default=None))
+        close_lines.append((gaps[-1], id(line), any(
+            y - above[at][0] < gaps[-1] + 1 and above[at][1] + 0.25 * height + spans[at][2] < rights[at] for at in spans if at in above)))
+        above.update((at, (y, spans[at][1])) for at in spans)
+    known = [gap for gap in gaps if gap]
+    least = min(known, default=0)
+    tight = 1.15 * least
+    # Lines set closer than the rows are, where the next word had no room or the label is missing, go on with the row above.
+    close_lines = [line for line in close_lines if line[0] and line[0] <= tight]
+    values = sum(any(at and _is_value(text) for at, (_last, text) in placed[line].items()) for _gap, line, _roomy in close_lines)
+    clear = not any(1.06 * least < gap <= 1.15 * least for gap in known)
+    spaced = sum(gap > (1 if clear else 1.2) * tight for gap in known) > 0.25 * len(known) and 2 * values <= len(close_lines) and (
+        5 * min(sum(roomy for *_line, roomy in close_lines), sum(0 in placed[line] for _gap, line, _roomy in close_lines)) <= len(close_lines))
+    parting = set() if clear else {line for _gap, line, roomy in close_lines if roomy}  # the gaps alone do not tell rows from lines
+    spans_of = {id(line): spans for line, spans in zip(body, held)}
+
+    def one_row(band):
+        """Whether the cells of a band have no common lines: most of them are set in the middle beside a longer one."""
+        if 2 * sum(len(spans_of[id(line)]) > 0.8 * count for line in band) > len(band) > 2:
+            return False
+        places = [[line[0]["bottom"] for line in band if at in spans_of[id(line)]] for at in range(count)]
+        places = [levels for levels in places if levels]
+        centres = [levels[0] + levels[-1] for levels in places]
+        return max(centres) - min(centres) < 1.2 * height and 2 * sum(len(levels) < max(map(len, places)) for levels in places) >= len(places)
+
+    # Between rules that part single rows, everything in a band is one row.
+    single = len(bands) > 2 and all(sum(len(placed[id(line)]) > 1 for line in band) < 2 or one_row(band) for band in parts)
+    starts = {id(band[0]) for band in parts}
+    before = None
+    for line, spans, after in zip(body, held, [*body[1:], None]):
+        cells = {first: [first, text] for first, (_last, text) in placed[id(line)].items()}
+        y = line[0]["bottom"]
         old = rows[-1] if len(rows) > header_rows else None
         label = cells.get(0, [0, ""])[1]
-        wrapped = old and id(line) not in starts if single else close and old and (
-            (spaced and line[0]["bottom"] - before[0]["bottom"] <= tight) or
-            (0 not in cells and line[0]["bottom"] - before[0]["bottom"] < 0.8 * pitch)
+        # The second line of an entry stands further right than the entries of its columns do.
+        hanging = any(spans) and all(0.4 * height < x0 - lefts[at] < 3 * height for at, (x0, *_span) in spans.items()) and not any(
+            _is_value(text) for _last, text in cells.values())
+        step = y - before[0]["bottom"] if before else 0
+        close = before and step < 1.3 * pitch
+        # A cell of two lines beside its label, set in the middle, begins above it.
+        lifted = 0 not in cells and after and 0 in placed[id(after)] and after[0]["bottom"] - y < 0.6 * min(step, pitch)
+        label_below = old and 0 in cells and 0 not in old and step < 0.6 * pitch
+        # Values below values are a row of their own, but for a list that goes on and an error in brackets.
+        stacked = old and any(_is_value(text) and at in old and _is_value(old[at][1]) and old[at][1][-1] not in ",;-\u2013" and (
+            text[0] != "(" or "(" in old[at][1]) for at, (_last, text) in cells.items())
+        wrapped = old and id(line) not in starts if single else label_below or close and old and not lifted and not stacked and (
+            (spaced and id(line) not in parting and max((y - ends[at] for at in cells if at in ends), default=step) <= tight) or hanging or
+            (0 not in cells and step < 0.8 * pitch)
             or (cells.keys() < old.keys() and (label[:1].islower() or label[:1] == "(" or old.get(0, [0, ""])[1][-1:] == "-"))
             or (0 in cells and list(old) == [0] and label[:1].islower()))
         if wrapped:
@@ -662,6 +865,8 @@ def _framed_table(bands, short, sides=()):
                 old[first] = [last, _join_lines(old[first][1], text) if first in old else text]
         else:
             rows.append(cells)
+            ends = {}  # the last line of each column of this row
+        ends.update(dict.fromkeys(cells, y))
         before = line
     filled = sum(map(len, rows[header_rows:]))
     named = header_rows and len(rows[header_rows - 1]) > 0.8 * count and count > 3  # a chart of crosses may be sparse
@@ -697,7 +902,7 @@ def _framed_table(bands, short, sides=()):
                 line.append(_Cell(text, last - column + 1))
                 column = last + 1
             cells.append(line)
-        return _render_table(_TableBlock(0, 0, (0, 0, 0, 0), (), cells, {}), "omit"), count
+        return _render_table(_TableBlock(0, 0, (0, 0, 0, 0), (), cells, {}, headers=header_rows), "omit"), count
     return _pipe([[row.get(n, (n, ""))[1] for n in range(count)] for row in rows]), count
 
 
@@ -717,6 +922,11 @@ def _merge_spans(spans, gap):
     return merged
 
 
+def _is_value(text):
+    """Whether a cell holds numbers and their signs, without words."""
+    return any(c.isdigit() for c in text) and not re.search(r"[^\W\d_]{3}", text)
+
+
 def _two_numbers(left, right):
     """Whether two neighbours are numbers of two or more digits: a wide space between them parts two columns."""
     digits = [sum(c.isdigit() for c in w["text"]) for w in (left, right)]
@@ -725,6 +935,16 @@ def _two_numbers(left, right):
 
 # A text of a signature block: words, or the dotted line for a name.
 _PAIRED = re.compile(r"[^\W\d_]{3}|^\(?[.\u2026_\s]{6,}\)?$")
+
+
+def _phrase(words, leads):
+    """The text of a cell without the dots that only lead to the next one; dots set apart are an ellipsis."""
+    text = " ".join(w["text"] for w in words)
+    if ".." not in text and ". ." not in text:
+        return text
+    if leads:
+        text = re.sub(r"(?<=[^.\s])\s*(?:\. ?){5,}$", "", text)
+    return re.sub(r"(?<![.\w])(?:\. \. ?\.|\.\. \.)(?! ?\.)(?: (?=,))?", "...", text)
 
 
 def _segments(row):
@@ -740,11 +960,11 @@ def _segments(row):
             cells.append([word])
         else:
             cells[-1].append(word)
-    return [(cell[0]["x0"], max(w["x1"] for w in cell), " ".join(w["text"] for w in cell), len(cell)) for cell in cells]
+    return [(cell[0]["x0"], max(w["x1"] for w in cell), _phrase(cell, cell is not cells[-1]), len(cell), cell[-1]["x0"]) for cell in cells]
 
 
-def _aligned_tables(words, bold_rows, mono_rows, min_columns, max_words):
-    """Find tables set only by alignment, as (bbox, Markdown).
+def _aligned_tables(words, bold_rows, mono_rows, min_columns, max_words, refused=lambda box: False):
+    """Find tables set only by alignment, as (bbox, Markdown), without those whose box is ``refused``.
 
     Rows that split at wide gaps into cells form a table when the cells of at least
     three rows (two for four or more columns) line up into shared columns.
@@ -776,9 +996,11 @@ def _aligned_tables(words, bold_rows, mono_rows, min_columns, max_words):
         elif runs[-1] or not single:
             runs[-1].append({"top": top, "bottom": bottom, "height": height, "cells": cells})
     found = []
-    for run in runs:
+    while runs:
+        run = runs.pop(0)
         result = _aligned_table(run, min_columns, max_words)
-        if result is None:
+        if result is None or refused(result[0]):
+            runs = _rows_of_cells(run, min_columns) + runs
             continue
         (x0, top, x1, bottom), text, held = result
         # The text under the table leaves the page: it must all be in the table.
@@ -786,6 +1008,22 @@ def _aligned_tables(words, bold_rows, mono_rows, min_columns, max_words):
                        for w in words):
             found.append(((x0, top, x1, bottom), text))
     return found
+
+
+def _rows_of_cells(run, min_columns):
+    """The stretches of a run where hardly a row has too few cells: text above or below hides the table between."""
+    parts: list[list] = [[]]
+    missing = 0
+    for row in run:
+        missing = 0 if len(row["cells"]) >= min_columns else missing + 1
+        if not missing or parts[-1] and missing < 3:
+            parts[-1].append(row)
+        elif parts[-1]:
+            parts.append([])
+    for part in parts:
+        while part and len(part[-1]["cells"]) < min_columns:
+            part.pop()
+    return [part for part in parts if 2 < len(part) < len(run)]
 
 
 def _pairs(words, bold_rows, mono_rows):
@@ -933,6 +1171,11 @@ def _aligned_table(run, min_columns, max_words):
             at = column_of(cell)
             if at is None:
                 at = max((n for n, column in enumerate(columns) if column[0] <= cell[0] + 1), default=0)
+            label, _space, last = cell[2].rpartition(" ")
+            tail = column_of((cell[4], cell[1]))
+            if label and at == 0 and tail and not texts[tail] and len(row["cells"]) > 1 and _is_value(last):
+                texts[at], texts[tail] = label, last  # the label reaches up to the first value
+                continue
             crowded += bool(texts[at])
             texts[at] = (texts[at] + " " + cell[2]).strip()
         # A row with no first cell that hugs the row above holds that row's wrapped text.
@@ -970,8 +1213,9 @@ def _table_blocks(page, number, words, counts, options):
     table_blocks: list[_TableBlock] = []
     for detected, nested in detected_tables:
         x0, top, x1, bottom = detected.bbox
-        if len(detected.rows) < 4 and any(box[0] < x0 + 5 and x1 - 5 < box[2] and box[1] < top + 5 and bottom - 5 < box[3]
-               and bottom - top < 0.8 * (box[3] - box[1]) and count >= max(len(row.cells) for row in detected.rows)
+        if any(box[0] < x0 + 5 and x1 - 5 < box[2] and box[1] < top + 5 and bottom - 5 < box[3] and bottom - top < 0.8 * (box[3] - box[1])
+               and count >= max(len(row.cells) for row in detected.rows) and (len(detected.rows) < 4 or any(
+                   top < (w["top"] + w["bottom"]) / 2 < bottom and (box[0] < w["x0"] and w["x1"] < x0 or x1 < w["x0"] and w["x1"] < box[2]) for w in words))
                for box, _text, count in framed):
             continue  # shaded or boxed rows of a larger table
         if any(box[0] < x0 + 5 and box[2] > x1 - 5 and box[2] - box[0] > x1 - x0 + 10 for box, _text in _aligned_tables(
@@ -999,9 +1243,13 @@ def _table_blocks(page, number, words, counts, options):
         for row, places in zip(raw_rows, detected.rows):
             repaired_row = []
             for value, place in zip(row, places.cells):
-                repaired, changes = _repair_cell_text(value or "")
-                if not changes and "\n" in repaired:
-                    repaired = _unwrapped(repaired, place, words)
+                value = value or ""
+                lines = _cell_lines(place, words) if "\n" in value else []
+                value = _by_baselines(value, lines)
+                lines = _line_rooms(value, place, lines)
+                repaired, changes = _repair_cell_text(value, [room < w["bottom"] - w["top"] for (*_line, w), room in lines])
+                if not changes and lines:
+                    repaired = _unwrapped(repaired, lines)
                 repaired_row.append(repaired)
                 repair_count += changes
             repaired_rows.append(repaired_row)
@@ -1009,12 +1257,19 @@ def _table_blocks(page, number, words, counts, options):
         xs = sorted({value for cell in detected.cells for value in (cell[0], cell[2])})
         ys = sorted({value for cell in detected.cells for value in (cell[1], cell[3])})
         rows: list[list[_Cell]] = []
+        lefts = sorted({cell[0] for cell in detected.cells})
+        named = [any(values) for values in zip(*repaired_rows)]  # the others are slivers between borders
+        covered: dict[float, float] = {}  # down to where each column is taken by a cell over several rows
         for detected_row, values in zip(detected.rows, repaired_rows):
             cells = []
-            for cell, value in zip(detected_row.cells, values):
+            line = detected_row.bbox[1]
+            for left, holds, cell, value in zip(lefts, named, detected_row.cells, values):
                 if cell is None:
+                    if holds and covered.get(left, 0) <= line + 1:
+                        cells.append(_Cell(""))  # no rules are drawn around this place, such as the corner of the table
                     continue
                 x0, y0, x1, y1 = cell
+                covered.update((x, y1) for x in lefts if x0 <= x < x1)
                 cells.append(_Cell(
                     value,
                     xs.index(x1) - xs.index(x0),
@@ -1023,6 +1278,7 @@ def _table_blocks(page, number, words, counts, options):
                 ))
             rows.append(cells)
 
+        rows = _without_halves(_with_labels_apart(rows, words))
         geometry = {
             "page": number,
             "bbox": list(detected.bbox),
@@ -1040,8 +1296,57 @@ def _table_blocks(page, number, words, counts, options):
             geometry=geometry,
             repair_count=repair_count,
             segments=[geometry],
+            headers=_header_rows(rows),
         ))
     return table_blocks, [(box, text) for box, text, _count in framed if not any(_overlap(box, t.bbox) for t in table_blocks)]
+
+
+def _without_halves(rows):
+    """The rows without those that only go on with the row above: shading that stands behind the text alone parts a row in two."""
+    whole: list[list[_Cell]] = []
+    for row in rows:
+        above = {cell.bbox[::2] for cell in whole[-1] if cell.text and cell.rowspan == 1 and cell.bbox} if whole else ()
+        spanning = [(cell, number + cell.rowspan - len(whole)) for number, line in enumerate(whole) for cell in line]
+        if any(left > 0 for _cell, left in spanning) and all(not cell.text and cell.bbox and cell.bbox[::2] in above for cell in row):
+            for cell, left in spanning:
+                cell.rowspan -= left > 0
+        else:
+            whole.append(row)
+    return whole
+
+
+def _with_labels_apart(rows, words):
+    """The rows with a cell over several of them cut up when each of its lines stands beside a row of its own: only the values are boxed."""
+    for number, row in enumerate(rows):
+        for cell in [cell for cell in row if cell.rowspan > 2 and "\n" in cell.text]:
+            lines = _line_rooms(cell.text, cell.bbox, _cell_lines(cell.bbox, words))
+            beside = rows[number:number + cell.rowspan]
+            tops = [min((other.bbox[1] for other in line if other.bbox and other is not cell), default=cell.bbox[3]) for line in beside]
+            places = [bisect_right(tops, (line[0]["top"] + line[0]["bottom"]) / 2) - 1 for line, _room in lines]
+            if 2 * len(lines) < cell.rowspan or len(lines) < 3 or len(beside) < cell.rowspan or len({*places, -1}) <= len(places) or tops != sorted(tops):
+                continue
+            texts = dict(zip(places, cell.text.split("\n")))
+            x0, _top, x1, bottom = cell.bbox
+            for at, line in enumerate(beside):
+                part = _Cell(texts.get(at, ""), cell.colspan, 1, (x0, tops[at], x1, tops[at + 1] if at + 1 < len(tops) else bottom))
+                if at:
+                    line.insert(sum(bool(other.bbox) and other.bbox[0] < x0 for other in line), part)
+                else:
+                    line[line.index(cell)] = part
+    return rows
+
+
+def _header_rows(rows):
+    """How many rows of a drawn grid are headings: the first, and the next below an empty row or a title over several columns."""
+    count = 1
+    for number, row in enumerate(rows[:4]):
+        if number < count:
+            titles = [cell for cell in row if cell.text]
+            below = next((line for line in rows[number + 1:] if any(cell.text for cell in line)), ())
+            edges = {cell.bbox[0] for cell in below if cell.bbox}
+            if not titles or any(cell.bbox and any(cell.bbox[0] < x < cell.bbox[2] for x in edges) for cell in titles):
+                count = max([number + 2, *(number + cell.rowspan for cell in titles)])
+    return min(count, 5, max(1, len(rows) - 1))
 
 
 def _is_coarse(rows):

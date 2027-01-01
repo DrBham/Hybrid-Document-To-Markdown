@@ -68,7 +68,7 @@ def test_pdf_merged_table_retains_span_and_multiline_cell(tmp_path):
         (40, 580, 40, 700), (440, 580, 440, 700), (240, 580, 240, 650)])
     make_pdf(source, lines + "\n" + text(60, 675, "MERGED HEADER") + text(60, 625, "00123") + text(260, 625, "line one") + text(260, 605, "line two"))
     result = ConverterRouter(options=ConversionOptions(pdf_mode="text")).convert(source)
-    assert '<td colspan="2" rowspan="1">MERGED HEADER</td>' in result.markdown
+    assert '<th colspan="2" rowspan="1">MERGED HEADER</th>' in result.markdown
     assert "line one<br>line two" in result.markdown
     data = json.loads(re.search(r"```json\n(.*?)\n```", result.markdown, re.S).group(1))
     assert len(data["cells"]) == 3

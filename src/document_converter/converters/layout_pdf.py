@@ -601,8 +601,8 @@ class LayoutPdfConverter:
 
         # Across the page first: column detection would cut such a table in two. Long
         # cells there are more likely the columns of the page.
-        unruled = [table for table in _aligned_tables(words, bold_rows, mono_rows, 3, 5)
-                   if not _is_text_columns(words, table[0]) and not _crosses_columns(words, table[0])]
+        unruled = _aligned_tables(words, bold_rows, mono_rows, 3, 5, lambda box: (
+            _is_text_columns(words, box) or _crosses_columns(words, box)))
         aligned += unruled
         taken.extend(bbox for bbox, _text in unruled)
         words = free(words)

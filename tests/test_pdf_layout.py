@@ -423,8 +423,8 @@ def test_rules_above_and_below_frame_a_table_with_headings_over_several_columns(
         *cells(630, (50, "Papua"), (210, "2.2"), (300, "0.9"), (410, "2.0"), (500, "0.8")), rule(622),
         text(40, 600, "Source: field survey", 10),
     ]).markdown
-    assert '<td colspan="2" rowspan="1">First harvest</td><td colspan="2" rowspan="1">Second harvest</td>' in markdown
-    assert "<tr><td>Region</td><td>Rice</td><td>Corn</td><td>Rice</td><td>Corn</td></tr>" in markdown
+    assert '<th colspan="2" rowspan="1">First harvest</th><th colspan="2" rowspan="1">Second harvest</th>' in markdown
+    assert "<tr><th>Region</th><th>Rice</th><th>Corn</th><th>Rice</th><th>Corn</th></tr>" in markdown
     assert "<tr><td>West Java and the islands</td><td>12.5</td><td>3.1</td><td>11.0</td><td>2.9</td></tr>" in markdown
     assert "<tr><td>Bali</td><td>8.4</td><td></td><td>7.7</td><td>1.0</td></tr>" in markdown
     assert markdown.index("Table 1.") < markdown.index("<table>") < markdown.index("Source:")
