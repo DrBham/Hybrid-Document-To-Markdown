@@ -623,3 +623,11 @@ def test_a_table_at_the_very_top_of_its_part_of_the_page_is_not_lost(tmp_path, m
     monkeypatch.setattr(layout_pdf, "_column_boxes", lambda words, left, right, top, bottom: [(left, right, top, cut), (left, right, cut, bottom)])
     markdown = markdown_of(tmp_path, lines(90, 700, "Some words about it all.", size=10) + signed).markdown
     assert "| Director of the Wildlife | Duane Smith |" in markdown and "Barrow in Alaska" in markdown
+
+
+def test_a_page_of_formulas_keeps_its_indices(tmp_path):
+    letters = "abcdefghijklmnop"
+    words = [f"BT /F1 12 Tf 72 {700 - 24 * n} Td (q{a}) Tj /F1 7 Tf -3 Ts ({b}) Tj /F1 12 Tf 0 Ts ({a}v) Tj ET" for n, (a, b) in enumerate(zip(letters, letters[1:]))]
+    make_pdf(tmp_path / "a.pdf", ["\n".join(words)])
+    markdown = ConverterRouter(options=ConversionOptions(pdf_mode="images", metadata_mode="omit")).convert(tmp_path / "a.pdf").markdown
+    assert markdown.count("<sub>") == len(words)

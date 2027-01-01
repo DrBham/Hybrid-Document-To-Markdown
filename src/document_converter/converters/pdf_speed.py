@@ -17,7 +17,7 @@ from types import ModuleType
 import zlib
 
 # pdfminer imports a large cipher library for encrypted files. PDFium decrypts those here,
-# see unlocked(), so an empty stand-in saves memory, start-up time and 5 MB of download.
+# see readable(), so an empty stand-in saves memory, start-up time and 5 MB of download.
 for _name in ("cryptography", "cryptography.hazmat", "cryptography.hazmat.backends", "cryptography.hazmat.primitives",
               "cryptography.hazmat.primitives.ciphers"):
     sys.modules.setdefault(_name, ModuleType(_name)).__dict__.setdefault("default_backend", None)
@@ -31,6 +31,9 @@ from pdfminer.pdffont import PDFSimpleFont, PDFUnicodeNotDefined
 from pdfminer.pdfinterp import LITERALS_ASCII85_DECODE, PDFPageInterpreter
 from pdfminer.pdftypes import PDFStream, resolve1, stream_value
 from pdfminer.utils import decode_text
+from pdfminer.pdfdocument import PDFDocument
+from pdfminer.pdfpage import PDFPage
+from pdfminer.pdfparser import PDFParser
 from pdfminer.psparser import KWD, LIT, PSBaseParser, PSKeyword, literal_name
 import pdfplumber
 from pdfplumber.page import PDFPageAggregatorWithMarkedContent, fix_fontname_bytes
@@ -277,13 +280,23 @@ def _load_packed(cls, name):
 CMapDB._load_data = classmethod(_load_packed)
 
 
-def unlocked(source, document):
-    """What pdfminer reads: the file, or a decrypted copy when ``document``, open in PDFium, is encrypted."""
-    if document is None or pdfium.FPDF_GetSecurityHandlerRevision(document) < 0:
+def readable(source, document):
+    """What pdfminer reads: the file, or a copy of ``document``, open in PDFium, that is decrypted and mended.
+
+    Bytes in front of the file, or wrong places of its objects, can cost pdfminer every page.
+    """
+    if document is None or pdfium.FPDF_GetSecurityHandlerRevision(document) < 0 and _page_count(source) >= len(document):
         return source
     copy = BytesIO()
     document.save(copy, flags=pdfium.FPDF_REMOVE_SECURITY)
     return copy
+
+
+def _page_count(source):
+    """The pages that pdfminer finds."""
+    with suppress(Exception), source.open("rb") as file:  # it has no common error for damaged files
+        return sum(1 for _ in PDFPage.create_pages(PDFDocument(PDFParser(file))))
+    return 0
 
 
 class _Interpreter(PDFPageInterpreter):
@@ -397,6 +410,23 @@ def _is_hidden(document, layer):
         policy = getattr(resolve1(membership.get("P")), "name", "")
         return bool(states) and {"AllOn": any(states), "AnyOff": not any(states), "AllOff": not all(states)}.get(policy, all(states))
     return False
+
+
+_resolve = pdftypes.PDFObjRef.resolve
+
+
+def _resolve_all_the_way(self, default=None):
+    """What a reference stands for; one that leads back to itself, which pdfminer follows for ever, stands for nothing."""
+    value, seen = _resolve(self, default), {self.objid}
+    while value.__class__ is pdftypes.PDFObjRef:
+        if value.objid in seen:
+            return default
+        seen.add(value.objid)
+        value = _resolve(value, default)
+    return value
+
+
+pdftypes.PDFObjRef.resolve = _resolve_all_the_way
 
 
 LOST = [0]  # compressed streams of which the end could not be read, since the program started

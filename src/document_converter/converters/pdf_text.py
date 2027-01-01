@@ -1,10 +1,12 @@
 """PDF characters and text: baselines, scripts, private marks, annotations, PDFium's own text."""
+from contextlib import suppress
 from functools import lru_cache
 import re
 import statistics
 import unicodedata
 from urllib.parse import unquote
 
+from .embedded import _file_name
 from ..core.serialization import escape_inline, escape_text, markdown_link, note_lists, without_path
 
 # Word gap relative to font size; pdfplumber's fixed 3 pt glues LaTeX words together.
@@ -186,6 +188,18 @@ def _join_lines(left, right):
     return left + " " + right
 
 
+def decoded(value):
+    """The text of a PDF string. UTF-8 came with PDF 2.0, and careless programs wrote it long before."""
+    from pdfminer.utils import decode_text
+
+    if value.startswith(b"\xff\xfe"):
+        return value.decode("utf-16", "ignore")
+    if not value.isascii():
+        with suppress(UnicodeDecodeError):
+            return value.decode("utf-8-sig")
+    return decode_text(value)
+
+
 def _light_annotations(page):
     """Keep only the annotation keys this converter reads.
 
@@ -217,7 +231,7 @@ def _light_annotations(page):
             file = resolve1(action["F"])
             file = {"F": file} if isinstance(file, bytes) else file
         if isinstance(file, dict):
-            kept["FS"] = {key: file[key] for key in ("UF", "F") if key in file}
+            kept["FS"] = {key: file[key] for key in ("UF", "F") if key in file} | {"EF": "EF" in file}  # not the file itself
         light.append({**kept, "Type": LIT("Annot")})  # pdfplumber leaves /Parent of an Annot alone
     page.page_obj.annots = light
     return page.annots
@@ -228,7 +242,6 @@ def _annotation_markdown(annots, page):
     from html import unescape
     from pdfminer.pdftypes import PDFStream, resolve1
     from pdfminer.psparser import PSLiteral
-    from pdfminer.utils import decode_text
     from .pdf_regions import _sideways_lines
     from .pdf_words import text_words
 
@@ -237,9 +250,9 @@ def _annotation_markdown(annots, page):
         if isinstance(value, PSLiteral):
             value = value.name
         elif isinstance(value, PDFStream):
-            value = decode_text(value.get_data())
+            value = decoded(value.get_data())
         elif isinstance(value, bytes):
-            value = decode_text(value)
+            value = decoded(value)
         elif not isinstance(value, (str, int, float)):
             value = ""
         return " ".join(str(value).split())
@@ -325,7 +338,9 @@ def _annotation_markdown(annots, page):
                 fields.append(f"{escape(name)}: {escape(value)}")
         elif kind == "FileAttachment":
             about = without_path(text(data.get("Contents")))
-            notes.append(f"Attached file, not converted: {escape(name or 'unnamed')}" + (f" ({escape(about)})" if about not in {"", name} else ""))
+            inside = isinstance(file, dict) and file.get("EF")  # then it is at the end of the result
+            notes.append(f"Attached file{'' if inside else ', not converted'}: {escape(_file_name(name) or 'unnamed')}"
+                         + (f" ({escape(about)})" if about not in {"", name} else ""))
         elif kind not in {"Popup", "Link"}:
             author = text(data.get("T"))
             comment = text(data.get("Contents")) or " ".join(unescape(re.sub("<[^<>]*>", " ", text(data.get("RC")))).split())

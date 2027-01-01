@@ -1,5 +1,7 @@
 """Files inside Word, PowerPoint and Excel files."""
+import re
 import struct
+from base64 import b64decode
 from io import BytesIO
 from zipfile import ZipFile
 
@@ -10,6 +12,7 @@ from docx.opc.packuri import PackURI
 from docx.opc.part import Part
 from docx.oxml import parse_xml
 from openpyxl import Workbook
+from PIL import Image
 from pptx import Presentation
 
 from compound_file import compound_file
@@ -138,6 +141,33 @@ def test_picture_files_and_parts_of_the_text(tmp_path):
     result = convert(document, tmp_path / "a.docx")
     assert result.markdown == ("# Main\n\n# Chapter\n\nFrom a page\n\n[Embedded file: photo.gif]\n\n---\n\n## Embedded files\n\n"
                                "### photo.gif\n\n![photo.gif](data:image/gif;base64,R0lGODlh)\n")
+
+
+def test_dropped_pictures_are_whole_and_tell_nothing_of_their_owner(tmp_path):
+    document, photo, scan, notes = Document(), BytesIO(), BytesIO(), Image.Exif()
+    notes[0x10F] = "Rina's camera"
+    Image.new("RGB", (30, 30), "red").save(photo, "JPEG", exif=notes)
+    Image.new("L", (30, 30), 255).save(scan, "TIFF", save_all=True, append_images=[Image.new("L", (30, 30), 200)])
+    insert(document, document.add_paragraph(), dropped(b"photo.jpg", photo.getvalue()), "Package", "Icon")
+    insert(document, document.add_paragraph(), dropped(b"scan.tif", scan.getvalue()), "Package", "Icon", number=2)
+    markdown = convert(document, tmp_path / "a.docx").markdown
+    picture = re.search(r"!\[photo.jpg\]\(data:image/jpeg;base64,([^)]+)\)", markdown)
+    assert b"Rina" in photo.getvalue() and b"Rina" not in b64decode(picture[1])
+    assert markdown.count("![Page ") == 2
+
+
+def test_one_file_alone_does_not_fill_the_result(tmp_path):
+    document = Document()
+    insert(document, document.add_paragraph("All words"), dropped(b"big.txt", b"line\n" * 20_000), "Package", "Icon")
+    document.save(tmp_path / "a.docx")
+    result = ConverterRouter(options=ConversionOptions(metadata_mode="omit", max_output_bytes=120_000)).convert(tmp_path / "a.docx")
+    assert "All words" in result.markdown and "line" not in result.markdown and any("big.txt" in note for note in result.warnings)
+
+
+@pytest.mark.parametrize("label", ["hybrid-media-ab", " HYBRID-MEDIA-AB ", "\nhybrid-media-ab"])
+def test_a_text_cannot_put_an_address_in_the_place_of_a_picture(label):
+    markdown, _ = part_markdown(f"[{label}]: https://evil.example/a.png".encode(), "a.txt", ConversionOptions(text_mode="readable"))
+    assert markdown.startswith("\\[")
 
 
 def test_graph_gives_its_numbers(tmp_path):

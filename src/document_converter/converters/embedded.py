@@ -2,6 +2,7 @@
 import re
 import struct
 from base64 import b64encode
+from contextlib import suppress
 from dataclasses import replace
 from hashlib import sha256
 from io import BytesIO
@@ -15,7 +16,7 @@ from lxml import etree
 
 from ..core import progress
 from ..core.models import UnsupportedSource
-from ..core.serialization import escape_inline
+from ..core.serialization import escape, escape_inline
 from ..core.validator import SUPPORTED_FORMATS
 from .office_package import compound_file
 
@@ -50,8 +51,11 @@ def _closed(markdown):
     return f"{markdown.rstrip()}\n{fence}" if fence and not inside else markdown  # one in a list ends with its item
 
 
-def part_markdown(data: bytes, name: str, options) -> tuple[str, tuple[str, ...]]:
-    """The Markdown and warnings of one embedded file. No Markdown means it was not converted; the warning says why."""
+def part_markdown(data: bytes | Path, name: str, options) -> tuple[str, tuple[str, ...]]:
+    """The Markdown and warnings of one embedded file. No Markdown means it was not converted; the warning says why.
+
+    A file of ours that holds the data is used up.
+    """
     global _depth
     from ..core.router import ConverterRouter  # the router imports the converters that call this
 
@@ -66,7 +70,10 @@ def part_markdown(data: bytes, name: str, options) -> tuple[str, tuple[str, ...]
     try:
         with TemporaryDirectory(prefix="hybrid-part-") as folder, progress.inside_a_part():
             source = Path(folder) / ("part" + suffix)
-            source.write_bytes(data)
+            if isinstance(data, Path):
+                data.replace(source)
+            else:
+                source.write_bytes(data)
             result = ConverterRouter(options=options).convert(source)
     except UnsupportedSource as exc:
         return "", (f"{name}: {exc}",)
@@ -77,7 +84,8 @@ def part_markdown(data: bytes, name: str, options) -> tuple[str, tuple[str, ...]
     # The addresses of its pictures are not shown: inside another document they need no heading.
     markdown = result.markdown.replace("\n---\n\n# Embedded document images\n\n[hybrid-media-", "\n[hybrid-media-")
     if suffix == ".txt":  # its text may be Markdown; inside another document only links to the web stay links ("<" is escaped)
-        markdown = _closed(_FOREIGN_LINK.sub(r"\g<0>\\", markdown))
+        # The name of a picture of ours in it would show another address in the picture's place; viewers ignore case and spaces.
+        markdown = escape(r"\[(?=\s*(?i:hybrid-media-))", _closed(_FOREIGN_LINK.sub(r"\g<0>\\", markdown)))
     return markdown.strip(), tuple(f"{name}: {warning}" for warning in result.warnings)
 
 
@@ -142,8 +150,9 @@ def _dropped_file(data):
 
 
 def _file_name(path):
-    """The last part of a path or address, on one line."""
-    return " ".join(re.sub(r"[\0-\x1f\x7f]", " ", re.split(r"[\\/]", path)[-1]).split())[:200]
+    """The last part of a path or address, on one line, without the signs that show "afdp.exe" as "aexe.pdf"."""
+    name = re.sub("[\u200e\u200f\u202a-\u202e\u2066-\u2069]", "", re.split(r"[\\/]", path[-1000:])[-1])
+    return " ".join(re.sub(r"[\0-\x1f\x7f]", " ", name).split())[:255]
 
 
 def linked_name(target):
@@ -226,7 +235,8 @@ class Objects:
 
     def convert(self, data, name, options):
         before = Objects.total
-        markdown, warnings = part_markdown(data, name, options)
+        # One of them alone must not make the whole result larger than it may be.
+        markdown, warnings = part_markdown(data, name, replace(options, max_output_bytes=options.max_output_bytes // 2))
         if not _depth:  # each part starts from nothing there, as an attachment of a mail does
             Objects.total += before
         for warning in warnings:
@@ -272,6 +282,22 @@ class Objects:
             return f"[Embedded file: {name}]", "", True
         return f"Embedded {kind}:", token, not chart and suffix != ".html"
 
+    def attach(self, name, source, about=""):
+        """List a file that belongs to the document but stands nowhere in its text, after the Markdown ``about`` it.
+
+        ``source`` is a file of ours with its content, or None when only its name can be told.
+        """
+        markdown = ""
+        if source is not None:
+            ending = "" if name.lower().endswith(source.suffix) else source.suffix
+            with suppress(OSError):  # a virus scanner can take it away at any time
+                markdown = _picture(source, name + ending) if source.stat().st_size < self.options.max_output_bytes // 4 else ""
+            markdown = markdown or self.convert(source, name + ending, self.options)
+        token = part_token()
+        self.parts[token] = markdown or "[Not converted]"
+        self.size += len(markdown)
+        self.files.append((name, "\n\n".join(filter(None, (about, token)))))
+
     def chunk(self, data, name):
         """A token for a file whose content belongs to the document itself, or ""."""
         if self.full():
@@ -308,12 +334,15 @@ def put_parts(markdown, parts, chunks):
 
 
 def _picture(data, name):
-    """The Markdown of a picture file that was dropped into a document."""
+    """The Markdown of a picture file that was dropped into a document; "" for a TIFF, which can hold many pages, and for other files."""
     from ..embedded_media.converter import MIME_TYPES
-    from ..embedded_media.pictures import as_png
-    mime = MIME_TYPES.get(Path(name).suffix.lower())
-    if mime is None or mime == "image/tiff":
-        data, mime = as_png(data) if Path(name).suffix.lower() in {".tif", ".tiff", ".emf", ".wmf"} else None, "image/png"
+    from ..embedded_media.pictures import as_png, without_metadata
+    suffix = Path(name).suffix.lower()
+    mime = MIME_TYPES.get(suffix)
+    if mime == "image/tiff" or mime is None and suffix not in {".emf", ".wmf"}:
+        return ""
+    data = data.read_bytes() if isinstance(data, Path) else data
+    data, mime = (without_metadata(data), mime) if mime else (as_png(data), "image/png")
     return f"![{escape_inline(name)}](data:{mime};base64,{b64encode(data).decode()})" if data else ""
 
 

@@ -375,17 +375,17 @@ def test_pdf_text(tmp_path, text):
     assert not active(convert(tmp_path / "a.pdf", pdf_mode="text").markdown)
 
 
-def test_files_attached_to_a_pdf_are_named(tmp_path):
+def test_attached_files_of_a_pdf_that_are_not_converted_are_named(tmp_path):
     import pypdfium2
     make_pdf(tmp_path / "a.pdf", ["BT /F1 12 Tf 72 700 Td (Halo dunia) Tj ET"])
     assert not [warning for warning in convert(tmp_path / "a.pdf").warnings if "attached" in warning]
     document = pypdfium2.PdfDocument(tmp_path / "a.pdf")
-    for name in ("C:/Users/Rina/faktur.xml", *(f"z{number}.txt" for number in range(10))):
+    for name in ("C:/Users/Rina/faktur.zip", *(f"z{number}.exe" for number in range(10))):
         document.new_attachment(name).set_data(b"x")
     document.save(str(tmp_path / "b.pdf"))
     document.close()
     note, = [warning for warning in convert(tmp_path / "b.pdf").warnings if "attached" in warning]
-    assert "faktur.xml" in note and "Rina" not in note and note.endswith(" and 1 more.")
+    assert "faktur.zip" in note and "Rina" not in note and note.endswith(" and 1 more.")
 
 
 def test_private_marks_in_pdf_text_cannot_hide_a_tag():

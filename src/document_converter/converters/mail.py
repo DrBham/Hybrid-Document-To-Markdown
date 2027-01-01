@@ -14,7 +14,7 @@ from urllib.parse import unquote, urljoin
 from bs4.element import Declaration, PreformattedString
 
 from . import embedded
-from .embedded import part_markdown, part_token
+from .embedded import _below, part_markdown, part_token
 from .local_html_converter import HIDDEN_STYLE, META_CHARSET, HtmlSoup, linked_file, old_tags, own_entities, url_scheme
 from .office_package import DAMAGED
 from .plain_text import _RULE, _is_code, _join, _layouts, _unquoted, _wrap_width
@@ -607,14 +607,14 @@ class _Page:
                 blocks.append(f"<li>[{len(files) - MAX_LISTED} more attachments]</li>")
             blocks.append("</ul>")
             for item in files[:MAX_LISTED]:
-                content = self.message(item.data, own) if isinstance(item.data, _Mail) else self.attachment(item)
+                content = self.message(item.data, own) if isinstance(item.data, _Mail) else self.attachment(item, own)
                 if content:
                     title = "" if isinstance(item.data, _Mail) and item.data.subject else f"<h{own}>{escape(item.name or 'Attachment')}</h{own}>"
                     blocks.append(title + content)
         return "".join(blocks)
 
-    def attachment(self, item):
-        """The converted content of an attached file as a block, or "" when its name has to do."""
+    def attachment(self, item, level):
+        """The converted content of an attached file as a block, or "" when its name, a heading of ``level``, has to do."""
         name = item.name or "Attachment"
         if item.data is None or not item.data:
             return ""
@@ -641,7 +641,7 @@ class _Page:
         self.warnings += warnings
         self.size += len(markdown)
         token = part_token()
-        self.parts[token] = markdown
+        self.parts[token] = _below(markdown, level)
         return f"<div>{token}</div>"
 
     def picture(self, item, label):

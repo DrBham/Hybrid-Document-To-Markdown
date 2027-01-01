@@ -16,9 +16,10 @@ from .office_package import DAMAGED
 from .pdf_regions import (
     _column_boxes, _crosses_columns, _is_text_columns, _line_numbers, _page_turn, _sideways_lines, _slanted, _turned_back,
 )
+from .pdf_files import NO_TEXT, with_files
 from .pdf_scans import fills_page, is_scan, read_scan
 from . import pdf_speed
-from .pdf_speed import pdfplumber, read_objects, unlocked
+from .pdf_speed import pdfplumber, read_objects, readable
 from .pdf_tables import _aligned_tables, _paired_lines, _pairs, _render_table, _stitch_continued_tables, _table_blocks, _TableBlock
 from .pdf_text import (
     _BULLETS, _SAYS, _CJK, _LIST_MARKER, _MARKS, _TEX_LIGATURES, _TEX_TEXT, _WORD, _annotation_markdown, _finish, _font_style,
@@ -423,14 +424,15 @@ class LayoutPdfConverter:
         from pdfminer.psexceptions import PSException
         from pdfplumber.utils.exceptions import MalformedPDFException, PdfminerException
         try:
-            return self._layout(source)
-        except (PdfminerException, MalformedPDFException, PSException, TypeError):
-            # pdfminer rejects some files PDFium reads (missing MediaBox, Brotli, odd dicts).
+            result = self._layout(source)
+        except (PdfminerException, MalformedPDFException, PSException, TypeError, AttributeError, IndexError):
+            # pdfminer and pdfplumber reject some files PDFium reads (missing MediaBox, Brotli, odd dicts, damaged notes).
             import pypdfium2 as pdfium
             try:
-                return self._plain_text(source)
+                result = self._plain_text(source)
             except pdfium.PdfiumError:
                 raise UnsupportedSource(DAMAGED) from None
+        return with_files(result, source, self.options)
 
     def _plain_text(self, source):
         import pypdfium2 as pdfium
@@ -459,7 +461,7 @@ class LayoutPdfConverter:
         if unreadable:
             warnings.append(f"PDF page(s) {', '.join(map(str, unreadable))} could not be loaded and were left out.")
         if not sections:
-            warnings.append("No text was found in this file.")
+            warnings.append(NO_TEXT)
         return ConversionResult(source, "pdf", _finish("\n\n".join(sections)), tuple(warnings))
 
     @staticmethod
@@ -474,7 +476,7 @@ class LayoutPdfConverter:
             for _top, _left, item in group:
                 content = (item["text"] if isinstance(item, dict) else item if isinstance(item, str)
                            else " ".join(cell.text for row in item.rows for cell in row))
-                produced.update(word.lower() for word in _WORD.findall(content))
+                produced.update(word.lower() for word in _WORD.findall(_MARKS.sub("", content)))
         # Both readers can mis-decode a font; switch only when the layout output is
         # short of words, not merely different from PDFium's.
         if (len(expected) < 10 and produced) or 2 * len(expected & produced) >= len(expected) or 2 * len(produced) >= len(expected):
@@ -706,7 +708,7 @@ class LayoutPdfConverter:
             pdfium_document = pdfium.PdfDocument(str(source))
         except pdfium.PdfiumError:
             pdfium_document = None
-        with pdfplumber.open(unlocked(source, pdfium_document)) as document:
+        with pdfplumber.open(readable(source, pdfium_document)) as document:
             for number, page in enumerate(document.pages, 1):
                 if number > self.options.max_pdf_pages:
                     raise ValueError("PDF exceeds max_pdf_pages")
@@ -834,7 +836,7 @@ class LayoutPdfConverter:
                 "is too old for it. They are kept as pictures; close other programs and convert again."
             )
         if not sizes:
-            warnings.append("No text was found in this file.")
+            warnings.append(NO_TEXT)
         if counts["two_column_pages"]:
             warnings.append(
                 f"{counts['two_column_pages']} page(s) have several columns. Check that their text is in the right order."

@@ -41,7 +41,7 @@ def _reader(kind):
 def _check_pdf(source, options, password, folder):
     """The PDF to parse: the file itself, or an unlocked copy in the private folder when the user gave the password.
 
-    With a note that names the files attached to it.
+    With a note when it shows nothing but in Acrobat.
     """
     import pypdfium2
     from ..converters.office_package import WRONG_PASSWORD
@@ -61,25 +61,13 @@ def _check_pdf(source, options, password, folder):
         if password:
             source = folder / "unlocked.pdf"
             document.save(str(source), flags=pypdfium2.raw.FPDF_REMOVE_SECURITY)
-        return source, _attached(document) + ([_XFA] if document.get_formtype() == pypdfium2.raw.FORMTYPE_XFA_FULL else [])
+        return source, [_XFA] if document.get_formtype() == pypdfium2.raw.FORMTYPE_XFA_FULL else []
     finally:
         document.close()
 
 
 _XFA = ("This form draws its pages only in Adobe Acrobat (XFA), so its fields and text are missing here. "
         "Open it there, print it to a new PDF, and convert that.")
-
-
-def _attached(document):
-    """A note that names the files attached to a PDF, if there are any."""
-    names, count = [], document.count_attachments()
-    for index in range(min(count, 10)):
-        try:
-            names.append(re.split(r"[\\/]", document.get_attachment(index).get_name())[-1][:100] or "unnamed")
-        except RuntimeError:  # PDFium cannot read its entry
-            names.append("unnamed")
-    more = f" and {count - 10} more" if count > 10 else ""
-    return [f"Files attached to this PDF were not converted: {', '.join(names)}{more}."] if names else []
 
 
 def _parser(kind):
@@ -128,8 +116,8 @@ class _LazyConverter:
             if kind in ZIPPED:
                 check_archive(source, options)
             elif kind == ".pdf":
-                source, attached = _check_pdf(source, options, self.password, Path(folder))
-                notes += attached
+                source, unseen = _check_pdf(source, options, self.password, Path(folder))
+                notes += unseen
             try:
                 result = self._read(kind, source, Path(folder), options)
             except Exception as exc:

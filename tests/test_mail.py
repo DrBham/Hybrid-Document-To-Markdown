@@ -103,6 +103,12 @@ def test_attached_messages_and_reports(convert):
     assert "Messages nested more than 5 deep are not converted." in convert(deep)[1]
 
 
+def test_headings_of_an_attached_file_stand_below_its_name(convert):
+    page = b"Content-Type: text/html\nContent-Disposition: attachment; filename=plan.html\n\n<h1>Plan</h1><p>One<h2>Cost</h2><p>Two"
+    markdown, _ = convert(HEAD + parts(b"mixed", page))
+    assert markdown.rstrip().endswith("### plan.html\n\n#### Plan\n\nOne\n\n##### Cost\n\nTwo")
+
+
 def test_invitation(convert):
     calendar = (b"Content-Type: text/calendar; charset=utf-8\n\nBEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:Rapat\\, tim\n"
                 b"DTSTART;TZID=Asia/Jakarta:20250304T090000\nDTEND:20250304T030000Z\nLOCATION:Ruang\n  2\n"
