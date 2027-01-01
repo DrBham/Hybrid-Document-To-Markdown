@@ -19,6 +19,19 @@
 - Text recognition: more words are found in forms and receipts, above all between ruled lines, in lone digits, and in dark
   photos. Check boxes are recognized.
 
+Security, from a check of the new code:
+
+- A letter in a PDF font can stand for an empty line. In a table with merged cells, that ended the table for a Markdown
+  viewer, and text behind it could load a picture from the web. It now stays inside its cell.
+- Small PDF and Office files made to keep the app busy until it gave up, or to unpack gigabytes to the disk, stop at a
+  limit. The limits for attached files and for locked files inside others count for the whole document.
+- About one wrong password in 30,000 opened an old `.doc` or `.xls` file as unreadable text. It is now refused.
+
+Fixed:
+
+- An `.xls` workbook whose first sheet is hidden showed that sheet empty, without a note. It is now skipped with a note.
+- A damaged drawing, attached to a PDF or inside a document, no longer stops the whole file.
+
 Content in rare places of a file that was lost without a note, or came out wrong, is now kept:
 
 - PDF: signs of the Symbol, Wingdings, Webdings, and ZapfDingbats fonts, such as Greek letters, ticks, and boxes, come out

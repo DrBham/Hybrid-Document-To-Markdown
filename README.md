@@ -6,7 +6,7 @@
 
 A Windows desktop app that turns Word, PDF, Excel, PowerPoint, mail, scans, and other files into Markdown text, on your own computer.
 
-[![Tests](https://img.shields.io/badge/tests-1938%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
+[![Tests](https://img.shields.io/badge/tests-1944%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-testing)
 [![Python](https://img.shields.io/badge/python-3.13-3776AB?style=flat-square&logo=python&logoColor=white)](#-run-from-source)
 [![PySide6](https://img.shields.io/badge/PySide6-6.12-41CD52?style=flat-square&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![Release](https://img.shields.io/github/v/release/DrBham/Hybrid-Document-To-Markdown?include_prereleases&style=flat-square&color=B59A68)](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases)
@@ -319,7 +319,7 @@ python -m pytest -q
 Expected last line, with the time your computer needs:
 
 ```text
-1938 passed
+1944 passed
 ```
 
 The benchmark converts a generated set of files in fresh processes and exits with an error if any check fails:
@@ -355,6 +355,44 @@ Published releases are built by GitHub Actions instead. Versions follow [Semanti
 git tag v<version>
 git push origin v<version>
 ```
+
+</details>
+
+## 📊 Comparison with other converters
+
+The same files went through this app, [MarkItDown](https://github.com/microsoft/markitdown) 0.1.10, and [Pandoc](https://pandoc.org) 3.15 on one computer on 2027-01-01. Most of these files were also used to improve this app, so the numbers favor it. The 36 table pages in the fifth row were kept apart while the tables were improved for the next version.
+
+| Files | What counts | This app | MarkItDown | Pandoc |
+|---|---|:---:|:---:|:---:|
+| 231 PDF pages with columns | Text in the right order | 650 of 884 | 347 of 884 | ❌ |
+| 62 PDF pages with long, small text | Text found | 371 of 442 | 138 of 442 | ❌ |
+| 266 PDF pages | Page headers and footers left out | 249 of 753 | 289 of 753 | ❌ |
+| 188 PDF pages with tables | Values in the right cell | 776 of 1,020 | 202 of 1,020 | ❌ |
+| 36 of these, kept apart | Values in the right cell | 140 of 186 | 42 of 186 | ❌ |
+| 98 old scans | Text found, and in order | 78 of 456 | 0 of 456 | ❌ |
+| 150 Word 97-2003 files | Words kept | 98.7 % | ❌ | ❌ |
+| 150 PowerPoint 97-2003 files | Words kept | 97.0 % | ❌ | ❌ |
+| 150 Excel 97-2003 files | Words kept | 84.6 % | 81.6 % | ❌ |
+| 150 web pages | Words kept | 99.8 % | 97.4 % | 98.4 % |
+| 27 RTF files | Words kept | 95.0 % | 85.1 % | 77.2 % |
+
+❌ means that the program does not read this kind of file.
+
+The speed is close: 40 web pages took 1.8 s with this app, 1.2 s with MarkItDown, and 3.4 s with Pandoc. 20 PDF pages with columns took 3.5 s with this app and 4.7 s with MarkItDown.
+
+Choose another program when you need one of these:
+
+- **MarkItDown** is a Python library and a command, also for macOS and Linux. It reads audio, ZIP files, and workbooks over 1,000,000 cells, which this app refuses. With an AI service that you connect, it can read scans.
+- **Pandoc** is a command for Windows, macOS, and Linux. It reads more than 40 text formats, such as LaTeX and OpenDocument, and writes Word, HTML, and many others.
+
+<details>
+<summary>How this was measured</summary>
+
+- The PDF pages and their checks come from [olmOCR-bench](https://huggingface.co/datasets/allenai/olmOCR-bench), without its checks for formulas. This app keeps page headers and footers on purpose, so it scores low there.
+- "Words kept" is the share of the words in a file that are also in the Markdown, averaged over the files; a file that failed counts as 0. Numbers are not counted, and neither is text that a converter adds.
+- The words of the old Office and RTF files come from the text filters of Windows. For Excel they include names and hidden sheets, which this app leaves out with a note, so no program reaches 100 %.
+- MarkItDown ran without plugins and without an AI service. It reads the 27 RTF files as plain text, so their control codes are in the result. One Excel file was stopped after 150 seconds.
+- New Word, Excel, and PowerPoint files are not in the table: there were too few with a reference text to compare.
 
 </details>
 
