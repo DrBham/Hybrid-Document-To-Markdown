@@ -67,6 +67,12 @@ def number(row, column, value, style=0):
     return rec(0x203, pack("<HHHd", row, column, style, value))
 
 
+def test_a_hidden_first_sheet_is_skipped_with_a_word(tmp_path):
+    source = save(tmp_path / "a.xls", workbook([("Secret", 1, label(0, 0, 0)), ("Data", 0, label(0, 0, 1))], ["hidden", "Words"]))
+    result = convert(source)
+    assert result.markdown == "## Data\n\nWords\n" and result.warnings == ("Hidden worksheet skipped: Secret",)
+
+
 def test_xls_values_formats_links_notes_and_hidden_parts(tmp_path):
     url = "https://example.org/a".encode("utf-16-le") + b"\0\0"
     link = (pack("<4H", 1, 1, 0, 0) + bytes(16) + pack("<II", 2, 3)

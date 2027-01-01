@@ -208,6 +208,8 @@ def _write(book, path):
         pages.append((page, name))
         if sheet.state != VISIBLE:
             page.hide() if sheet.state == HIDDEN else page.very_hidden()
+    if first := next((page for (page, _name), sheet in zip(pages, book.sheets) if sheet.state == VISIBLE), None):
+        first.activate()  # else XlsxWriter shows the first of all, also when it is hidden
     # shortcut: private; define_name() refuses names that other programs write.
     output.defined_names += [[_CONTROL.sub("", name), -1, _CONTROL.sub("", text), False] for name, text in book.defined.items()]
     for page, name in pages:
