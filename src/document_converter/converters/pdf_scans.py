@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from io import BytesIO
+import math
 import re
 
 from ..core import progress
@@ -69,7 +70,11 @@ def read_scan(page, document, index, counts):
     # Pieces of one row get one box: a label and its value in another size stay on one line.
     tall: dict[tuple, float] = {}
     for line in reading.lines:
-        tall[line.direction, line.baseline] = min(line.size, tall.get((line.direction, line.baseline), line.size))
+        # It does not reach over the base line above it: two rows that stand close would be mixed.
+        room = min((line.baseline - other.baseline for other in reading.lines if other.direction == line.direction == 0
+                    and line.baseline - other.baseline > 0.3 * line.size and other.glyphs[0][1] < line.glyphs[-1][2]
+                    and line.glyphs[0][1] < other.glyphs[-1][2]), default=math.inf)
+        tall[line.direction, line.baseline] = min(line.size, room / 0.8, tall.get((line.direction, line.baseline), line.size))
     chars = [char for line in reading.lines for char in _characters(line, tall[line.direction, line.baseline], zoom / scale, left, top, page)
              # A stamp in the text layer stays as it is.
              if not any(c["x0"] - 2 < (char["x0"] + char["x1"]) / 2 < c["x1"] + 2

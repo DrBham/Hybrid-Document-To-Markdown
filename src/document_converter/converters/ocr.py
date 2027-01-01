@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import statistics
 import sys
+import unicodedata
 
 from PIL import Image, ImageChops, ImageFilter
 
@@ -113,6 +114,11 @@ def _above(picture, limit):
     return picture.point([255 * (value > limit) for value in range(256)])
 
 
+def _share(mask):
+    """How much of a mask is set, from 0 to 1."""
+    return mask.histogram()[255] / (mask.width * mask.height)
+
+
 def _parts(mask, run=rb"\xff+"):
     """The connected parts of a mask, each as a list of its horizontal runs (row, start, end)."""
     stride = mask.width + 1  # an empty column at the end keeps the rows apart
@@ -140,6 +146,11 @@ def _parts(mask, run=rb"\xff+"):
     for index, run in enumerate(runs):
         parts[root(index)].append(run)
     return list(parts.values())
+
+
+def _bounds(part):
+    """Left, right, top and bottom of a part."""
+    return min(run[1] for run in part), max(run[2] for run in part), part[0][0], part[-1][0] + 1
 
 
 def _hull(points):
@@ -201,14 +212,35 @@ def _detect(picture):
     long = [(box.angle, max(box.width, box.height)) for box, _hull in found
             if max(box.width, box.height) > 5 * min(box.width, box.height)]
     skew = _weighted_median(long) if long else 0.0
-    boxes = []
-    for box, hull in found:
-        if max(box.width, box.height) <= 5 * min(box.width, box.height):
-            box = _extent(hull, skew)
-        grow = 1.6 * box.width * box.height / (2 * (box.width + box.height))
-        boxes.append(_Box(box.x * x_scale, box.y * y_scale, (box.width + 2 * grow) * x_scale,
-                          (box.height + 2 * grow) * y_scale, box.angle))
-    return boxes, skew
+    found = [box if max(box.width, box.height) > 5 * min(box.width, box.height) else _extent(hull, skew) for box, hull in found]
+    return [_Box(box.x * x_scale, box.y * y_scale, box.width * x_scale, box.height * y_scale, box.angle) for box in _grown(found)], skew
+
+
+def _grown(boxes):
+    """The boxes of whole letters: the finder marks the core of a line only. None grows into its neighbour in the row."""
+    grow = [1.6 * box.width * box.height / (2 * (box.width + box.height)) for box in boxes]
+    before, after = grow[:], grow[:]
+    order = sorted(range(len(boxes)), key=lambda index: boxes[index].y)
+    for place, index in enumerate(order):
+        box = boxes[index]
+        cos, sin = math.cos(box.angle), math.sin(box.angle)
+        for other in order[place + 1:]:
+            x, y = boxes[other].x - box.x, boxes[other].y - box.y
+            if y > box.width + box.height:
+                break
+            if abs(cos * y - sin * x) > 0.5 * min(box.height, boxes[other].height):
+                continue
+            if max(box.width / box.height, boxes[other].width / boxes[other].height) < 0.6:
+                continue  # two lines that run upwards
+            left, right = (index, other) if x > 0 else (other, index)
+            room = max(0.0, abs(cos * x + sin * y) - (box.width + boxes[other].width) / 2) / 2
+            after[left], before[right] = min(after[left], room), min(before[right], room)
+    grown = []
+    for box, more, start, end in zip(boxes, grow, before, after):
+        shift = (end - start) / 2
+        grown.append(_Box(box.x + shift * math.cos(box.angle), box.y + shift * math.sin(box.angle),
+                          box.width + start + end, box.height + 2 * more, box.angle))
+    return grown
 
 
 def _weighted_median(pairs):
@@ -245,15 +277,46 @@ def _cut(picture, box):
 _STREET = re.compile(r"\bJI(?=\.)")
 _FIRST = re.compile(r"\bl(?!hes?\b|ze|j[eu])(?=[bcdfghjkmnpqrstvwxz][a-z]*[aeiou])")  # not "lbs", "lfd."; "lhe", "lze", "ljudi" are words
 _INSIDE = re.compile(r"(?<=[aeiou])I(?=[aeiou])")  # not "LinkedIn", "McIlroy", "userId", or "by Ibn" without its space
+# The same between letters and digits. A digit gives way to a letter only where the reader was not sure of it: "B1G1F" is a code.
+# "2oo6" and "6o.ooo" are numbers; "3O2" is oxygen and "25o" an angle.
+_NUMBER = re.compile(r"(?<![^\W_])(?!(?:\d+O\d|\d{1,3}o)(?![^\W_]|[.,][\doO]))\d[\doO]*(?:[.,][\doO]+)*(?![^\W_])")
+_ONE = re.compile(r"(?<![^\W\d_])l(?=[.,]?\d{2,}(?![^\W\d_])| of \d)")  # "l662", "Page l of 3"; not "l10n"
+_DOLLAR = re.compile(r"(?<![^\W_])S(?=\d{1,3}(?:,\d{3})+(?!\d))")  # "S250,000"
+_UNSURE = [(re.compile(r"(?<![^\W_])0?(?:[^\W\d_]0?){2,}(?![^\W_])"), "0", "O"),  # "CHICAG0", "0UT"
+           (re.compile(r"(?:[a-z]{2}|\bm)1(?!\d)|(?<![^\W_])1(?=bs?\b)"), "1", "l"),  # "wil1", "5 m1", "12 1bs"; not "x1"
+           (re.compile(r"(?<![a-z\d])1(?=[A-Z])"), "1", "I")]  # "SPEC1F1CATION"
 
 
-def _look_alikes(text):
+def _look_alikes(text, chances=()):
     text = _STREET.sub("Jl", text)
-    return _INSIDE.sub("l", _FIRST.sub("I", text))
+    text = _INSIDE.sub("l", _FIRST.sub("I", text))
+    text = _DOLLAR.sub("$", _ONE.sub("1", text))
+    text = _NUMBER.sub(lambda number: re.sub("[oO]", "0", number[0]) if sum(map(str.isalnum, number[0])) > 2 else number[0], text)
+    for pattern, digit, letter in _UNSURE if chances else ():
+        for found in pattern.finditer(text):
+            for place in range(*found.span()):
+                if text[place] == digit and chances[place] < SURE:
+                    small = letter == "O" and any(map(str.islower, text[max(0, place - 1):place + 2]))
+                    text = text[:place] + (letter.lower() if small else letter) + text[place + 1:]
+    return text
+
+
+def _plain(character):
+    """The letter below an accent; None for what has none."""
+    letter = "i" if character == "\u0131" else unicodedata.normalize("NFD", character)[0]
+    return letter if letter != character and letter.isascii() and letter.isalpha() else None
+
+
+def _without_stray_accents(readings):
+    """Dirt over a letter reads as an unsure accent: taken away where a page has hardly any accents, and few of them are sure."""
+    accents = [mark[2] >= SURE for marks, _confidence in readings for mark in marks if _plain(mark[0])]
+    if 2 * sum(accents) >= len(accents) or 100 * len(accents) > sum(len(marks) for marks, _confidence in readings):
+        return readings
+    return [([(mark[2] < SURE and _plain(mark[0]) or mark[0], *mark[1:]) for mark in marks], confidence) for marks, confidence in readings]
 
 
 def _recognize(line):
-    """([(character, x)], confidence) of a cut line."""
+    """([(character, x, chance)], confidence) of a cut line."""
     (best, steps), (chances, _steps) = _run(_reader(), line)
     alphabet, width = _alphabet(), line.width / steps
     text, centres, sure, place = [], [], [], 0
@@ -268,8 +331,8 @@ def _recognize(line):
         return [], 0.0
     if not _CJK.search("".join(text)):
         text = [character.translate(_WIDE) for character in text]
-        text = _look_alikes("".join(text)) if all(len(character) == 1 for character in text) else text
-    return list(zip(text, centres)), statistics.fmean(sure)
+        text = _look_alikes("".join(text), sure) if all(len(character) == 1 for character in text) else text
+    return list(zip(text, centres, sure)), statistics.fmean(sure)
 
 
 def _read_lines(picture, boxes, known=()):
@@ -293,6 +356,9 @@ def _row_counts(mask):
     return [data.count(255, start, start + width) for start in range(0, len(data), width)]
 
 
+_LONG, _LONG_AT_EDGE = (re.compile(rb"\xff{%d,}" % length) for length in (LINE_HEIGHT, LINE_HEIGHT // 3))
+
+
 def _ink(line):
     """Mask of the strokes in a cut line, without the rules around the text."""
     gray = line.convert("L")
@@ -305,6 +371,10 @@ def _ink(line):
     paper.putdata([_level(gray.crop((x, y, min(x + 32, width), y + 16)), 0.8) for y in range(0, height, 16) for x in range(0, width, 32)])
     away = ImageChops.subtract(paper.resize(line.size, Image.Resampling.BILINEAR), gray)
     mask = _above(away, max(16, 0.4 * _level(away, 0.99)))
+    # No letter has a stroke this long: a rule that runs a little down or up through the line, and its rest at the edge.
+    data, edge = mask.tobytes(), height // 8 * width
+    parts = (_LONG_AT_EDGE, data[:edge]), (_LONG, data[edge:-edge]), (_LONG_AT_EDGE, data[-edge:])
+    mask = Image.frombytes("L", mask.size, b"".join(long.sub(lambda run: bytes(len(run[0])), part) for long, part in parts))
     share = [count / width for count in _row_counts(mask)]
     rules = [part > 0.75 for part in share]
     rules = [rule or above and part > 0.4 for rule, above, part in zip(rules, [False, *rules], share)]
@@ -321,19 +391,21 @@ def _ink(line):
 def _measure(line, marks):
     """Place the characters of a line by its ink; returns glyphs, base line, two font sizes and the stroke width in its pixels."""
     mask = _ink(line)
-    columns = bytes(mask.getprojection()[0])
+    # All letters have ink at the height of the small ones; a rule or the next line has it above or below.
+    top, bottom = _core(_row_counts(mask)) or (0, mask.height)
+    columns = bytes(mask.crop((0, top, mask.width, bottom)).getprojection()[0])
     start, end = (columns.find(1), columns.rfind(1) + 1) if 1 in columns else (0, line.width)
     words, word = [], []
-    for character, x in marks:
-        if character.isspace():
+    for mark in marks:
+        if mark[0].isspace():
             if word:
                 words.append(word)
             word = []
         else:
-            word.append((character, x))
+            word.append(mark)
     if word:
         words.append(word)
-    words = _part_words(words, columns)
+    words = _part_words(words, bytes(mask.getprojection()[0]))
     glyphs, left = [], min(start, words[0][0][1])
     for index, word in enumerate(words):
         if index + 1 < len(words):
@@ -353,20 +425,29 @@ def _measure(line, marks):
 
 
 def _part_words(words, columns):
-    """Part words at white as wide as the spaces of the line: the reader misses some beside brackets and commas."""
+    """Part words at white as wide as the spaces of the line: the reader misses some beside brackets, commas and values."""
     def white(before, after):
         start, end = _gap(columns, before[1], after[1])
         return end - start
 
     spaces = [white(a[-1], b[0]) for a, b in zip(words, words[1:])]
-    if len(spaces) < 2:
-        return words
-    least = max(0.6 * statistics.median(spaces), LINE_HEIGHT / 10)
+    least = max(0.6 * statistics.median(spaces), LINE_HEIGHT / 10) if len(spaces) > 1 else math.inf
+    close = [white(a, b) for word in words for a, b in zip(word, word[1:]) if a[0].isalnum() and b[0].isalnum()]
+    wide = 3 * max(1, statistics.median(close)) if close else math.inf
+
+    def apart(before, after):
+        pair = before[0] + after[0]
+        if re.match(r"[,;:)\]][^\W\d]|[^\W\d][(\[]", pair):
+            return white(before, after) >= least
+        # A label and what stands in its field, far from it: "DATE3/23/91", "yesX". A new kind of sign makes it surer.
+        new = before[0].isdigit() != after[0].isdigit() or before[0].islower() and after[0].isupper()
+        return pair.isalnum() and white(before, after) >= max(wide, LINE_HEIGHT * (0.18 if new else 0.4))
+
     parted = []
     for word in words:
         parted.append(word[:1])
         for before, after in zip(word, word[1:]):
-            if re.match(r"[,;:)\]][^\W\d]|[^\W\d][(\[]", before[0] + after[0]) and white(before, after) >= least:
+            if apart(before, after):
                 parted.append([])
             parted[-1].append(after)
     return parted
@@ -382,13 +463,19 @@ def _gap(columns, left, right):
     return low + widest.start(), low + widest.end()
 
 
+def _core(rows):
+    """First and last row (exclusive) of the small letters, where most ink is; None without ink."""
+    least = 0.4 * sorted(rows)[-3]
+    core = [row for row, count in enumerate(rows) if count >= least]
+    return (core[0], core[-1] + 1) if any(rows) else None
+
+
 def _type_size(mask, text):
     """Base line, font size and core size of a line, from the rows its ink covers and the letters it holds."""
     rows = _row_counts(mask)
     if not any(rows):
         return LINE_HEIGHT * 0.75, LINE_HEIGHT * 0.65, LINE_HEIGHT * 0.65
-    core = [row for row, count in enumerate(rows) if count >= 0.4 * sorted(rows)[-3]]
-    top, bottom = core[0], core[-1] + 1
+    top, bottom = _core(rows)
     letters = [c for c in text if c.isalnum()]
     high = 2 * sum(not re.match(r"[^\W\dA-Zbdfhklt_]", c) for c in letters) > len(letters)
     small = (bottom - top) / (0.7 if high else 0.48)
@@ -409,6 +496,9 @@ def _type_size(mask, text):
 def read(picture) -> Reading:
     """Find and read the text lines and the drawn rules of a picture, turned upright."""
     picture = picture if picture.mode in {"L", "RGB"} else picture.convert("RGB")
+    light = _level(picture.convert("L"), 0.999)
+    if light < 170:  # a photo taken in the dark: its paper is grey, and the finder misses most of it
+        picture = picture.point([min(255, value * 255 // max(64, light)) for value in range(256)] * len(picture.getbands()))
     boxes, skew = _detect(picture)
     turned = 0
     tall = sum(box.height for box in boxes if box.height > 1.5 * box.width)
@@ -428,11 +518,61 @@ def read(picture) -> Reading:
                 width, height, turned = *picture.size, turned + 180
                 picture, known = picture.transpose(Image.Transpose.ROTATE_180), {}
                 boxes = [_Box(width - box.x, height - box.y, box.width, box.height, box.angle) for box in boxes]
-    lines = _without_stray_signs(_lines(picture, boxes, skew, known))
+    dark, ratio = _dark(picture, skew)
+    boxes, lone = _with_lone_signs(picture, boxes, skew, dark, ratio)
+    lines = _without_stray_signs(_lines(picture, boxes, skew, known | lone))
     _settle(lines)
     _mark_bold(lines)
-    rules = [rule for rule in _rules(picture, skew) if not _is_stroke(rule, lines)]
+    _write_check_boxes(lines, picture, skew, dark, ratio)
+    rules = [rule for rule in _rules(dark, ratio) if not _is_stroke(rule, lines)]
     return Reading(lines, rules, *picture.size, turned, _is_unread(boxes, lines))
+
+
+def _with_lone_signs(picture, boxes, skew, dark, ratio):
+    """Add the digits and crosses that stand alone in a row: the finder misses some, or takes a column of them for one line.
+
+    Returns the boxes, and the new ones read, by id.
+    """
+    usual = statistics.median([box.height for box in boxes if box.width > 2 * box.height] or [0]) * ratio
+    free, rows, tall = dark.copy(), [], []
+    for box in boxes:
+        x, y = _turned(box.x, box.y, picture, skew)
+        place = tuple(round(side * ratio) for side in (x - box.width / 2, y - box.height / 2, x + box.width / 2, y + box.height / 2))
+        if box.height > max(1.5 * box.width, 1.6 * usual / ratio):
+            tall.append((box, place))
+            continue
+        if box.width > box.height:
+            rows.append((y * ratio, box.height * ratio))
+        free.paste(0, place)
+    free = free.filter(ImageFilter.MaxFilter(3))  # joins the pieces of a faint digit
+    if not rows or free.tobytes().count(b"\0\xff") > 50_000:  # the grain of a photo
+        return boxes, {}
+    parts = []  # (the tall box that holds it, its own box), or None for these
+    for part in _parts(free):
+        left, right, top, bottom = _bounds(part)
+        height, x, y = bottom - top, (left + right) / 2, (top + bottom) / 2
+        if height < 0.3 * usual:
+            continue
+        column = next((box for box, (x0, y0, x1, y1) in tall if x0 <= x < x1 and y0 <= y < y1), None)
+        size = max((size for level, size in rows if abs(level - y) < 0.25 * size and 0.5 * size < height < 1.05 * size), default=column and usual)
+        around = free.crop((round(left - 0.6 * height), top, round(right + 0.6 * height), bottom)).histogram()[255]
+        alone = size and right - left <= height < 1.1 * size and around < 1.1 * sum(end - start for _row, start, end in part)
+        parts.append((column, alone and _Box(*_turned(x / ratio, y / ratio, picture, -skew), (right - left + 0.6 * size) / ratio, size / ratio, skew)))
+    signs = [sign for _column, sign in parts if sign]
+    lone = {id(sign): (cut, reading) for sign, cut, reading in zip(signs, *_read_lines(picture, signs))
+            if reading[1] > 0.98 and re.fullmatch(r"[\dxX]+", "".join(mark[0] for mark in reading[0]))}
+    gone = set()
+    for box, _place in tall:
+        held = {id(sign) for column, sign in parts if column is box}
+        gone |= {id(box)} if len(held) > 1 and held <= lone.keys() else held  # a column of signs, or a line that runs upwards
+    return [box for box in boxes + [sign for sign in signs if id(sign) in lone] if id(box) not in gone], lone
+
+
+def _turned(x, y, picture, angle):
+    """A place after the page is turned by an angle around its centre."""
+    x, y = x - picture.width / 2, y - picture.height / 2
+    cos, sin = math.cos(angle), math.sin(angle)
+    return picture.width / 2 + cos * x + sin * y, picture.height / 2 - sin * x + cos * y
 
 
 def _without_stray_signs(lines):
@@ -463,20 +603,19 @@ def _lines(picture, boxes, skew, known):
     usual = statistics.median([box.height for box in boxes if box.width > 2 * box.height] or [0])
     upright = [box for box in boxes if box.height <= max(1.5 * box.width, 1.6 * usual)]
     cuts, readings = _read_lines(picture, upright, known)
+    readings = _without_stray_accents(readings)
     lines, bullets = [], []
-    centre_x, centre_y = picture.width / 2, picture.height / 2
-    cos, sin = math.cos(skew), math.sin(skew)
-
-    def level(box):
-        x, y = box.x - centre_x, box.y - centre_y
-        return centre_x + cos * x + sin * y, centre_y - sin * x + cos * y
-
     margins = _pool().map(lambda box: _cut(picture, _beside(box)), upright)
     for box, cut, margin, (marks, confidence) in zip(upright, cuts, margins, readings):
-        if confidence < MIN_CONFIDENCE or not "".join(mark[0] for mark in marks).strip():
+        text = "".join(mark[0] for mark in marks)
+        if confidence < MIN_CONFIDENCE or not text.strip():
+            continue
+        # A speck: no letter is this small beside the others. A dash is, and so is a sign the reader is sure of.
+        least = 0.98 if box.height < 0.45 * usual else SURE if box.height < 0.6 * usual else 0
+        if confidence < least and 0 < sum(map(str.isalnum, text.replace("\u4e00", "-"))) < 4:
             continue
         glyphs, baseline, size, core, stroke = _measure(cut, marks)
-        x, y = level(box)
+        x, y = _turned(box.x, box.y, picture, skew)
         left, along, down = x - box.width / 2, box.width / cut.width, box.height / LINE_HEIGHT
         glyphs = [(c, left + a * along, left + b * along) for c, a, b in glyphs]
         bullet = _bullet(margin, cut, marks[0][1], baseline, size) if glyphs[0][0].isalnum() else None
@@ -502,7 +641,7 @@ def _lines(picture, boxes, skew, known):
         if confidence < 0.8 or len(text) < 3:
             continue
         glyphs, baseline, size, core, stroke = _measure(cut, marks)
-        x, y = level(box)
+        x, y = _turned(box.x, box.y, picture, skew)
         along, down = box.height / cut.width, box.width / LINE_HEIGHT
         if way == 0:  # upwards
             start, base = y + box.height / 2, x - box.width / 2 + baseline * down
@@ -511,6 +650,9 @@ def _lines(picture, boxes, skew, known):
             start, base = y - box.height / 2, x + box.width / 2 - baseline * down
             glyphs = [(c, start + a * along, start + b * along) for c, a, b in glyphs]
         lines.append(Line(glyphs, base, size * down, core * down, stroke * along, confidence, 1 if way == 0 else -1))
+    for line in lines:  # a letter cut by the edge of the picture has its middle outside: the layout would leave it out
+        edge = picture.height if line.direction else picture.width
+        line.glyphs[:] = [(sign, min(max(0, start), edge), min(max(0, end), edge)) for sign, start, end in line.glyphs]
     return lines
 
 
@@ -636,6 +778,84 @@ def _mark_bold(lines):
             line.bold, line.size = False, line.size if line.size > 2 * body else body
 
 
+_SQUARES = "\u25a1\u25fb\u2610\u2611\u2612"  # what the reader takes a drawn box for
+_SQUARE_WORDS = "\u53e3\u56de\u56db"  # and these, but in a Chinese text they are words
+
+
+def _write_check_boxes(lines, picture, skew, dark, ratio):
+    """Write the drawn boxes beside a text as \u2610 or \u2611: the reader leaves most of them out."""
+    if not lines or dark.tobytes().count(b"\0\xff") > 300_000:  # no page of text has as many strokes: the grain of a photo
+        return
+    squares = _SQUARES if any(len(set(_CJK.findall(line.text))) > 2 for line in lines) else _SQUARES + _SQUARE_WORDS
+    size, found = body_size(lines) * ratio, []
+    for part in _parts(dark):
+        left, right, top, bottom = _bounds(part)
+        width, height = right - left, bottom - top
+        if not (0.6 * size < height < 1.8 * size and 0.75 * height < width < 1.33 * height and min(width, height) > 6):
+            continue
+        box = dark.crop((left, top, right, bottom))
+        edge, sides = max(2, min(width, height) // 5), []
+        for counts, length in ((_row_counts(box), width), (_row_counts(box.transpose(Image.Transpose.TRANSPOSE)), height)):
+            sides += max(counts[:edge]) / length, max(counts[-edge:]) / length
+        if min(sides) > 0.85:  # letters have a side that is open, round or short
+            found.append((left / ratio, right / ratio, (top + bottom) / 2 / ratio, height / ratio))
+    if len(found) > 1000:
+        return  # a pattern
+    for left, right, y, height in found:
+        width = right - left
+        if any(0 < abs(other - left) < 2 * width and abs(level - y) < width / 2 for other, _right, level, _height in found):
+            continue  # side by side they are the places of single letters, or stand for letters that a font lacks
+        place = _turned((left + right) / 2, y, picture, -skew)
+        box = _cut(picture, _Box(*place, width, height, skew)).convert("L")
+        mark = _above(ImageChops.invert(box), 255 - (_level(box, 0.1) + _level(box, 0.95)) / 2)
+        whole, middle = (_share(mark.crop((side, side, mark.width - side, mark.height - side))) for side in (LINE_HEIGHT // 5, LINE_HEIGHT // 3))
+        if whole < 0.65 and not 0.05 < middle < 0.1:  # not a full square, and no speck that leaves the answer open
+            inner = _Box(*place, 0.8 * width, 0.8 * height, skew)
+            _write_sign(lines, lambda: "\u2610" if middle < 0.1 else _letter_in(picture, inner) or "\u2611", left, right, y, squares)
+
+
+def _letter_in(picture, box):
+    """The letter or digit that stands in a drawn box, as in the list of answers of a test; None for a tick or a cross."""
+    marks, confidence = _recognize(_cut(picture, box))
+    text = "".join(mark[0] for mark in marks)
+    return text if confidence > 0.98 and re.fullmatch(r"[^\W_kKvVxXyY]", text) and not _CJK.match(text) else None
+
+
+def _write_sign(lines, sign, left, right, y, squares=_SQUARES):
+    """Give a sign its place in the nearest line of its row, unless a letter of a word stands there."""
+    def away(line):
+        return max(line.glyphs[0][1] - right, left - line.glyphs[-1][2])
+
+    line = min((line for line in lines if not line.direction and line.baseline - line.size < y < line.baseline + 0.3 * line.size),
+               key=away, default=None)
+    if line is None:
+        return
+    if away(line) > 3 * line.size:  # the answers of a question stand in columns of their own
+        lines.append(Line([(sign(), left, right)], line.baseline, line.size, line.core, line.stroke, 1.0))
+        return
+    middle = (left + right) / 2
+    place = next((index for index, glyph in enumerate(line.glyphs) if middle < glyph[2]), len(line.glyphs))
+    before, after = line.glyphs[:place], line.glyphs[place:]
+    if after and after[0][1] <= middle:
+        character, start, end = after.pop(0)
+        first, last = not before or before[-1][0] == " ", not after or after[0][0] == " "
+        if character == " " or character in squares or character in "xX" and first and last:
+            pass  # the sign takes its place
+        elif first and end - right > 0.4 * line.size:  # the place of a letter reaches over what stands beside it
+            after.insert(0, (character, start, end))
+        elif last and left - start > (0.3 if character.isalnum() else 0.1) * line.size:
+            before.append((character, start, left - 0.05 * line.size))
+        else:
+            return
+    if before and before[-1][0] != " ":
+        before.append((" ", before[-1][2], left))
+    if after and after[0][0] != " ":
+        character, start, end = after[0]
+        start = min(max(start, right + 0.2 * line.size), end)
+        after[:1] = [(" ", right, start), (character, start, end)]
+    line.glyphs[:] = [*before, (sign(), left, right), *after]
+
+
 def _is_stroke(rule, lines):
     """True for an underline and for letters that look like a rule."""
     x0, y0, x1, y1 = rule
@@ -653,18 +873,23 @@ def _is_stroke(rule, lines):
     return False
 
 
-def _rules(picture, skew):
-    """The straight horizontal and vertical lines of the picture, as (x0, y0, x1, y1)."""
+def _dark(picture, skew):
+    """Mask of what is darker than the paper around it, set level, and its scale."""
     ratio = min(1.0, DETECTION_SIDE / max(picture.size))
     gray = picture.convert("L").resize((max(1, round(picture.width * ratio)), max(1, round(picture.height * ratio))),
                                        Image.Resampling.BOX)
     if abs(skew) > 0.001:
         gray = gray.rotate(math.degrees(skew), Image.Resampling.BILINEAR, fillcolor=255)
-    dark = _above(ImageChops.subtract(gray.filter(ImageFilter.BoxBlur(12)), gray), 28)
+    return _above(ImageChops.subtract(gray.filter(ImageFilter.BoxBlur(12)), gray), 28), ratio
+
+
+def _rules(dark, ratio):
+    """The straight horizontal and vertical lines of the picture, as (x0, y0, x1, y1)."""
     found = []
-    shortest = max(20, round(0.03 * max(gray.size)))
+    shortest = max(20, round(0.03 * max(dark.size)))
     for mask, flat in ((dark, True), (dark.transpose(Image.Transpose.TRANSPOSE), False)):
         width, height = mask.size
+        pieces = []
 
         def moved(picture, x, y):
             return picture.crop((x, y, x + width, y + height))
@@ -684,6 +909,14 @@ def _rules(picture, skew):
             if any(data.count(255, row * width + x0, row * width + x1) > 0.35 * (x1 - x0)
                    for row in (top - 3, bottom + 3) if 0 <= row < height):
                 continue  # the edge of something, or strokes of letters
-            y = (top + bottom) / 2 / ratio
-            found.append((x0 / ratio, y, x1 / ratio, y) if flat else (y, x0 / ratio, y, x1 / ratio))
-    return found
+            pieces.append([x0, x1, (top + bottom) / 2])
+        ends = {}  # the last rule of every row
+        for x0, x1, y in sorted(pieces):  # dirt and folds break a rule, and a table with a broken rule loses its cells
+            rule = next((ends[row] for row in range(int(y) - 2, int(y) + 3) if row in ends and x0 - ends[row][1] < 12), None)
+            if rule:
+                rule[1] = max(rule[1], x1)
+            else:
+                rule = [x0, x1, y]
+                found.append((rule, flat))
+            ends[int(y)] = rule
+    return [(x0 / ratio, y / ratio, x1 / ratio, y / ratio) if flat else (y / ratio, x0 / ratio, y / ratio, x1 / ratio) for (x0, x1, y), flat in found]

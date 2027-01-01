@@ -237,8 +237,13 @@ def test_the_release_installs_only_packages_whose_hash_is_known():
 
 def test_letters_that_look_alike_are_only_changed_where_no_word_has_them():
     assert _look_alikes("JI. MiIik lbu di lndonesia") == "Jl. Milik Ibu di Indonesia"
-    for word in ("LinkedIn", "McIlroy", "MacIver", "clientId", "byIbn", "lbs", "ltr", "lhe", "ljudi"):
+    for word in ("LinkedIn", "McIlroy", "MacIver", "clientId", "byIbn", "lbs", "ltr", "lhe", "ljudi", "l10n", "1o", "S2 2024", "o.k.", "3O2", "25o"):
         assert _look_alikes(word) == word
+    assert _look_alikes("2oo6 20O 6o.ooo 92l26 l662. Page l of 3 S250,000") == "2006 200 60.000 92126 1662. Page 1 of 3 $250,000"
+    # A digit is a letter only where the reader was not sure of it.
+    for text, meant in (("CHICAG0 0UT L0g", "CHICAGO OUT Log"), ("wil1 12 1bs", "will 12 lbs"), ("SPEC1F1CATION C0NTR0L", "SPECIFICATION CONTROL"),
+                        ("1st 20 LD50 A1 x1", "1st 20 LD50 A1 x1")):
+        assert _look_alikes(text, [0.6] * len(text)) == meant and _look_alikes(text, [0.99] * len(text)) == text
 
 
 def test_a_layer_that_is_off_is_noticed_over_a_picture_too(tmp_path):

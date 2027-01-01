@@ -1,5 +1,6 @@
 """Scanned PDF pages and picture files: pages are drawn here, so no scan is kept in the repository."""
 from io import BytesIO
+import re
 import subprocess
 import sys
 
@@ -235,3 +236,219 @@ def test_a_signature_is_no_heading():
     _mark_bold([*lines, title, signature])
     assert title.size == 40 and title.bold
     assert signature.size == 12 and not signature.bold
+
+
+def test_words_on_ruled_lines_stay_apart(tmp_path):
+    rows = ["Semua peserta mencari tenda yang sudah", "dipasang di dekat area parkir dan", "meminta tempat duduk tambahan"]
+    page = Image.new("RGB", (850, 500), "white")
+    draw = ImageDraw.Draw(page)
+    for number, row in enumerate(rows):
+        x = 60
+        for word in row.split():
+            draw.text((x, 100 + 30 * number), word, fill="black", font=_font(20))
+            x += draw.textlength(word, font=_font(20)) + 14
+        draw.line((50, 127 + 30 * number, 800, 127 + 30 * number), fill="black", width=2)
+    page.rotate(0.8, Image.Resampling.BICUBIC, fillcolor="white").save(tmp_path / "form.png")
+    markdown = _convert(tmp_path / "form.png").markdown.split("![")[0]
+    assert re.findall(r"\w+", markdown) == " ".join(rows).split()
+
+
+def test_a_value_far_from_its_label_is_a_word_of_its_own():
+    from document_converter.converters.ocr import _part_words
+
+    def parted(text, far):
+        marks, columns = [], b""
+        for index, character in enumerate(text):
+            columns += bytes(far if index == text.index("|") + 1 else 3) + b"\xff" * 15 if character != "|" else b""
+            if character != "|":
+                marks.append((character, len(columns) - 7))
+        return ["".join(mark[0] for mark in word) for word in _part_words([marks], columns)]
+
+    assert parted("yes|X", 40) == ["yes", "X"] and parted("DATE|3", 14) == ["DATE", "3"]
+    assert parted("we|ll", 12) == ["well"] and parted("LD|50", 5) == ["LD50"]
+
+
+def _written(draw, x, y, text, size=24, **options):
+    draw.text((x, y), text, fill="black", font=_font(size), **options)
+
+
+def test_digits_the_finder_misses_are_read(monkeypatch):
+    from document_converter.converters import ocr
+
+    page = Image.new("L", (700, 420), "white")
+    draw = ImageDraw.Draw(page)
+    for row, name in enumerate(("Nasi goreng ayam", "Es teh manis besar", "Kerupuk udang putih", "Air mineral dingin")):
+        _written(draw, 60, 60 + 60 * row, str(row + 1))
+        _written(draw, 200, 60 + 60 * row, name)
+    _written(draw, 560, 300, "l")  # stands beside no text
+    found, skew = ocr._detect(page)
+    names = [box for box in found if box.width > 3 * box.height]
+    column = ocr._Box(67, 166, 26, 220, 0.0)
+    for boxes in (names, [*names, column]):  # without the digits, and with one box for all of them
+        monkeypatch.setattr(ocr, "_detect", lambda picture, boxes=boxes: (list(boxes), skew))
+        assert sorted(line.text for line in ocr.read(page).lines if len(line.text) < 3) == ["1", "2", "3", "4"]
+
+
+def test_check_boxes_say_whether_they_are_ticked(tmp_path):
+    page = Image.new("RGB", (900, 420), "white")
+    draw = ImageDraw.Draw(page)
+    for row, (label, names) in enumerate((("Status", ("Menikah", "Lajang", "Duda")), ("Ukuran", ("DODO", "OD 8", "BEDA")))):
+        _written(draw, 60, 62 + 60 * row, label)
+        for column, name in enumerate(names):
+            x, y = 220 + 200 * column, 66 + 60 * row
+            draw.rectangle((x, y, x + 20, y + 20), outline="black", width=2)
+            if column == 1:
+                draw.line((x + 4, y + 10, x + 9, y + 16, x + 17, y + 3), fill="black", width=2)
+            _written(draw, x + 30, y - 4, name)
+    _written(draw, 60, 200, "Kode pos")
+    for x in range(220, 380, 32):  # a place for every digit
+        draw.rectangle((x, 202, x + 24, 226), outline="black", width=2)
+    page.save(tmp_path / "form.png")
+    markdown = " ".join(_convert(tmp_path / "form.png").markdown.split("![")[0].replace("|", " ").split())
+    for row in ("Status ☐ Menikah ☑ Lajang ☐ Duda", "Ukuran ☐ DODO ☑ OD 8 ☐ BEDA"):
+        assert row in markdown
+    assert markdown.count("☐") + markdown.count("☑") == 6
+
+
+def test_the_answers_of_a_questionnaire_become_a_table(tmp_path):
+    page = Image.new("RGB", (1200, 340), "white")
+    draw = ImageDraw.Draw(page)
+    for column, head in enumerate(("Setuju", "Ragu", "Tidak")):
+        _written(draw, 690 + 180 * column, 40, head, anchor="ma")
+    for row, name in enumerate(("Pelayanan cepat", "Petugas ramah", "Ruang tunggu bersih")):
+        _written(draw, 60, 100 + 60 * row, name)
+        for column in range(3):
+            x, y = 680 + 180 * column, 104 + 60 * row
+            draw.rectangle((x, y, x + 20, y + 20), outline="black", width=2)
+            if column == (row + 1) % 3:
+                draw.line((x + 4, y + 10, x + 9, y + 16, x + 17, y + 3), fill="black", width=3)
+    page.save(tmp_path / "answers.png")
+    markdown = _convert(tmp_path / "answers.png").markdown
+    for row in ("| Pelayanan cepat | ☐ | ☑ | ☐ |", "| Petugas ramah | ☐ | ☐ | ☑ |", "| Ruang tunggu bersih | ☑ | ☐ | ☐ |"):
+        assert row in markdown
+
+
+def test_a_letter_in_a_box_is_kept_and_is_no_tick(tmp_path):
+    page = Image.new("RGB", (700, 360), "white")
+    draw = ImageDraw.Draw(page)
+    for row, (sign, name) in enumerate((("A", "Merah tua"), ("B", "Hijau muda"), ("7", "Biru laut"), ("X", "Kuning emas"))):
+        draw.rectangle((60, 40 + 70 * row, 92, 72 + 70 * row), outline="black", width=2)
+        _written(draw, 76, 56 + 70 * row, sign, 22, anchor="mm")
+        _written(draw, 115, 42 + 70 * row, name)
+    page.save(tmp_path / "test.png")
+    markdown = " ".join(_convert(tmp_path / "test.png").markdown.split("![")[0].split())
+    assert markdown == "A Merah tua B Hijau muda 7 Biru laut ☑ Kuning emas"
+
+
+def test_square_words_of_a_chinese_text_are_no_check_boxes():
+    from document_converter.converters.ocr import Line, _dark, _write_check_boxes
+
+    page = Image.new("L", (400, 120), "white")
+    for column in (1, 3):  # the words for mouth and four are squares
+        ImageDraw.Draw(page).rectangle((62 + 40 * column, 42, 92 + 40 * column, 72), outline="black", width=3)
+    written = []
+    for text in ("人口是四万", "a口 四b"):
+        line = Line([(sign, 60 + 40 * place, 96 + 40 * place) for place, sign in enumerate(text)], 74, 36, 36, 3, 1.0)
+        _write_check_boxes([line], page, 0.0, *_dark(page, 0.0))
+        written.append(line.text)
+    assert written[0] == "人口是四万" and "☐" in written[1]
+
+
+def test_the_grain_of_a_photo_is_not_searched_for_boxes(monkeypatch):
+    from document_converter.converters import ocr
+
+    grain = Image.frombytes("L", (1200, 1200), b"\0\xff" * 720_000)
+    monkeypatch.setattr(ocr, "_parts", None)
+    ocr._write_check_boxes([ocr.Line([("a", 0, 9)], 20, 20, 20, 2, 1.0)], grain, 0.0, grain, 1.0)
+
+
+def test_lines_that_run_upwards_side_by_side_keep_whole_letters():
+    from document_converter.converters.ocr import _Box, _grown
+
+    first, second = _grown([_Box(100, 300, 10, 400, 0.0), _Box(118, 300, 10, 400, 0.0)])
+    assert first.width == second.width > 25
+    first, second = _grown([_Box(300, 100, 400, 10, 0.0), _Box(510, 100, 10, 10, 0.0)])  # a line and a sign behind it
+    assert first.x + first.width / 2 <= second.x - second.width / 2
+
+
+def test_a_photo_taken_in_the_dark_is_read():
+    from document_converter.converters import ocr
+
+    page = _page(mode="L").point([60 + value * 12 // 255 for value in range(256)])
+    assert sorted(line.text for line in ocr.read(page).lines) == sorted(LETTER)
+
+
+def test_specks_are_no_letters():
+    from document_converter.converters import ocr
+
+    page = _page(mode="L")
+    boxes = [ocr._Box(280, 115 + 60 * row, 400, 34, 0.0) for row in range(3)] + [ocr._Box(600, 115, 12, 12, 0.0), ocr._Box(600, 175, 12, 12, 0.0)]
+    readings = [(LETTER[0], 0.99)] * 3 + [("1", 0.9), ("2", 0.99)]
+    known = {id(box): (ocr._cut(page, box), ([(sign, 10 + 12 * place, 1.0) for place, sign in enumerate(text)], sure))
+             for box, (text, sure) in zip(boxes, readings)}
+    assert [line.text for line in ocr._lines(page, boxes, 0.0, known) if len(line.text) < 3] == ["2"]
+
+
+def test_accents_made_of_dirt_are_taken_away():
+    from document_converter.converters.ocr import _without_stray_accents
+
+    def cleaned(*letters, others=500):
+        plain = [("a", 0, 1.0)] * others
+        return "".join(mark[0] for mark in _without_stray_accents([([(letter, 0, sure) for letter, sure in letters] + plain, 1.0)])[0][0][:-others])
+
+    dirt = ("Č", 0.6), ("é", 0.7), ("ı", 0.5), ("é", 0.95), ("ø", 0.5)
+    assert cleaned(*dirt) == "Ceiéø"
+    assert cleaned(*dirt, others=100) == "Čéıéø"  # a faint page in a language that has accents
+    assert cleaned(("é", 0.7), ("é", 0.95)) == "éé"
+
+
+def test_a_square_letter_is_no_check_box():
+    from document_converter.converters.ocr import Line, _write_sign
+
+    def written(left, *glyphs):
+        line = Line(list(glyphs), 100, 20, 20, 2, 1.0)
+        _write_sign([line], lambda: "☐", left, left + 14, 92)
+        return line.text
+
+    assert written(50, ("O", 50, 65), ("K", 65, 80)) == "OK"  # the letter is all that stands there
+    assert written(50, ("O", 50, 86), ("K", 86, 100)) == "☐ OK"  # the letter stands beside the box
+    assert written(50, ("3", 30, 42), (".", 42, 66), (" ", 66, 70), ("A", 70, 84)) == "3. ☐ A"
+    assert written(50, ("x", 50, 64), (" ", 64, 72), ("A", 72, 86)) == "☐ A"
+    far = [Line([("A", 200, 214)], 100, 20, 20, 2, 1.0)]
+    _write_sign(far, lambda: "☐", 50, 64, 92)
+    assert [line.text for line in far] == ["A", "☐"]
+
+
+def test_a_rule_that_a_fold_breaks_is_one_rule():
+    from document_converter.converters.ocr import _rules
+
+    dark = Image.new("L", (600, 400), 0)
+    draw = ImageDraw.Draw(dark)
+    for line in ((50, 100, 250, 101), (258, 101, 450, 102), (50, 200, 200, 201), (260, 200, 450, 201), (50, 100, 51, 180), (50, 189, 51, 300)):
+        draw.rectangle(line, fill=255)
+    flat = sorted((round(y0), round(x0), round(x1)) for x0, y0, x1, y1 in _rules(dark, 1.0) if y0 == y1)
+    assert [(x0, x1) for _y, x0, x1 in flat] == [(50, 451), (50, 201), (260, 451)]
+    assert len([rule for rule in _rules(dark, 1.0) if rule[0] == rule[2]]) == 1
+
+
+def test_letters_at_the_edge_of_a_page_are_kept():
+    from document_converter.converters import ocr
+
+    page = _page(mode="L")
+    boxes = [ocr._Box(40, 900, 120, 34, 0.0), ocr._Box(820, 960, 120, 34, 0.0)]  # the box of a line is wider than its letters
+    known = {id(box): (ocr._cut(page, box), ([(sign, 20 + 20 * place, 1.0) for place, sign in enumerate("6819259")], 1.0)) for box in boxes}
+    for line in ocr._lines(page, boxes, 0.0, known):
+        assert line.text == "6819259" and line.glyphs[0][1] >= 0 and line.glyphs[-1][2] <= page.width
+
+
+def test_rows_that_stand_close_are_not_mixed(tmp_path, monkeypatch):
+    from document_converter.converters import ocr
+
+    def line(text, baseline, size):
+        return ocr.Line([(sign, 80 + 12 * place, 92 + 12 * place) for place, sign in enumerate(text)], baseline, size, size, 2, 1.0)
+
+    lines = [line("DOSAGE", 100, 18), line("(mgkg WEIGHT)", 110, 29), line("Kalimat biasa di bawahnya", 160, 18), line("dan satu lagi", 190, 18)]
+    monkeypatch.setattr(ocr, "read", lambda picture: ocr.Reading(lines, [], *picture.size, 0, False))
+    _page([]).save(tmp_path / "form.png")
+    markdown = _convert(tmp_path / "form.png").markdown
+    assert "DOSAGE" in markdown and "(mgkg WEIGHT)" in markdown
