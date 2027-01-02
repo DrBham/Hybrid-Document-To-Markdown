@@ -33,8 +33,8 @@ MIME_TYPES = {
 }
 
 
-PDF_DRAWINGS_WARNING = ("Drawings made of lines, such as charts, are not in the result. Compare tables and the order "
-                        "of the text with the PDF.")
+PDF_DRAWINGS_WARNING = ("Small drawings made of lines, such as icons, are not in the result. Compare tables and the "
+                        "order of the text with the PDF.")
 _NO_PLACE_WARNING = "Some pictures have no clear place in the text. They are at the end."
 _NO_ROOM_WARNING = "The Markdown file reached its size limit: the pictures that did not fit are named in their place."
 _APPENDIX_START = "---\n\n# Embedded document images\n\n"
@@ -265,6 +265,7 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
 
         if self.options.pdf_mode == "images":
             self._extractor.scanned_pages = {slot.page for slot in result.page_media_slots if slot.bbox is None}
+            self._extractor.drawings = [slot for slot in result.page_media_slots if slot.drawing_text is not None]
         with TemporaryDirectory(prefix="hybrid-document-media-") as folder:
             images = self._extract(file_path, folder, warnings)
             page_pictures, source_notes = self._sort_extracted_images(
@@ -335,7 +336,8 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
                 continue  # the reader dropped that part of the page: the picture goes to the end
             markdown_by_token[slot.token] = "\n\n".join(
                 writer.write(data, mime_type, image.context, as_html=slot.html)
-                for image, data, mime_type in page_pictures.take(slot))
+                for image, data, mime_type in page_pictures.take(slot)) or (
+                    _left_out_note(slot.drawing_text) if slot.drawing_text else "")
 
     @staticmethod
     def _replace_tokens(markdown: str, markdown_by_token: dict[str, str]) -> str:

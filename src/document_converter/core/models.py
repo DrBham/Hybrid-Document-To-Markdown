@@ -25,6 +25,8 @@ class PageMediaSlot:
     page: int
     bbox: tuple[float, float, float, float] | None = None
     html: bool = False
+    # Set for a chart or diagram made of lines: the text that stands nowhere else, "" when the page text has it all.
+    drawing_text: str | None = None
 
 
 @dataclass

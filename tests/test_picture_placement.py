@@ -364,3 +364,43 @@ def test_a_picture_whose_mark_the_reader_left_out_goes_to_the_end(tmp_path, monk
     result = ConverterRouter(options=ConversionOptions(pdf_mode="images", metadata_mode="omit")).convert(tmp_path / "page.pdf")
     assert result.markdown.count("![") == 1
     assert any("no clear place" in warning for warning in result.warnings)
+
+
+def test_charts_and_diagrams_made_of_lines_go_out_as_pictures(tmp_path):
+    from tools.benchmark_files import make_pdf
+
+    def text(x, y, value):
+        return f"BT /F1 9 Tf {x} {y} Td ({value}) Tj ET"
+
+    steps = range(14)
+    chart = ["100 500 m " + " ".join(f"{100 + 30 * n} {500 + n * n // 2} l" for n in steps) + " S",
+             "100 490 m 490 490 l S", "95 490 m 95 600 l S",
+             *(text(100 + 30 * n, 478, str(2017 + n)) for n in steps), *(text(80, 492 + 20 * n, str(5 * n)) for n in range(6))]
+    diagram = [f"{x} 290 80 50 re S" for x in (100, 200, 300, 400)] + [f"{x} 315 m {x + 20} 315 l S" for x in (180, 280, 380)]
+    diagram += [text(x + 10, 312, name) for x, name in ((100, "Reader"), (200, "Parser"), (300, "Writer"), (400, "Archive"))]
+    make_pdf(tmp_path / "page.pdf", ["\n".join([
+        text(72, 700, "Sales went up in every year of the report."), *chart, text(72, 400, "The steps stand below."), *diagram])])
+    result = ConverterRouter(options=ConversionOptions(pdf_mode="images", metadata_mode="omit")).convert(tmp_path / "page.pdf")
+    first, second = re.findall(r"!\[([^\]]*)\]", result.markdown)
+    assert first.startswith("PDF page 1, drawing 1: ") and "2019" in first and second == "PDF page 1, drawing 2"
+    page_text = re.sub(r"!\[[^\]]*\]", "!", result.markdown.partition("[hybrid-media-")[0] + result.markdown)
+    assert "2019" not in page_text and "Parser" in page_text
+    pictures = [Image.open(BytesIO(base64.b64decode(data.partition(",")[2]))) for data in definitions(result.markdown).values()]
+    assert len(pictures) == 2 and all(picture.width > 600 and picture.convert("L").getextrema()[0] < 50 for picture in pictures)
+
+
+def test_axes_far_from_their_curve_belong_to_the_chart_and_a_framed_quote_is_no_picture(tmp_path):
+    from tools.benchmark_files import make_pdf
+
+    def text(x, y, value):
+        return f"BT /F1 9 Tf {x} {y} Td ({value}) Tj ET"
+
+    chart = ["100 400 m 400 400 l S", "100 400 m 100 600 l S", "180 450 m 200 540 220 560 260 500 c 290 460 310 470 340 520 c S",
+             "180 440 m 200 500 220 530 260 480 c 290 440 310 450 340 500 c S", "180 430 m 200 480 220 510 260 460 c 290 430 310 440 340 480 c S",
+             *(text(98 + 60 * n, 386, str(5 * n)) for n in range(6)), *(text(80, 397 + 40 * n, f"0.{n}") for n in range(6))]
+    quote = [f"{color} g {60 + d} {60 + d} {300 - 2 * d} {150 - 2 * d} re f" for d, color in ((0, 0.5), (2, 0.9), (4, 0.8), (6, 0.9))]
+    quote += ["0 g", *(text(75, 192 - 11 * n, f"So perfectly was the machine fitted together {n}") for n in range(12))]
+    make_pdf(tmp_path / "page.pdf", ["\n".join([*chart, *quote])])
+    result = ConverterRouter(options=ConversionOptions(pdf_mode="images", metadata_mode="omit")).convert(tmp_path / "page.pdf")
+    (description,) = re.findall(r"!\[([^\]]*)\]", result.markdown)
+    assert "0.5" in description and "25" in description and "So perfectly" not in description

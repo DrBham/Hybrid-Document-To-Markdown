@@ -23,10 +23,12 @@ from .pdf_regions import (
     read_rotated_text, is_slanted, rotate_box_back,
 )
 from .pdf_attachments import NO_TEXT_MESSAGE, append_attached_files
+from .pdf_drawings import find_drawings, without_chart_grids
 from .pdf_scans import add_tables_in_pictures, is_covered_by_pictures, is_scan, recognize_page_text
 from . import fast_pdf_objects
 # pdfplumber comes from there, because that module prepares it: the package has no cipher library.
 from .fast_pdf_objects import open_readable_pdf, pdfplumber, read_page_objects
+from .pdf_table_parts import boxes_overlap
 from .pdf_tables import (
     find_aligned_tables, find_two_column_lines, find_name_value_lists, render_table, join_continued_tables,
     find_ruled_tables, TableBlock,
@@ -120,6 +122,7 @@ _WARNING_BY_COUNT = {
     "dropped_tables": "{} PDF table grid(s) could not hold their text and were read as plain text.",
     "annotated_pages": "Links, filled form fields, and comments from {} PDF page(s) are listed after each page's text.",
     "rotated_pages": "Rotated text on {} PDF page(s) was re-ordered line by line; check it.",
+    "drawings": "{} chart(s) and diagram(s) made of lines are in the result as pictures; their values are not a table.",
     "media": "Embedded audio and video were left out.",
     "bad_annotations": "Some PDF annotations are malformed and were skipped.",
     "running_lines": "Left out {} page number(s) and repeated header/footer line(s); "
@@ -843,7 +846,10 @@ class _PageReader:
 
         self.tables, rule_tables = find_ruled_tables(page, self.number, self.words, self.counts, self.options)
         self.taken_boxes = [table.bbox for table in self.tables]
-        picture_items = self._place_pictures() if self.options.pdf_mode == "images" and not self.is_scanned else []
+        picture_items = []
+        if self.options.pdf_mode == "images" and not self.is_scanned:
+            drawing_items, rule_tables = self._place_drawings(rule_tables)
+            picture_items = drawing_items + self._place_pictures()
         free_chars = _outside_boxes(page.chars, self.taken_boxes)
         # Sideways and slanted characters would be read as reversed lines, or into the lines they cross.
         rotated_chars = [char for char in free_chars if not char.get("upright", True) and char.get("text", "")]
@@ -907,6 +913,28 @@ class _PageReader:
         self.page._objects["char"] = chars = repair_word_spaces(chars)
         mark_superscripts(chars)
         return chars
+
+    def _place_drawings(self, rule_tables):
+        """Give every chart and diagram made of lines a token; returns their items and the tables that are no chart.
+
+        The numbers along the axes of a chart say nothing without it: they become the description of its picture.
+        The text of a diagram stays in the text of the page.
+        """
+        self.tables = without_chart_grids(self.page, self.tables)
+        self.taken_boxes = [table.bbox for table in self.tables]
+        drawing_items: list[tuple[float, float, str]] = []
+        for drawing in find_drawings(self.page, _outside_boxes(self.words, self.taken_boxes), self.taken_boxes):
+            if drawing.is_chart:
+                rule_tables = [table for table in rule_tables if not boxes_overlap(table[0], drawing.bbox)]
+                self.taken_boxes.append(drawing.bbox)
+            elif any(boxes_overlap(box, drawing.bbox) for box, _markdown in rule_tables):
+                continue  # the shading of a table
+            token = _new_media_token()
+            drawing_items.append((drawing.bbox[1], drawing.bbox[0], token))
+            self.media_slots.append(PageMediaSlot(token, self.number, drawing.bbox, drawing_text=drawing.chart_text))
+            self.counts["drawings"] += 1
+        self.words = _outside_boxes(self.words, self.taken_boxes)
+        return drawing_items, rule_tables
 
     def _place_pictures(self):
         """Give every picture a token: in the table cell that holds it, else as an item (top, x0, token)."""

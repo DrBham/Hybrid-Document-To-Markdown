@@ -7,8 +7,8 @@ The same files went through this app, [MarkItDown](https://github.com/microsoft/
 | 231 PDF pages with columns | Text in the right order | 651 of 884 | 347 of 884 | ❌ |
 | 62 PDF pages with long, small text | Text found | 371 of 442 | 138 of 442 | ❌ |
 | 266 PDF pages | Page headers and footers left out | 251 of 753 | 289 of 753 | ❌ |
-| 188 PDF pages with tables | Values in the right cell | 800 of 1,020 | 202 of 1,020 | ❌ |
-| 36 of these, kept apart | Values in the right cell | 145 of 186 | 42 of 186 | ❌ |
+| 188 PDF pages with tables | Values in the right cell | 803 of 1,020 | 202 of 1,020 | ❌ |
+| 36 of these, kept apart | Values in the right cell | 144 of 186 | 42 of 186 | ❌ |
 | 98 old scans | Text found, and in order | 78 of 456 | 0 of 456 | ❌ |
 | 150 Word 97-2003 files | Words kept | 98.7 % | ❌ | ❌ |
 | 150 PowerPoint 97-2003 files | Words kept | 97.0 % | ❌ | ❌ |

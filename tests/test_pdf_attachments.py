@@ -57,7 +57,7 @@ def convert(tmp_path):
         options = ConversionOptions(pdf_mode="images", metadata_mode="omit", encoding="auto")
         result = ConverterRouter(options=options, password=password).convert(tmp_path / "a.pdf")
         text, _, files = result.markdown.partition("## Embedded files\n\n")
-        return text.removesuffix("\n\n---\n\n"), files, [note for note in result.warnings if not note.startswith(("Drawings", "Links, filled"))]
+        return text.removesuffix("\n\n---\n\n"), files, [note for note in result.warnings if not note.startswith(("Small drawings", "Links, filled"))]
     return run
 
 

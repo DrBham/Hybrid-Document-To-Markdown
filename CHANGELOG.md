@@ -13,6 +13,12 @@
 - Office files that are locked to an account or a certificate (rights management) get a message of their own.
 - Files attached to a PDF are converted and stand at the end of the result under "Embedded files". Before, they were only
   named.
+- PDF charts and diagrams that are drawn with lines are in the result as pictures. Before, they were missing, and the
+  numbers along their axes stood in the text. Those numbers are now the description of the picture.
+- PDF tables with every other row shaded, as in many annual reports, stay one table. Before, the shaded rows and the
+  others came out as separate tables. A currency sign at the edge of a column stands with its number: `$75,405`.
+- PDF tables of numbers with names of sections between their rows, such as "Europe:" or "Operating expenses:", stay one
+  table too. A label of two lines is one label, and a raised note sign such as "(1)" stays in its row.
 - PDF tables: more tables without a full grid are found, rows and headings of several lines stay whole, and values stay
   below their own heading.
 - PDF page headers, footers, and page numbers that repeat through a document are found in more cases and stay only once:
@@ -35,6 +41,8 @@ Security, from a check of the new code:
 Fixed:
 
 - An `.xls` workbook whose first sheet is hidden showed that sheet empty, without a note. It is now skipped with a note.
+- A Word table with a bookmark between two rows lost its merged cells.
+- A list sign of a symbol font came out of some Word files as an unreadable character. It is a bullet now.
 - A damaged drawing, attached to a PDF or inside a document, no longer stops the whole file.
 
 Content in rare places of a file that was lost without a note, or came out wrong, is now kept:

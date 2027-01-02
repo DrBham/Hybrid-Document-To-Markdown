@@ -16,6 +16,7 @@ from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile, ZipFile
 from ..converters.office_structure import parse_xml
 from ..core import progress
+from ..core.models import PageMediaSlot
 from ..core.options import ConversionOptions
 from ..core.markdown_escaping import description_without_path
 
@@ -32,6 +33,10 @@ _MAX_BLACK_AND_WHITE_SCAN_SIDE = 3500
 # A picture counts as upright when its matrix turns or slants it less than this share of its width.
 _MAX_SLANT = 0.05
 _SMALLEST_PICTURE_POINTS = 5
+# A chart or diagram made of lines is drawn with so many pixels per point, and no larger than this.
+_DRAWING_SCALE = 3
+_MAX_DRAWING_SIDE = 1600
+_DRAWING_MARGIN = 3  # points; letters reach a little over their boxes
 _MAX_TAG_CHILDREN = 2000
 _MAX_TAGS = 5000
 _MAX_TAG_DEPTH = 50
@@ -279,6 +284,7 @@ class DocumentImageExtractor:
         # Media left out of the last extract(); the text is still converted.
         self.warnings: list[str] = []
         self.scanned_pages: set[int] = set()  # pages of a PDF that go out as one picture
+        self.drawings: list[PageMediaSlot] = []  # charts and diagrams made of lines that go out as pictures
         self._written_bytes = 0
 
     def extract(self, source: Path, output_directory: Path) -> tuple[ExtractedImage, ...]:
@@ -368,6 +374,7 @@ class DocumentImageExtractor:
                 try:
                     if self.options.pdf_mode == "images":
                         extracted += self._extract_page_pictures(page, page_number, output_directory)
+                        extracted += self._render_drawings(page, page_number, output_directory)
                     else:
                         extracted += self._render_whole_page(page, page_number, output_directory)
                 finally:
@@ -395,6 +402,34 @@ class DocumentImageExtractor:
         if self._written_bytes > self.options.max_uncompressed_bytes:
             raise ValueError("Rendered PDF exceeds media budget")
         return [ExtractedImage(path, f"Rendered PDF page {page_number}", page_number)]
+
+    def _render_drawings(self, page, page_number: int, output_directory: Path) -> list[ExtractedImage]:
+        """Pictures of the parts of a page that show a chart or a diagram made of lines."""
+        import pypdfium2 as pdfium
+        from ..converters.pdf_scans import are_pictures_safe
+
+        drawings = [slot for slot in self.drawings if slot.page == page_number and slot.bbox]
+        if not drawings or not are_pictures_safe(page):
+            return []
+        left, top, right, bottom = _to_layout_box(page, *page.get_cropbox())
+        extracted = []
+        for number, drawing in enumerate(drawings, 1):
+            progress.still_working()
+            x0, y0, x1, y1 = drawing.bbox
+            label = f"PDF page {page_number}, drawing {number}"
+            path_without_ending = output_directory / f"page-{page_number:04d}-drawing-{number:04d}"
+            cut_off = tuple(max(0, distance - _DRAWING_MARGIN)
+                            for distance in (x0 - left, bottom - y1, right - x1, y0 - top))
+            scale = min(_DRAWING_SCALE, _MAX_DRAWING_SIDE / max(x1 - x0, y1 - y0))
+            try:
+                _save_rendered_picture(page.render(scale=scale, crop=cut_off).to_pil(), path_without_ending, is_photo=False)
+            except (pdfium.PdfiumError, OSError, ValueError):
+                self.warnings.append(f"{label} could not be drawn and was left out.")
+                continue
+            description = f"{label}: {drawing.drawing_text}" if drawing.drawing_text else label
+            extracted += [ExtractedImage(path, description, page_number, drawing.bbox)
+                          for path in self._keep_usable_files(path_without_ending, label)]
+        return extracted
 
     def _extract_page_pictures(self, page, page_number: int, output_directory: Path) -> list[ExtractedImage]:
         """The pictures on a page one by one; a scanned page as one picture."""
