@@ -301,3 +301,40 @@ def test_a_title_over_a_rule_above_the_table_names_its_columns(tmp_path):
         commands += cells(702 - 18 * n, *zip((50, 200, 305, 405), row))
     markdown = markdown_of(tmp_path, commands).markdown
     assert '<th colspan="2" rowspan="1">Born outside</th></tr>\n<tr><th></th><th>Founders</th><th>Adult</th><th>Young</th></tr>' in markdown
+
+
+def test_a_financial_table_with_every_other_row_shaded_is_one_table(tmp_path):
+    rows = [("Manufacturing", "75,405", "75,781"), ("Service", "92,603", "91,512"), ("Energy", "1,258", "(1,187)"),
+            ("Leasing", "8,416", "7,514"), ("Total", "177,682", "173,620")]
+    commands = cells(706, (232, "2023"), (312, "2022"))
+    for index, (label, *amounts) in enumerate(rows):
+        y = 686 - 20 * index
+        if index % 2:
+            commands += [f"0.9 g {x} {y - 5} {width} 16 re f 0 g" for x, width in ((40, 150), (190, 80), (270, 80))]
+        commands += cells(y, (50, label), *((262 + 80 * column - 5 * len(amount), amount)
+                                            for column, amount in enumerate(amounts)))
+        if label in {"Manufacturing", "Total"}:  # the signs stand at the left edge of their columns
+            commands += cells(y, (200, "$"), (280, "$"))
+    markdown = markdown_of(tmp_path, commands).markdown
+    lines = [line for line in markdown.split("\n") if line.startswith("|") and "---" not in line]
+    assert lines == ["|  | 2023 | 2022 |", "| Manufacturing | $75,405 | $75,781 |", "| Service | 92,603 | 91,512 |",
+                     "| Energy | 1,258 | (1,187) |", "| Leasing | 8,416 | 7,514 |", "| Total | $177,682 | $173,620 |"]
+
+
+def test_names_of_sections_raised_note_signs_and_wrapped_labels_stay_in_one_table(tmp_path):
+    def row(y, label, *amounts):
+        return cells(y, (50, label), *((330 + 80 * column - 5 * len(amount), amount) for column, amount in enumerate(amounts)))
+
+    commands = [
+        *cells(740, (308, "2024"), (388, "2023")), *cells(722, (50, "Americas:")),
+        *row(706, "Net sales", "167,045", "162,560"), *row(690, "Operating income", "67,656", "60,508"),
+        *cells(662, (50, "Europe:")), *row(646, "Net sales", "101,328", "94,294"), text(95, 650, "(1)", 5),
+        *row(630, "Operating income", "41,790", "n/a"),
+        *cells(602, (50, "Adjustment for losses that are included in")), *row(591, "net income", "204", "253"),
+        *row(575, "Total", "378,023", "317,615")]
+    markdown = markdown_of(tmp_path, commands).markdown
+    lines = [line for line in markdown.split("\n") if line.startswith("|") and "---" not in line]
+    assert lines == [
+        "|  | 2024 | 2023 |", "| Americas: |  |  |", "| Net sales | 167,045 | 162,560 |", "| Operating income | 67,656 | 60,508 |",
+        "| Europe: |  |  |", "| Net sales (1) | 101,328 | 94,294 |", "| Operating income | 41,790 | n/a |",
+        "| Adjustment for losses that are included in net income | 204 | 253 |", "| Total | 378,023 | 317,615 |"]

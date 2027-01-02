@@ -26,6 +26,11 @@ class TableCell:
     media_tokens: list[str] = field(default_factory=list)
 
 
+# How the line above or below a table or a figure starts; a space has to follow the text.
+CAPTION_PATTERN = re.compile(
+    r"^(?:fig(?:ure|\.)?|table|chart|graph|exhibit|source|notes?|gambar|tabel|grafik|bagan|sumber|catatan)\b[\s.:\d]",
+    re.I)
+_CURRENCY_SIGNS = ("$", "€", "£", "¥", "₹", "Rp", "US$")
 NUMBER_PATTERN = re.compile(r"[\d.,:/%+$€£()-]+")
 
 
@@ -123,8 +128,7 @@ def split_at_gaps(line, max_gap=0.6):
     pieces = [[line[0]]]
     for word in line[1:]:
         previous = pieces[-1][-1]
-        limit = max_gap if max_gap < 0.45 or not are_two_numbers(previous, word) else 0.45
-        if word["x0"] - previous["x1"] > limit * (word["bottom"] - word["top"]):
+        if word["x0"] - previous["x1"] > min_cell_gap(previous, word, max_gap) * (word["bottom"] - word["top"]):
             pieces.append([word])
         else:
             pieces[-1].append(word)
@@ -142,6 +146,38 @@ def are_two_numbers(left, right):
     left_digits, right_digits = [sum(char.isdigit() for char in word["text"]) for word in (left, right)]
     return (min(left_digits, right_digits) > 1
             and 2 * left_digits >= len(left["text"]) and 2 * right_digits >= len(right["text"]))
+
+
+def min_cell_gap(left, right, usual_gap):
+    """The space between two neighbours, in letter heights, from which on they stand in two cells."""
+    if right["text"].startswith(_CURRENCY_SIGNS) and is_amount(left["text"]):
+        return 0.15  # the sign stands at the left edge of its column, close to the number before it
+    return min(usual_gap, 0.45) if are_two_numbers(left, right) else usual_gap
+
+
+def is_amount(text):
+    """Whether a word is a number or the dash in its place, with or without a currency sign."""
+    return is_value(text) or text.lstrip("".join(_CURRENCY_SIGNS)) in {"-", "–", "—"}
+
+
+def is_price(word):
+    return word["text"].startswith(_CURRENCY_SIGNS) and is_amount(word["text"])
+
+
+def join_currency_signs(words):
+    """The words of a page, with every currency sign that stands apart put in front of its number."""
+    if not any(word["text"] in _CURRENCY_SIGNS for word in words):
+        return words
+    joined = []
+    for row in group_words_into_rows(words):
+        sign = None
+        for word in row:
+            if sign and is_amount(word["text"]) and word["x0"] - sign["x1"] < 10 * (word["bottom"] - word["top"]):
+                joined[-1] = {**word, "text": sign["text"] + word["text"], "x0": sign["x0"]}
+            else:
+                joined.append(word)
+            sign = word if word["text"] in _CURRENCY_SIGNS else None
+    return joined
 
 
 def is_value(text):

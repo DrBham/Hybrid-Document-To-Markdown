@@ -310,7 +310,7 @@ def is_text_in_columns(words, bbox):
         levels = sorted(lines)
         height = statistics.median(word["bottom"] - word["top"] for line in lines.values() for word in line)
         close_count = sum(lower - upper < 1.6 * height for upper, lower in zip(levels, levels[1:]))
-        word_count = sum(map(len, lines.values()))
+        word_count = sum(any(char.isalpha() for char in word["text"]) for line in lines.values() for word in line)
         running_text_count += 5 * close_count >= 4 * (len(levels) - 1) and word_count >= 3 * len(lines)
     return running_text_count >= 2
 

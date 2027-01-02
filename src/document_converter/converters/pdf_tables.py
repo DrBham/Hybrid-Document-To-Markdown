@@ -18,12 +18,14 @@ from ..core.markdown_escaping import code_fence, metadata_section, pipe_table
 from .pdf_framed_tables import build_framed_table, find_open_tables
 from .pdf_regions import crosses_text_columns, is_text_in_columns
 from .pdf_table_parts import (
-    NUMBER_PATTERN, TableCell, are_two_numbers, boxes_overlap, count_aligned_spans, count_words_inside,
-    group_rules_by_height, group_words_into_rows, is_value, join_words, measure_span, merge_spans, render_html_table,
-    render_pipe_table, split_at_gaps, words_between, words_inside,
+    CAPTION_PATTERN, NUMBER_PATTERN, TableCell, boxes_overlap, count_aligned_spans, count_words_inside,
+    group_rules_by_height, group_words_into_rows, is_amount, is_value, join_currency_signs, join_words, measure_span,
+    merge_spans, min_cell_gap, render_html_table, render_pipe_table, split_at_gaps, words_between, words_inside,
 )
 from .pdf_text import BULLET_CHARACTERS, LIST_MARKER_PATTERN, join_lines
 from .pdf_words import cell_texts
+
+_MAX_SECTION_GAP = 3  # letter heights between two rows of a table with names of sections
 
 
 @dataclass
@@ -498,8 +500,8 @@ def _split_into_cells(row):
         is_after_marker = starts_with_marker and len(cells) == len(cells[0]) == 1
         # Dots that lead to the next cell are not cells.
         is_leader = word["text"] == "." or all(other["text"] == "." for other in cells[-1])
-        min_gap = (0.45 if are_two_numbers(previous, word) else 1) * height
-        if word["x0"] - previous["x1"] > min_gap and not is_after_marker and not is_leader:
+        is_apart = word["x0"] - previous["x1"] > min_cell_gap(previous, word, 1) * height
+        if is_apart and not is_after_marker and not is_leader:
             cells.append([word])
         else:
             cells[-1].append(word)
@@ -514,6 +516,7 @@ def find_aligned_tables(words, bold_rows, mono_rows, min_columns, max_words, is_
     three rows (two for four or more columns) line up into shared columns. ``bold_rows`` and ``mono_rows``
     are the rounded bottom edges of lines in bold and in fixed-width type; ``max_words`` is the usual limit for a cell.
     """
+    words = join_currency_signs(words)
     runs = _find_runs_of_rows(words, bold_rows, mono_rows)
     found = []
     while runs:
@@ -527,6 +530,85 @@ def find_aligned_tables(words, bold_rows, mono_rows, min_columns, max_words, is_
         if word_count == count_words_inside(words, box):
             found.append((box, text))
     return found
+
+
+def find_tables_with_sections(words):
+    """Tables of numbers with names of sections between their rows, such as "Europe:", as (bbox, Markdown, columns).
+
+    The space around such a name, or a raised note sign, would cut the table into pieces.
+    """
+    words = join_currency_signs(words)
+    lines = _group_words_by_bottom(words)
+    note_signs = []
+    for index in range(len(lines) - 1, 0, -1):
+        mark, line = lines[index - 1], lines[index]
+        height = mark[0]["bottom"] - mark[0]["top"]
+        if len(mark) == 1 and mark[0]["bottom"] - min(word["top"] for word in line) > 0.4 * height:
+            lines[index - 1:index + 1] = [sorted(mark + line, key=lambda word: word["x0"])]
+            note_signs.append(mark[0])
+    rows = []
+    for row in lines:
+        height = statistics.median(word["bottom"] - word["top"] for word in row)
+        rows.append({"top": min(word["top"] for word in row), "bottom": max(word["bottom"] for word in row),
+                     "height": height, "cells": _split_into_cells(row)})
+    found = []
+    first = 0
+    while first < len(rows):
+        last, section_count, value_x0 = _measure_sections(rows, first)
+        has_note_sign = any(rows[first]["top"] <= sign["top"] < rows[last]["bottom"] for sign in note_signs)
+        if (section_count or has_note_sign) and last - first - section_count > 1:
+            start = _find_header_rows(rows, first, value_x0)
+            table = _build_aligned_table(rows[start:last + 1], 3, 12)
+            if table and table[2] == count_words_inside(words, table[0]):
+                found.append((table[0], table[1], table[1].partition("\n")[0].count(" | ") + 1))
+        first = last + 1
+    return found
+
+
+def _holds_numbers(row):
+    """Whether a row is a name and two or more numbers."""
+    cells = row["cells"]
+    return len(cells) > 2 and not is_value(cells[0].text) and is_amount(cells[-1].text) and all(
+        is_amount(cell.text) or cell.text.casefold() in {"n/a", "na", "n.a.", "nm"} for cell in cells[1:])
+
+
+def _measure_sections(rows, first):
+    """The last row of the numbers that start in row ``first``, how many names stand between, and where numbers start."""
+    if not _holds_numbers(rows[first]):
+        return first, 0, 0
+    last, section_count, value_x0 = first, 0, rows[first]["cells"][1].x0
+    for index in range(first + 1, len(rows)):
+        row, above = rows[index], rows[index - 1]
+        if row["top"] - above["bottom"] > _MAX_SECTION_GAP * row["height"]:
+            break
+        if _holds_numbers(row):
+            section_count += index - last - 1
+            last, value_x0 = index, min(value_x0, row["cells"][1].x0)
+        elif index - last > 2 or not _is_section_name(row, value_x0):
+            break
+    return last, section_count, value_x0
+
+
+def _is_section_name(row, value_x0):
+    name = row["cells"][0]
+    return (len(row["cells"]) == 1 and name.x1 < value_x0 and not is_value(name.text)
+            and not CAPTION_PATTERN.match(name.text + " "))
+
+
+def _find_header_rows(rows, first, value_x0):
+    """The index of the first row of the headings above the numbers that start in row ``first``."""
+    start = first
+    for index in range(first - 1, max(first - 7, -1), -1):
+        row = rows[index]
+        if rows[index + 1]["top"] - row["bottom"] > _MAX_SECTION_GAP * row["height"]:
+            break
+        has_all_headings = len(row["cells"]) == len(rows[first]["cells"])
+        if has_all_headings or len(row["cells"]) > 1 and all(
+                cell.x0 > value_x0 - 4 * row["height"] for cell in row["cells"]):
+            start = index
+        elif start < first or not _is_section_name(row, value_x0):
+            break
+    return start
 
 
 def _find_runs_of_rows(words, bold_rows, mono_rows):
@@ -777,8 +859,12 @@ def _fill_aligned_grid(run, columns):
                 continue
             shared_count += bool(texts[column])
             texts[column] = (texts[column] + " " + cell.text).strip()
+        is_wrapped_label = (
+            grid and texts[0][:1].islower() and (not any(grid[-1][1:]) or not any(texts[1:])) and grid[-1][0][-1:] != ":"
+            and run[row_index - 1]["cells"][0].x1 - columns[0][0] > 0.7 * (columns[0][1] - columns[0][0])
+            and row["top"] - run[row_index - 1]["bottom"] < 0.6 * row["height"])
         # A row with no first cell that hugs the row above holds that row's wrapped text.
-        if grid and not texts[0] and (row["bottom"] - run[row_index - 1]["bottom"] < 0.75 * row_pitch
+        if is_wrapped_label or grid and not texts[0] and (row["bottom"] - run[row_index - 1]["bottom"] < 0.75 * row_pitch
                                       or len(columns) == 2 and grid[-1][1][:1] == ":" != texts[1][:1]):
             grid[-1] = [join_lines(upper, lower) if upper and lower else upper or lower
                         for upper, lower in zip(grid[-1], texts)]
@@ -813,6 +899,13 @@ def find_ruled_tables(page, page_number, words, counts, options):
     open_tables = find_open_tables(_without_white_boxes(page, 40), drawn, words)
     if sum(len(grid.cells) for grid, _is_nested in grids) > options.max_cells:
         raise ValueError("PDF tables exceed max_cells on a page")
+    grids = _without_shaded_rows(grids, words)
+    for table in find_tables_with_sections(words):
+        parts = [box for box in [*(grid.bbox for grid, _is_nested in grids), *(other[0] for other in open_tables)]
+                 if boxes_overlap(box, table[0])]
+        if all(_is_part_of(box, table[0]) for box in parts):
+            grids = [item for item in grids if not boxes_overlap(item[0].bbox, table[0])]
+            open_tables = [other for other in open_tables if not boxes_overlap(other[0], table[0])] + [table]
     blocks: list[TableBlock] = []
     for grid, is_nested in grids:
         if _is_part_of_open_table(grid, open_tables, words) or _is_inside_aligned_table(grid, words):
@@ -835,6 +928,45 @@ def find_ruled_tables(page, page_number, words, counts, options):
         blocks.append(_build_ruled_table(page, page_number, grid, raw_rows, words))
     return blocks, [(box, text) for box, text, _column_count in open_tables
                     if not any(boxes_overlap(box, block.bbox) for block in blocks)]
+
+
+def _is_part_of(box, outer):
+    """Whether a table is only some rows of another one."""
+    height = outer[3] - outer[1]
+    return box[1] > outer[1] - 4 and box[3] < outer[3] + 4 and box[3] - box[1] < 0.9 * height
+
+
+def _without_shaded_rows(grids, words):
+    """The grids without those that only shade parts of a table set by alignment: it is read as a whole."""
+    aligned_boxes = None
+    kept = []
+    for grid, is_nested in grids:
+        x0, top, x1, bottom = grid.bbox
+        # Shading and rules between some rows leave the other rows of the table outside.
+        has_one_line_per_row = len(group_words_into_rows(words_inside(words, grid.bbox))) <= len(grid.rows)
+        if has_one_line_per_row or _has_several_numbers_per_cell(grid, words):
+            if aligned_boxes is None:
+                aligned_boxes = [box for box, _markdown in find_aligned_tables(words, (), (), 3, 5)]
+            height = bottom - top
+            row_height = height / len(grid.rows)
+            if any(box[0] < x1 and x0 < box[2] and min(box[3], bottom) - max(box[1], top) > 0.5 * height
+                   and (not has_one_line_per_row or box[3] - box[1] > height + 0.6 * row_height
+                        and box[1] < top + 0.5 * row_height and bottom - 0.5 * row_height < box[3]
+                        and x0 - row_height < box[0] and box[2] < x1 + row_height)
+                   for box in aligned_boxes):
+                continue
+        kept.append((grid, is_nested))
+    return kept
+
+
+def _has_several_numbers_per_cell(grid, words):
+    """Whether many rows have a cell with numbers far apart: the shading does not show all columns."""
+    crowded_row_count = 0
+    for row in grid.rows:
+        lines = [line for cell in row.cells if cell for line in group_words_into_rows(words_inside(words, cell))]
+        crowded_row_count += any(
+            sum(all(is_amount(word["text"]) for word in piece) for piece in split_at_gaps(line)) > 1 for line in lines)
+    return 3 * crowded_row_count > len(grid.rows)
 
 
 def _is_part_of_open_table(grid, open_tables, words):

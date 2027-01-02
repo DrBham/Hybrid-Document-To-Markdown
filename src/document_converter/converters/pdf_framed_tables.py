@@ -18,8 +18,8 @@ from typing import NamedTuple
 from .pdf_regions import is_text_in_columns
 from .pdf_table_parts import (
     NUMBER_PATTERN, TableCell, boxes_overlap, count_aligned_spans, count_words_inside, group_rules_by_height,
-    group_words_into_rows, is_prose_between_rules, is_value, join_words, measure_span, merge_spans, render_html_table,
-    render_pipe_table, split_at_gaps, words_between, words_inside,
+    group_words_into_rows, is_amount, is_price, is_prose_between_rules, is_value, join_currency_signs, join_words,
+    measure_span, merge_spans, render_html_table, render_pipe_table, split_at_gaps, words_between, words_inside,
 )
 from .pdf_text import BULLET_CHARACTERS, LIST_MARKER_PATTERN, font_style, join_lines
 
@@ -45,6 +45,7 @@ def find_open_tables(page, drawn, words):
     """
     if sum(map(len, page.objects.values())) - len(page.chars) > 5000:
         return []  # a drawing
+    words = join_currency_signs(words)
     horizontal = [(y, left, right) for y, spans in group_rules_by_height(page, 2)
                   for left, right in merge_spans(spans, 2)]
     if len(horizontal) > 400:
@@ -323,10 +324,17 @@ def _split_frame_into_tables(bands):
             start = index
         elif index < len(bands) - 1 and all(len(split_at_gaps(line)) == 1 for line in lines):
             bands_below = bands[index + 1:index + 1 + _NEARBY_BAND_COUNT]
-            if len(_find_gutters(_lines_of(bands_above))) != len(_find_gutters(_lines_of(bands_below))):
+            if not _have_same_gutters(_find_gutters(_lines_of(bands_above)), _find_gutters(_lines_of(bands_below))):
                 yield bands[start:index]
                 start = index
     yield bands[start:]
+
+
+def _have_same_gutters(above, below):
+    """Whether two parts of a frame have the same columns; a row of years has no label in the first one."""
+    return len(above) == len(below) or above and len(above) + 1 == len(below) and all(
+        below_left < right and left < below_right
+        for (left, right), (below_left, below_right) in zip(above, below[1:]))
 
 
 _CAPTION_PATTERN = re.compile(r"(?:Table|Tabel|TABLE|TABEL|Tab\.)$")
@@ -528,7 +536,9 @@ def _can_be_header(header_lines, body_lines):
     label_count = sum(len(split_at_gaps(line)) > 1 and line[0]["x0"] < text_left + 9 for line in header_lines)
     number_line_count = sum(2 * sum(bool(NUMBER_PATTERN.fullmatch(word["text"])) for word in line) > len(line)
                             for line in header_lines)
-    return label_count <= 2 and number_line_count <= 1
+    has_prices = any(sum(len(piece) == 1 and is_price(piece[0]) for piece in split_at_gaps(line)) > 1
+                     for line in header_lines)
+    return label_count <= 2 and number_line_count <= 1 and not has_prices
 
 
 def _find_column_gutters(header_lines, body_lines, short_rules, borders):
@@ -807,12 +817,24 @@ def _is_plausible_table(header_rows, body_rows, body_lines, layout):
                        for label in labels)
     if column_count == 2 and 2 * marker_count >= len(labels):
         return False  # a list
-    if len(body_lines) > 2 and not _are_entries_aligned(body_lines, layout):
+    if len(body_lines) > 2 and (_hold_cells_several_numbers(body_lines, layout)
+                                or not _are_entries_aligned(body_lines, layout)):
         return False
     word_counts = [[len(row[column].split()) for row in body_rows if column in row] for column in range(column_count)]
     if not all(word_counts) and not header_rows:
         return False  # a column without any entry
     return min(statistics.median(counts) for counts in word_counts if counts) <= 4
+
+
+def _hold_cells_several_numbers(body_lines, layout):
+    """Whether the gaps between some columns of numbers were not found, as below a label that runs across them."""
+    crowded_line_count = 0
+    for line in body_lines:
+        columns = [layout.column_at((piece[0]["x0"] + piece[-1]["x1"]) / 2)
+                   for piece in split_at_gaps(line) if all(is_amount(word["text"]) for word in piece)
+                   and piece[0]["text"][0] != "("]  # "28 (65)", a number and its share, is one entry
+        crowded_line_count += len(columns) > len(set(columns))
+    return 3 * crowded_line_count > len(body_lines)
 
 
 def _are_entries_aligned(body_lines, layout):
