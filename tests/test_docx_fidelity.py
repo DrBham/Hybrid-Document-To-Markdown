@@ -4,6 +4,7 @@ import re
 import pytest
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.oxml import parse_xml
 from docx.oxml.ns import nsdecls, qn
 
@@ -147,6 +148,36 @@ def test_numbering_keeps_source_labels(tmp_path):
         assert re.search(rf"^\s*(- )?{re.escape(expected)}$", markdown, re.M), expected
     assert "HDMLIST" not in markdown
     assert markdown.index("Intro") < markdown.index("Detail") < markdown.index("Body text") < markdown.index("Ref two")
+
+
+def test_numbers_of_deeper_levels_are_those_of_word(tmp_path):
+    document = Document()
+    decimals = [("decimal", "%1.", 1), ("decimal", "%1.%2", 1), ("decimal", "%1.%2.%3", 1)]
+    for abstract_id in (90, 91):
+        add_numbering(document, abstract_id, decimals, abstract_id * 10)
+    # A list with a start of its own that begins on the second level
+    add_numbering(document, 92, decimals, 920, start_override=3)
+    numbering = document.part.numbering_part.element
+    # A list that changes its first level and leaves out where that one starts
+    numbering.append(parse_xml(
+        f'<w:num {nsdecls("w")} w:numId="930"><w:abstractNumId w:val="91"/><w:lvlOverride w:ilvl="0"><w:lvl w:ilvl="0">'
+        '<w:numFmt w:val="decimal"/><w:lvlText w:val="%1)"/></w:lvl></w:lvlOverride></w:num>'))
+    for value, num_id, level in (("Minutes", 920, 1), ("Budget", 920, 0), ("Scope", 930, 1), ("Alpha", 900, 0),
+                                 ("Beta", 900, 2), ("Gamma", 900, 2), ("Delta", 900, 1)):
+        numbered(document, value, num_id, level)
+    markdown = convert(document, tmp_path / "levels.docx").markdown
+    labels = dict(reversed(line.strip().removeprefix("- ").split(" ", 1)) for line in markdown.split("\n") if line.strip())
+    assert labels == {"Minutes": "1.1", "Budget": "3.", "Scope": "1.1", "Alpha": "1.", "Beta": "1.1.1", "Gamma": "1.1.2",
+                      "Delta": "1.2"}
+
+
+def test_a_space_at_the_start_of_a_link_stands_before_it(tmp_path):
+    document = Document()
+    paragraph = document.add_paragraph("See the")
+    link_id = document.part.relate_to("https://example.org/a", RT.HYPERLINK, is_external=True)
+    paragraph._p.append(parse_xml(
+        f'<w:hyperlink {nsdecls("w", "r")} r:id="{link_id}"><w:r><w:t xml:space="preserve"> handbook</w:t></w:r></w:hyperlink>'))
+    assert "See the [handbook](https://example.org/a)" in convert(document, tmp_path / "link.docx").markdown
 
 
 def test_bullets_nest_under_numbered_items(tmp_path):

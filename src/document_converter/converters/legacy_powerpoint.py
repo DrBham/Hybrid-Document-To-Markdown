@@ -22,6 +22,7 @@ from ..core.models import UnsupportedSource
 from ..core.markdown_escaping import description_without_path
 from ..embedded_media.picture_formats import convert_to_png
 from .docx_structure import CODE_FONTS, symbol_text
+from .drawing_text import read_drawing
 from .embedded_files import convert_embedded_file, new_placeholder_block
 from .office_package import DAMAGED_MESSAGE, PASSWORD_NEEDED_MESSAGE, open_compound_file
 from .cell_format import BUILTIN_NUMBER_FORMATS, format_number
@@ -592,6 +593,7 @@ class _PresentationConverter:
         self.warnings, self.headers_and_footers, self.comments = [], [], []
         self.bullets_by_master_id, self.footer_by_master, self.masters_listed = {}, {}, set()
         self.converted_object_offsets, self.saved_picture_by_offset = set(), {}
+        self.drawing_by_offset = {}  # (tables, words) of pictures that are Windows drawings
         # The slide that is being written: its number, and the bullets of its master by kind of text
         self.slide_number, self.master_bullets = 0, {}
 
@@ -942,7 +944,7 @@ class _PresentationConverter:
         if shape.object_id in self.object_by_id:
             output = self.embedded_object_html(shape, picture_number)
         elif picture_number:
-            output = f"<p>{self.picture_html(picture_number, shape)}</p>"
+            output = self.picture_html(picture_number, shape)
         if shape.object_id in self.media_ids:
             self.warn("Embedded audio and video were left out.")
 
@@ -1032,7 +1034,7 @@ class _PresentationConverter:
         if not content and program not in PICTURE_PROGRAMS:
             self.warn(OBJECTS_WARNING)
         if picture_number:
-            return f"<p>{self.picture_html(picture_number, shape, label)}</p>" + content
+            return self.picture_html(picture_number, shape, label) + content
         return f"<p>{escape(f'[Embedded object: {label}]')}</p>"
 
     def convert_embedded_object(self, record, label, program):
@@ -1082,7 +1084,10 @@ class _PresentationConverter:
     # Pictures -----------------------------------------------------------------------
 
     def picture_html(self, number, shape, name=""):
-        """An <img> for a picture of the presentation by its number, or its name where it cannot be shown."""
+        """A paragraph with a picture of the presentation by its number, or with its name where it cannot be shown.
+
+        The tables inside a Windows drawing follow it.
+        """
         label = self.picture_label(shape, name)
         entry = self.picture_entries[number - 1] if number <= len(self.picture_entries) else _Record()
         # By the offset of its data, because some programs list a picture once for each use
@@ -1091,16 +1096,24 @@ class _PresentationConverter:
         if is_first_use:
             self.saved_picture_by_offset[offset] = self.save_picture(number, offset)
         file_name, size = self.saved_picture_by_offset[offset]
+        tables, words = self.drawing_by_offset.get(offset, ("", ""))
+        if words and not tables:
+            label = f"{label}: {words}"
         # A copy may take only half of what is left, so that new pictures go first.
         size_limit = self.picture_bytes_left if is_first_use else self.picture_bytes_left // 2
         if not file_name or size > size_limit:
             self.warn("Some pictures were left out because the Markdown would become too large." if file_name else
                       "Some pictures are missing or in a format Markdown viewers cannot show.")
-            return escape(f"[Picture not included: {label}]")
+            return f"<p>{escape(f'[Picture not included: {label}]')}</p>"
         self.picture_bytes_left -= size
         image = f'<img src="{file_name}" alt="{escape(label)}">'
         address = self.address_by_link_id.get(shape.link_id)
-        return f'<a href="{escape(address)}">{image}</a>' if address else image
+        paragraph = f'<p><a href="{escape(address)}">{image}</a></p>' if address else f"<p>{image}</p>"
+        if not tables or not is_first_use:
+            return paragraph
+        token = new_placeholder_block()
+        self.markdown_by_token[token] = tables
+        return f"{paragraph}<div>{token}</div>"
 
     @staticmethod
     def picture_label(shape, name):
@@ -1139,6 +1152,7 @@ class _PresentationConverter:
         for signature, suffix in ((b"\x89PNG", ".png"), (b"\xff\xd8", ".jpg"), (b"GIF8", ".gif")):
             if data.startswith(signature):
                 return data, suffix
+        self.drawing_by_offset[offset] = read_drawing(data, self.options)
         return convert_to_png(data), ".png"
 
     # Pages --------------------------------------------------------------------------

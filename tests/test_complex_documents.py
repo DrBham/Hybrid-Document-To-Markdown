@@ -162,8 +162,11 @@ def test_presentation_chart_and_connector_source(tmp_path):
     assert "ppt/charts/chart1.xml" in result.markdown
 
 
-@pytest.mark.parametrize("literal", ["1.2300", "9007199254740993", "0.123456789012345678901"])
-def test_xlsx_numeric_lexeme_not_rounded(tmp_path, literal):
+@pytest.mark.parametrize(("literal", "shown"), [
+    ("1.2300", "1.2300"), ("9007199254740993", "9007199254740993"),
+    ("0.123456789012345678901", "0.123456789"),  # nobody typed this: a pasted result, shown as Excel does
+])
+def test_the_details_of_a_cell_keep_every_digit_of_its_number(tmp_path, literal, shown):
     source = tmp_path / "numeric.xlsx"
     workbook = Workbook()
     workbook.active.append(["Value"])
@@ -173,7 +176,7 @@ def test_xlsx_numeric_lexeme_not_rounded(tmp_path, literal):
         parts["xl/worksheets/sheet1.xml"] = parts["xl/worksheets/sheet1.xml"].replace(b"<v>1</v>", f"<v>{literal}</v>".encode())
     rewrite_archive(source, replace_value)
     result = ConverterRouter().convert(source)
-    assert f"| {literal} |" in result.markdown
+    assert f"| {shown} |" in result.markdown
     records = json.loads(re.search(r"```json\n(.*?)\n```", result.markdown, re.S).group(1))
     assert next(cell for cell in records["cells"] if cell["cell"] == "A2")["xml_value"] == literal
 

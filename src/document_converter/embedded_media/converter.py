@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import base64
 from collections import defaultdict
+from dataclasses import replace
 import hashlib
 import html
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
+from textwrap import indent
 from typing import NamedTuple
 from urllib.parse import unquote_to_bytes
 
@@ -286,10 +288,21 @@ class EmbeddedMediaDocumentConverter(BaseConverter):
 
     def _write_inline_images(self, result, writer, appendix, warnings) -> dict[str, str]:
         """{token: Markdown} of the pictures whose data the reader handed over."""
+        from ..converters.drawing_text import read_drawing
         in_context = self.options.media_placement == "context"
         markdown_by_token = {}
+        drawings = {}  # {picture: (its tables, its words)}
         for item in result.inline_images:
+            is_first = item.data not in drawings
+            if is_first:
+                drawings[item.data] = read_drawing(item.data, self.options)
+            tables, words = drawings[item.data]
+            own_line = re.search(rf"(?m)^( *){item.token}$", result.markdown)
+            if words and not (tables and own_line):
+                item = replace(item, label=f"{item.label}: {words}")
             written = writer.write(item.data, item.mime_type, item.label, item.html and in_context)
+            if tables and own_line and is_first:
+                written += "\n\n" + indent(tables, own_line[1])  # it may belong to an item of a list
             if item.token not in result.markdown:
                 warnings.append("An image source position was unavailable; image preserved in appendix.")
                 appendix.append(written)

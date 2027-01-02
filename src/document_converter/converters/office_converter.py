@@ -358,6 +358,10 @@ def _write_links(soup, inline_by_token, always_use_brackets):
             text.replace_with(escape_pattern(r"[\[\]]", text))
         needs_brackets = always_use_brackets or re.search(r"[()]", url)
         target = f"](<{url}>)" if needs_brackets else f"]({url})"
+        texts = link.find_all(string=True)
+        if texts[0][0].isspace() and texts[0].strip():  # the space belongs before the link
+            link.insert_before(" ")
+            texts[0].replace_with(texts[0].lstrip())
         link.insert_before(_add_token("OFFICEINLINE", "[", inline_by_token))
         link.insert_after(_add_token("OFFICEINLINE", target, inline_by_token))
         link.unwrap()
@@ -573,7 +577,8 @@ class OfficeConverter:
             if data is None:
                 return _describe_missing_picture(shape, writer.warn)
             properties = shape._element._nvXxPr.cNvPr
-            label = properties.get("descr") or properties.get("title") or shape.name
+            name = "" if shape.name.startswith("Google Shape;") else shape.name  # Google numbers every shape
+            label = properties.get("descr") or properties.get("title") or name or "Picture"
             return images.add(data, mime_type or "image/png", label)
 
         def write_equation(node):

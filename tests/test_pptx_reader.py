@@ -208,3 +208,13 @@ def test_a_chart_shown_on_two_slides_is_named_on_the_second(tmp_path):
     markdown = convert(deck, tmp_path / "twice.pptx").markdown
     assert markdown.count("| Jan | 3 |") == 1
     assert "[Same chart as before]" in markdown.split("Slide number: 2")[1]
+
+
+def test_a_shape_name_that_google_slides_made_up_is_no_description(tmp_path):
+    from PIL import Image
+    Image.new("RGB", (4, 4)).save(tmp_path / "dot.png")
+    deck = Presentation()
+    new_slide(deck).shapes.add_picture(str(tmp_path / "dot.png"), 0, 0).name = "Google Shape;23;p7"
+    shape = deck.slides[0].shapes[-1]
+    del shape._element.nvPicPr.cNvPr.attrib["descr"]  # python-pptx puts the file name there
+    assert "![Picture](" in convert(deck, tmp_path / "google.pptx").markdown.replace("][", "](")

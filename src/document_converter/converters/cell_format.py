@@ -3,7 +3,7 @@
 ``format_number`` is for numbers and dates, ``format_text`` for texts. The readers of .xlsx, .xls and .ppt files
 use them.
 A typed number is never rounded: decimals that its format hides are shown all the same. The result of a
-formula is shown as Excel displays it.
+formula is shown as Excel displays it, and so is a result that somebody pasted as a value.
 """
 from collections import namedtuple
 from datetime import date, timedelta
@@ -28,6 +28,7 @@ BUILTIN_NUMBER_FORMATS = {
     **dict.fromkeys((*range(27, 32), 36, *range(50, 59)), SHORT_DATE), **dict.fromkeys(range(32, 36), "h:mm:ss"),
 }
 # How libraries spell 14 and 22 when they write the code out.
+_DIGITS_OF_A_RESULT = 12  # nobody types so many digits for a number with decimals
 _SYSTEM_DATE_FORMATS = {"mm-dd-yy": SHORT_DATE, "m/d/yy": SHORT_DATE, "m/d/yy h:mm": SHORT_DATE + " h:mm"}
 _ENGLISH_NAMES = (
     ("January", "February", "March", "April", "May", "June",
@@ -438,11 +439,15 @@ def format_number(raw, number_format, typed=True, date1904=False):
     has_more_than_15_digits = len(re.sub("E.*|[-.]", "", raw).strip("0")) > 15
     if has_more_than_15_digits and len(shortened := format(value, ".13G")) < 12 and "E" not in shortened:
         text = shortened
+    significant_digits = re.sub(r"E.*|\D", "", text).lstrip("0")
+    is_pasted_result = "." in text and len(significant_digits) >= _DIGITS_OF_A_RESULT
+    keeps_decimals = typed and not is_pasted_result
     code = str(number_format or "General")
     with localcontext() as context:
         context.prec = 400  # a double has at most 309 digits before the point
         value = Decimal(text)
-        typed_text = text if typed else None
+        # General has eleven characters, too few for a large number.
+        typed_text = text if keeps_decimals or typed and abs(value) >= 10 ** 9 else None
         if code == "General":
             return _format_general(value, typed_text)
         sections = _parse_sections(code)
@@ -459,13 +464,13 @@ def format_number(raw, number_format, typed=True, date1904=False):
             shown = " ".join("".join(literal for _, literal in section.tokens).split())
             return f"{shown} ({text})" if typed and value and shown else shown
         if section.kind in {"general", "text"}:
-            number_text = _format_general(absolute_value, text.lstrip("-") if typed else None)
+            number_text = _format_general(absolute_value, typed_text and typed_text.lstrip("-"))
             shown = "".join(number_text if kind in {"general", "@"} else literal for kind, literal in section.tokens)
         else:
             try:
-                shown = _format_digits(section.tokens, absolute_value, typed)
+                shown = _format_digits(section.tokens, absolute_value, keeps_decimals)
             except (InvalidOperation, OverflowError):
-                shown = _format_general(absolute_value, text.lstrip("-") if typed else None)
+                shown = _format_general(absolute_value, typed_text and typed_text.lstrip("-"))
     return ("-" if needs_minus else "") + " ".join(shown.split())
 
 

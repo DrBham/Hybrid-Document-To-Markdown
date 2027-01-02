@@ -5,7 +5,7 @@ uses all of it. legacy_word and rtf_reader fill a ListNumbering from the list ta
 html_converter and pptx_reader use the number formats.
 """
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import NamedTuple
 from uuid import uuid4
 
@@ -248,8 +248,7 @@ class ListNumbering:
         """``root`` is the numbering part, or None: a reader of another format fills ``lists_by_id`` itself."""
         self.lists_by_id = {}  # {list id: (id of its definition, {level: ListLevel}, {level: start of this list})}
         self.counters = {}  # {definition id: {level: number of its last item}}
-        self.pending_starts = {}  # {definition id: {level: number of its next item}}
-        self.started_lists = set()
+        self.started_levels = set()  # (list id, level) that had an item
         if root is not None:
             self._read_lists(root, styles)
 
@@ -274,7 +273,11 @@ class ListNumbering:
             for override in node.findall(word_tag("lvlOverride")):
                 index = to_integer(override.get(word_tag("ilvl")))
                 if override.find(word_tag("lvl")) is not None:
-                    levels[index] = _read_level(override.find(word_tag("lvl")))
+                    new_level = override.find(word_tag("lvl"))
+                    if new_level.find(word_tag("start")) is None and index in levels:
+                        levels[index] = replace(_read_level(new_level), start=levels[index].start)
+                    else:
+                        levels[index] = _read_level(new_level)
                 if override.find(word_tag("startOverride")) is not None:
                     starts[index] = to_integer(get_value(override.find(word_tag("startOverride"))))
             self.lists_by_id[node.get(word_tag("numId"))] = (definition_id, levels, starts)
@@ -289,18 +292,18 @@ class ListNumbering:
             return None
         definition_id, levels, starts = entry
         counters = self.counters.setdefault(definition_id, {})
-        pending_starts = self.pending_starts.setdefault(definition_id, {})
-        if list_id not in self.started_lists:
-            # Lists with the same definition count on together; one with a start of its own begins anew.
-            self.started_lists.add(list_id)
-            for index, start in starts.items():
-                _forget_levels(counters, [level for level in counters if level >= index])
-                pending_starts[index] = start
         level = levels[level_index]
-        if level_index in counters:
+        # Lists with the same definition count on together, but a level with a start of its own begins anew there.
+        if level_index in starts and (list_id, level_index) not in self.started_levels:
+            counters[level_index] = starts[level_index]
+        elif level_index in counters:
             counters[level_index] += 1
         else:
-            counters[level_index] = pending_starts.pop(level_index, level.start)
+            counters[level_index] = starts.get(level_index, level.start)
+        self.started_levels.add((list_id, level_index))
+        for index in range(level_index):  # an outer level without an item counts as if it had its first one
+            if index in levels:
+                counters.setdefault(index, levels[index].start)
         _forget_levels(counters, [deeper for deeper in counters if deeper > level_index
                                   and _restarts_after(levels.get(deeper), level_index)])
         if level.number_format == "bullet" or re.fullmatch("[\ue000-\uf8ff]", level.template):
@@ -308,7 +311,7 @@ class ListNumbering:
             has_words = len(re.findall(r"[^\W\d_]", level.template)) > 1
             words = level.template.strip() if has_words else ""
             return ("ordered", words) if words else ("bullet", "")
-        label = "" if level.is_hidden else _fill_template(level, levels, counters, pending_starts)
+        label = "" if level.is_hidden else _fill_template(level, levels, counters)
         return ("ordered", label) if label else ("none", "")
 
 
@@ -323,12 +326,12 @@ def _restarts_after(level, outer_index):
     return level is None or level.restart is None or level.restart != 0 and outer_index < level.restart
 
 
-def _fill_template(level, levels, counters, pending_starts):
+def _fill_template(level, levels, counters):
     """The label of an item: the template of its level with the current numbers."""
     def number_of_level(match):
         index = int(match[1]) - 1
         counted = levels.get(index)
-        value = counters.get(index, pending_starts.get(index, counted.start if counted else 1))
+        value = counters.get(index, counted.start if counted else 1)
         if counted is None or level.is_legal and counted.number_format != "none":
             return str(value)
         return format_list_number(value, counted.number_format)

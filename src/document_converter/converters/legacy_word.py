@@ -33,10 +33,10 @@ from .docx_fields import (FIELD_ARGUMENT_PATTERN, GENERATED_FIELDS, LINK_FIELD_P
 from .docx_numbering import ListLevel, ListNumbering, format_list_number
 from .docx_structure import (CODE_FONTS, CODE_LINE_PATTERN, CODE_STYLE_PATTERN, COURIER_FONTS, MARKDOWN_NUMBER_PATTERN,
                              NUMERIC_LABEL_PATTERN, PAGE_NUMBER_PATTERN, SECTION_NAME_PATTERN, SECTION_TITLE_PATTERN)
+from .drawing_text import read_drawing
 from .embedded_files import convert_embedded_file, new_placeholder_block
-from .html_converter import url_scheme
+from .html_converter import url_scheme, write_html_page
 from .office_package import DAMAGED_MESSAGE, PASSWORD_NEEDED_MESSAGE, open_compound_file
-from .html_converter import write_html_page
 
 # Number formats (nfc) under the names of WordprocessingML.
 LIST_NUMBER_FORMATS = (
@@ -237,6 +237,7 @@ class DocumentWriter:
         self.side_text = False
         self.format_cache = {}
         self.name_by_picture_hash, self.inline_pictures = {}, {}
+        self.words_by_picture_name = {}  # of Windows drawings
         self.target_by_bookmark = {}
         self.embedded_file_blocks = []
         self.automatic_counts = None  # of the lists without a list table, see number_without_list_table
@@ -688,14 +689,16 @@ class DocumentWriter:
         if key not in self.name_by_picture_hash:
             signatures = (b"\x89PNG", ".png"), (b"\xff\xd8\xff", ".jpg"), (b"GIF8", ".gif")
             suffix = next((suffix for signature, suffix in signatures if picture.startswith(signature)), None)
+            words = ""
             if suffix is None:
+                words = read_drawing(picture, self.options)[1]
                 picture, suffix = convert_to_png(picture), ".png"
                 if picture is None:
                     return ""
                 self.warnings.append("Pictures that browsers cannot show (EMF, WMF, TIFF) were redrawn as PNG.")
                 progress.report(len(self.name_by_picture_hash) + 1, len(self.name_by_picture_hash) + 2)
             name = f"image{len(self.name_by_picture_hash) + 1}{suffix}"
-            self.name_by_picture_hash[key] = name
+            self.name_by_picture_hash[key], self.words_by_picture_name[name] = name, words
             (self.folder / name).write_bytes(picture)
         return self.name_by_picture_hash[key]
 
@@ -712,6 +715,9 @@ class DocumentWriter:
         if self.picture_bytes > min(self.options.max_uncompressed_bytes, self.options.max_output_bytes // 2):
             self.warnings.append("Pictures were left out where the Markdown would have become too large.")
             return "[Picture not included]"
+        words = self.words_by_picture_name[name]
+        if words:
+            alt = f"{alt}: {words}" if meaningful_alt_text(alt) else words
         alt_attribute = f'alt="{escape(alt)}"' if meaningful_alt_text(alt) else _MISSING_ALT
         return f'<img src="{name}" {alt_attribute}>'
 
