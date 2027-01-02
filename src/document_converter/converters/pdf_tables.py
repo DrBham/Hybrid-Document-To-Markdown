@@ -790,14 +790,17 @@ def _fill_aligned_grid(run, columns):
 
 
 def _table_keeps_text(table, rows, page):
-    """Reject a detected table whose cells hold under half the text lying beneath it, or mostly sideways text."""
+    """Reject a detected table whose cells hold under half the text lying beneath it, or mostly sideways text.
+
+    Rules that were found in a picture can have gaps, and a cell with a gap is left out: they have to hold all of it.
+    """
     x0, top, x1, bottom = table.bbox
     chars = [char for char in page.chars if not char["text"].isspace()
              and x0 <= (char["x0"] + char["x1"]) / 2 <= x1 and top <= (char["top"] + char["bottom"]) / 2 <= bottom]
     if 2 * sum(not char.get("upright", True) for char in chars) > len(chars):
         return False  # cells would hold reversed fragments; read_rotated_text() reads such text
     kept_count = sum(len("".join((value or "").split())) for row in rows for value in row)
-    return kept_count * 2 >= len(chars)
+    return kept_count * (1 if getattr(page, "has_rules_of_picture", False) else 2) >= len(chars)
 
 
 def find_ruled_tables(page, page_number, words, counts, options):

@@ -23,7 +23,7 @@ from .pdf_regions import (
     read_rotated_text, is_slanted, rotate_box_back,
 )
 from .pdf_attachments import NO_TEXT_MESSAGE, append_attached_files
-from .pdf_scans import is_covered_by_pictures, is_scan, recognize_page_text
+from .pdf_scans import add_tables_in_pictures, is_covered_by_pictures, is_scan, recognize_page_text
 from . import fast_pdf_objects
 # pdfplumber comes from there, because that module prepares it: the package has no cipher library.
 from .fast_pdf_objects import open_readable_pdf, pdfplumber, read_page_objects
@@ -68,15 +68,18 @@ class _MarginLine:
     item: tuple[float, float, dict]
     region: list  # the list of the page that holds the item
     side: str  # "top" or "bottom"
-    text_key: tuple[str, str]  # side and text, with "#" for the number of the page
+    repeat_keys: set[tuple]  # equal for the same line on another page, see _repeat_keys
     number_key: tuple[str, int] | None  # side, and how far a number in the line is ahead of the page number
+    page_count: int  # on so many pages it stands at this place
+    is_at_edge: bool = False  # it stands where only running heads and page numbers are usual
 
     @property
-    def counting_key(self):
-        return self.number_key or self.text_key
+    def is_repeated(self):
+        return self.page_count >= 3
 
 
 _HEADING_SIZE_RATIO = 1.15  # text this much larger than the body text is a heading
+_SLIDE_TEXT_SIZE = 16  # text this large at the top of a page is the title of a slide, whatever its body text
 _MEDIA_TOKEN_PREFIX = "HYBRIDPAGE"  # stands in the Markdown until a picture of the page takes its place
 
 _NUMBERED_HEADING_PATTERN = re.compile(r"^(\d{1,2}(?:\.\d+)*)\.?\s+\S")
@@ -99,6 +102,12 @@ _DOT_LEADER_PATTERN = re.compile(r"(?:\.\s?){5,}")  # the dots of a table of con
 _SYMBOL_FONT_PATTERN = re.compile(r"wingding|(?<!ui)(?<!ui )symbol|dingbat", re.I)
 _TIGHT_LIST_NUMBER_PATTERN = re.compile(r"^(\(\d{1,2}\)|(?:\d{1,2}|[a-z])[.)])(?=[^\W\d_]{3})")
 _NUMBER_AT_EDGE_PATTERN = re.compile(r"^\d{1,4}\b(?!\.\d)|(?<![.\d])\d{1,4}$")
+_ANY_PAGE_NUMBER_PATTERN = re.compile(r"(?<!\d)\d{1,4}(?!\d)|\b[ivxl]+\b")
+# "Table 2" on page 8 and "Table 3" on page 9 are no page numbers, and neither is "Invoice No. 1001".
+_LABEL_BEFORE_NUMBER_PATTERN = re.compile(
+    r"\b(?:table|fig(?:ure|\.)|appendix|annex|attachment|exhibit|chapter|section|part|article|"
+    r"tabel|gambar|lampiran|bab|bagian|pasal|no\.?|nos\.|nr\.?|number|nomor|invoice|receipt|faktur|kwitansi)[\s:#]*$")
+_WORD_PATTERN = re.compile(r"[^\W\d_]{2,}")
 _PAGE_WORD_PATTERN = re.compile(r"\b(?:page|hal(?:aman)?|seite)\b|^[A-Z]{1,5}[-–]\d+$", re.I)
 
 # The warning for every entry of the counts that is not empty, in the order of the result.
@@ -120,6 +129,8 @@ _WARNING_BY_COUNT = {
                             "It is in the result too.",
     "ocr_pages": "{} page(s) are pictures of text and were read by text recognition (OCR). "
                  "Check names, numbers and amounts against the pictures.",
+    "ocr_tables": "{} table(s) in pictures were read by text recognition (OCR). "
+                  "Check names, numbers and amounts against the pictures.",
     "unread_pages": "Text recognition could not read much of {} page(s): the text is faint, handwritten, "
                     "or in a script other than Latin, Chinese or Japanese. See the pictures.",
     "failed_pages": "Text recognition did not work for {} page(s): too little memory is free, or this computer "
@@ -506,20 +517,43 @@ def _region_lines(page):
     return [(item, region) for region in page.regions for item in region if isinstance(item[2], dict)]
 
 
-def _mask_page_number(text, page):
-    """The text in lower case with "#" for the number of its page, to compare it with other pages."""
-    return re.sub(rf"(?<!\d){page.number}(?!\d)", "#", text).casefold()
+def _repeat_keys(line, side, page):
+    """Keys that the same line has on another page: its text and its place, with "#" for a number that counts the pages.
+
+    A number may be the one that counts the pages ("Page 3 GAO-04-559", "CRS-3", "iv"): it gives a key with the distance
+    between it and the real number of the page. "Patient 1001", "INV-0001", "Class VII" and "10 March" can go up with the
+    pages too, but are content. So the number has to be that of the page, or roman in small letters, or to stand apart
+    from the text at one end, or the line has to say "page".
+    """
+    distance = line["top"] if side == "top" else page.height - line["bottom"]
+    text = line["text"]
+    texts = {(text.casefold(), None)}
+    for number in _ANY_PAGE_NUMBER_PATTERN.finditer(text) if len(text) <= 200 else ():
+        if _LABEL_BEFORE_NUMBER_PATTERN.search(text[:number.start()].casefold()):
+            continue
+        value = int(number[0]) if number[0].isdecimal() else _roman_value(number[0])
+        is_apart = line["wide_gap_count"] and (number.start() == 0 or number.end() == len(text))
+        if (number[0] != str(page.number) and number[0].isdecimal() and re.search(r"[^\W\d_]{2}", text)
+                and not is_apart and not _PAGE_WORD_PATTERN.search(text)):
+            continue
+        texts.add(((text[:number.start()] + "#" + text[number.end():]).casefold(), value - page.number))
+    # Two grids of 6 points, one moved by half a step: places less than 3 points apart share a step of one of them.
+    places = (0, distance // 6), (1, (distance + 3) // 6)
+    return {(side, *text_and_number, place) for text_and_number in texts for place in places}
 
 
-def _text_and_height(line, page):
-    """Equal for a line that stands at the same height on several pages."""
-    return _mask_page_number(line["text"], page), round(line["top"] / 3)
+def _roman_value(text):
+    """The value of a roman number in small letters."""
+    values = ["ivxl".index(letter) for letter in text]
+    values = [(1, 5, 10, 50)[value] for value in values]
+    return sum(-value if value < following else value for value, following in zip(values, values[1:] + [0]))
 
 
-def _find_margin_lines(page, page_count_by_place):
+def _find_margin_lines(page, page_count_by_key, page_count):
     """The lines from each page edge inwards, up to the first one outside the margin.
 
-    ``page_count_by_place`` counts the pages on which a _text_and_height occurs.
+    ``page_count_by_key`` tells on how many of the ``page_count`` pages a line stands at the same place. Such a line
+    belongs to the margin even if it is tall, as a coat of arms with "PRESIDEN" and "- 2 -" below it.
     """
     from_top = sorted(_region_lines(page), key=lambda pair: pair[0][2]["top"])
     margin_lines = []
@@ -527,32 +561,53 @@ def _find_margin_lines(page, page_count_by_place):
         margin = []
         for item, region in lines:
             line = item[2]
+            margin_line = _describe_margin_line(item, region, side, page, page_count_by_key)
             if side == "top":
-                is_in_margin = (line["bottom"] < page.height * 0.1
-                                or page_count_by_place[_text_and_height(line, page)] >= 3)
+                is_at_edge = line["bottom"] < page.height * 0.1
+                is_in_margin = is_at_edge or margin_line.is_repeated and line["bottom"] < page.height * 0.2
             else:
-                is_in_margin = line["top"] > page.height * 0.88
-            if not is_in_margin or line["size"] >= _HEADING_SIZE_RATIO * page.body_size:
-                last = margin[-1][0][2] if margin else None
-                gap = max(line["top"] - last["bottom"], last["top"] - line["bottom"]) if last else 0
-                if gap < 0.8 * line["size"]:
-                    margin = []  # these lines run on into the text
+                is_at_edge = is_in_margin = line["top"] > page.height * 0.88
+            if is_in_margin and line["size"] >= min(_HEADING_SIZE_RATIO * page.body_size, _SLIDE_TEXT_SIZE):
+                # The title of a few slides is no running head, one on half of all pages is. "Question 1" and
+                # "Question 2" are two titles, a bare number is that of the page unless it is as large as a title.
+                is_page_number = margin_line.number_key and line["size"] < _SLIDE_TEXT_SIZE
+                is_in_margin = margin_line.is_repeated and 2 * max(
+                    page_count_by_key[key] for key in margin_line.repeat_keys if is_page_number or key[2] is None
+                ) >= page_count
+            if not is_in_margin:
+                # Lines that run on into the text belong to it, but not a page number, or a head of most pages close
+                # above new text. In a form that fills every page, the text repeats too.
+                while margin and _gap_between(margin[-1].item[2], line) < 0.8 * line["size"]:
+                    last = margin[-1]
+                    is_head = side == "top" and 2 * last.page_count > page_count and not margin_line.is_repeated
+                    if last.is_at_edge and last.is_repeated and (last.number_key or is_head):
+                        break
+                    line = margin.pop().item[2]
                 break
-            margin.append((item, region))
-        margin_lines += [_describe_margin_line(item, region, side, page) for item, region in margin]
+            margin_line.is_at_edge = is_at_edge
+            margin.append(margin_line)
+        margin_lines += margin
     return margin_lines
 
 
-def _describe_margin_line(item, region, side, page):
+def _gap_between(line, other):
+    """The height of the empty space between two lines; negative when they stand side by side."""
+    return max(line["top"] - other["bottom"], other["top"] - line["bottom"])
+
+
+def _describe_margin_line(item, region, side, page, page_count_by_key):
     line = item[2]
     text = line["text"]
     number = _NUMBER_AT_EDGE_PATTERN.search(text)
     number_key = None
     if number and len(text) <= 80:
         stands_alone = line["wide_gap_count"] or not re.search(r"[^\W\d_]{2}", text)
-        if stands_alone or _PAGE_WORD_PATTERN.search(text):
+        has_label = _LABEL_BEFORE_NUMBER_PATTERN.search(text[:number.start()].casefold())
+        if stands_alone and not has_label or _PAGE_WORD_PATTERN.search(text):
             number_key = side, int(number.group()) - page.number
-    return _MarginLine(item, region, side, (side, _mask_page_number(text, page)), number_key)
+    repeat_keys = _repeat_keys(line, side, page)
+    return _MarginLine(item, region, side, repeat_keys, number_key,
+                       max(page_count_by_key[key] for key in repeat_keys))
 
 
 def _drop_running_lines(pages):
@@ -560,34 +615,42 @@ def _drop_running_lines(pages):
 
     A line also counts as repeated when the number at its start or end follows the page
     count on three or more pages: running heads change their text with each section.
+    Such a line stays once if it holds a word that stands nowhere else.
     Returns how many lines were removed.
     """
-    # A tall head (a coat of arms, "PRESIDEN", "- 2 -") reaches below the margin, but stands at the same place on
-    # every page.
-    page_count_by_place = Counter(
-        place for page in pages for place in {
-            _text_and_height(line, page) for (_top, _x0, line), _region in _region_lines(page)
-            if line["bottom"] < 0.2 * page.height})
-    margins = [_find_margin_lines(page, page_count_by_place) for page in pages]
-    page_count_by_key = Counter(
-        key for margin in margins
-        for key in {key for line in margin for key in (line.text_key, line.number_key) if key})
+    page_count_by_key = Counter()
+    for page in pages:
+        keys = set()
+        for (_top, _x0, line), _region in _region_lines(page):
+            if line["bottom"] < 0.3 * page.height:  # the margin and the text below it
+                keys |= _repeat_keys(line, "top", page)
+            elif line["top"] > 0.8 * page.height:
+                keys |= _repeat_keys(line, "bottom", page)
+        page_count_by_key.update(keys)
+    margins = [_find_margin_lines(page, page_count_by_key, len(pages)) for page in pages]
+    page_count_by_number = Counter(
+        key for margin in margins for key in {line.number_key for line in margin if line.number_key})
     # The first lines of the page after each page: one of them starts with the catchword ("Pasal 5 . . .").
     next_page_starts = [[item[2]["text"] for item, _region in _region_lines(page)][:8] for page in pages[1:]] + [[]]
+    margin_line_ids = {id(line.item) for margin in margins for line in margin}
+    words_of_text = {word for page in pages for item, _region in _region_lines(page) if id(item) not in margin_line_ids
+                     for word in _WORD_PATTERN.findall(item[2]["text"].casefold())}
     kept_keys, dropped_count = set(), 0
     for page, margin, next_lines in zip(pages, margins, next_page_starts):
         if len(margin) == sum(map(len, page.regions)):
             continue  # never empty a page
         for line in margin:
             text = line.item[2]["text"]
-            is_repeated = page_count_by_key[line.text_key] >= 3 and line.text_key in kept_keys
-            counts_pages = line.number_key and page_count_by_key[line.number_key] >= 3
-            if (is_repeated or counts_pages or _is_page_number(line, page, page_count_by_key[line.counting_key])
+            page_count = page_count_by_number[line.number_key] if line.number_key else line.page_count
+            was_kept_before = any(key in kept_keys and page_count_by_key[key] >= 3 for key in line.repeat_keys)
+            counts_pages = (line.number_key and page_count >= 3
+                            and words_of_text.issuperset(_WORD_PATTERN.findall(_PAGE_WORD_PATTERN.sub("", text.casefold()))))
+            if (was_kept_before or counts_pages or _is_page_number(line, page, page_count)
                     or line.side == "bottom" and _is_catchword(text, next_lines)):
                 line.region.remove(line.item)
                 dropped_count += 1
             else:
-                kept_keys.add(line.text_key)
+                kept_keys |= line.repeat_keys
     return dropped_count + _drop_watermarks(pages)
 
 
@@ -765,6 +828,9 @@ class _PageReader:
         can_recognize = not self.is_turned_upright and self.pdfium_document is not None
         if can_recognize and is_scan(page, chars, self.pdfium_document):
             chars = self._recognize_text(chars)
+        if can_recognize and not self.is_scanned and not page_rotation(chars):
+            self.counts["ocr_tables"] += add_tables_in_pictures(page, self.pdfium_document, self.number - 1)
+            chars = [char for char in page.chars if char.get("text", "")]
         turn = 0 if self.is_turned_upright or self.is_scanned else page_rotation(chars)
         if turn:
             return self._read_turned_page(turn)
@@ -849,7 +915,7 @@ class _PageReader:
             bbox = x0, top, x1, bottom = (
                 float(image["x0"]), float(image["top"]), float(image["x1"]), float(image["bottom"]))
             token = _new_media_token()
-            cell = self._find_cell((x0 + x1) / 2, (top + bottom) / 2)
+            cell = self._find_cell(bbox)
             if cell is not None:
                 cell.media_tokens.append(token)
                 self.media_slots.append(PageMediaSlot(token, self.number, bbox, html=True))
@@ -858,9 +924,14 @@ class _PageReader:
                 self.media_slots.append(PageMediaSlot(token, self.number, bbox))
         return picture_items
 
-    def _find_cell(self, x, y):
-        """The cell of a ruled table at a point of the page, or None."""
+    def _find_cell(self, picture_box):
+        """The cell of a ruled table that holds the middle of a picture, or None."""
+        left, upper, right, lower = picture_box
+        x, y = (left + right) / 2, (upper + lower) / 2
         for table in self.tables:
+            if (left < table.bbox[0] + 3 and upper < table.bbox[1] + 3
+                    and table.bbox[2] - 3 < right and table.bbox[3] - 3 < lower):
+                continue  # the picture shows the table or lies behind it
             for row in table.rows:
                 for cell in row:
                     if cell.bbox is None:

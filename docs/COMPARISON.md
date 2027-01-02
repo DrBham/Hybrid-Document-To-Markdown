@@ -1,14 +1,14 @@
 # Comparison with MarkItDown and Pandoc
 
-The same files went through this app, [MarkItDown](https://github.com/microsoft/markitdown) 0.1.10, and [Pandoc](https://pandoc.org) 3.15 on one computer on 2027-01-01. Most of these files were also used to improve this app, so the numbers favor it. The 36 table pages in the fifth row were kept apart while the tables were improved for the next version.
+The same files went through this app, [MarkItDown](https://github.com/microsoft/markitdown) 0.1.10, and [Pandoc](https://pandoc.org) 3.15 on one computer on 2027-01-01; the PDF rows of this app are from 2027-01-02. Most of these files were also used to improve this app, so the numbers favor it. The 36 table pages in the fifth row were kept apart while the tables were improved for the next version.
 
 | Files | What counts | This app | MarkItDown | Pandoc |
 |---|---|:---:|:---:|:---:|
-| 231 PDF pages with columns | Text in the right order | 650 of 884 | 347 of 884 | ❌ |
+| 231 PDF pages with columns | Text in the right order | 651 of 884 | 347 of 884 | ❌ |
 | 62 PDF pages with long, small text | Text found | 371 of 442 | 138 of 442 | ❌ |
-| 266 PDF pages | Page headers and footers left out | 249 of 753 | 289 of 753 | ❌ |
-| 188 PDF pages with tables | Values in the right cell | 776 of 1,020 | 202 of 1,020 | ❌ |
-| 36 of these, kept apart | Values in the right cell | 140 of 186 | 42 of 186 | ❌ |
+| 266 PDF pages | Page headers and footers left out | 251 of 753 | 289 of 753 | ❌ |
+| 188 PDF pages with tables | Values in the right cell | 800 of 1,020 | 202 of 1,020 | ❌ |
+| 36 of these, kept apart | Values in the right cell | 145 of 186 | 42 of 186 | ❌ |
 | 98 old scans | Text found, and in order | 78 of 456 | 0 of 456 | ❌ |
 | 150 Word 97-2003 files | Words kept | 98.7 % | ❌ | ❌ |
 | 150 PowerPoint 97-2003 files | Words kept | 97.0 % | ❌ | ❌ |
@@ -27,7 +27,7 @@ The speed is close: 40 web pages took 1.8 s with this app, 1.2 s with MarkItDown
 
 ## How this was measured
 
-- The PDF pages and their checks come from [olmOCR-bench](https://huggingface.co/datasets/allenai/olmOCR-bench), without its checks for formulas. This app keeps page headers and footers on purpose, so it scores low there.
+- The PDF pages and their checks come from [olmOCR-bench](https://huggingface.co/datasets/allenai/olmOCR-bench), without its checks for formulas. Each page is a file of its own there. This app leaves out a header only when it repeats on several pages, so it scores low there.
 - "Words kept" is the share of the words in a file that are also in the Markdown, averaged over the files; a file that failed counts as 0. Numbers are not counted, and neither is text that a converter adds.
 - The words of the old Office and RTF files come from the text filters of Windows. For Excel they include names and hidden sheets, which this app leaves out with a note, so no program reaches 100 %.
 - MarkItDown ran without plugins and without an AI service. It reads the 27 RTF files as plain text, so their control codes are in the result. One Excel file was stopped after 150 seconds.

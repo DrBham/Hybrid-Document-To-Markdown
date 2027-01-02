@@ -6,7 +6,7 @@
 
 A Windows app that turns Word, PDF, Excel, PowerPoint, mail, and scans into Markdown text, on your own computer.
 
-[![Tests](https://img.shields.io/badge/tests-1919%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-run-from-source)
+[![Tests](https://img.shields.io/badge/tests-1932%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-run-from-source)
 [![Release](https://img.shields.io/github/v/release/DrBham/Hybrid-Document-To-Markdown?include_prereleases&style=flat-square&color=B59A68)](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases)
 [![License](https://img.shields.io/badge/license-MIT-F59E0B?style=flat-square)](LICENSE)
@@ -123,20 +123,20 @@ Everything also works from the keyboard: **Ctrl+O** adds files, **Ctrl+Enter** p
 ## ⚠️ Limits
 
 - **Scans:** the app found 96.5 % of the words on 40 scanned letters and magazines, 88.4 % on 24 photos of receipts, and 84.9 % on 50 forms. Handwriting and poor photos are worse. It reads Latin, Greek, Chinese, and Japanese, but not Arabic or Cyrillic. Very old processors (without SSE4.1) cannot use this part.
-- **PDF tables:** about one in four checks failed in our test (776 of 1,020 passed). Compare tables with the original.
+- **PDF tables:** about one in five checks failed in our test (800 of 1,020 passed). Compare tables with the original.
 - **Size:** files over 100 MB, PDF files over 500 pages, and workbooks over 1,000,000 cells are refused.
 - **Locks:** the app opens PDF files with a password, but no locked Word, Excel, or PowerPoint files and no e-books with copy protection. Save a copy without the password and add that.
 - **Not tested yet:** an old computer with 2 GB of memory.
 
 ## 📊 Compared with MarkItDown and Pandoc
 
-The same public files went through this app, [MarkItDown](https://github.com/microsoft/markitdown) 0.1.10, and [Pandoc](https://pandoc.org) 3.15 on 2027-01-01. Most of these files were also used to improve this app, so the numbers favor it.
+The same public files went through this app, [MarkItDown](https://github.com/microsoft/markitdown) 0.1.10, and [Pandoc](https://pandoc.org) 3.15 on 2027-01-01; the PDF rows of this app are from 2027-01-02. Most of these files were also used to improve this app, so the numbers favor it.
 
 | Files | What counts | This app | MarkItDown | Pandoc |
 |---|---|:---:|:---:|:---:|
-| 231 PDF pages with columns | Text in the right order | **650** of 884 | 347 | ❌ |
-| 188 PDF pages with tables | Values in the right cell | **776** of 1,020 | 202 | ❌ |
-| 266 PDF pages | Page headers and footers left out | 249 of 753 | **289** | ❌ |
+| 231 PDF pages with columns | Text in the right order | **651** of 884 | 347 | ❌ |
+| 188 PDF pages with tables | Values in the right cell | **800** of 1,020 | 202 | ❌ |
+| 266 PDF pages | Page headers and footers left out | 251 of 753 | **289** | ❌ |
 | 98 old scans | Text found, and in order | **78** of 456 | 0 | ❌ |
 | 150 old Word files (`.doc`) | Words kept | **98.7 %** | ❌ | ❌ |
 | 150 old PowerPoint files (`.ppt`) | Words kept | **97.0 %** | ❌ | ❌ |
@@ -161,7 +161,7 @@ $env:PYTHONPATH = "src"
 python -m document_converter
 ```
 
-The window opens with an empty list. To run the tests, use `python -m pytest -q`; the last line says `1919 passed`.
+The window opens with an empty list. To run the tests, use `python -m pytest -q`; the last line says `1932 passed`.
 
 ```mermaid
 flowchart LR

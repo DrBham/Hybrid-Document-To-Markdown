@@ -139,6 +139,19 @@ def test_numbers_that_follow_the_page_are_not_always_page_numbers(tmp_path):
     markdown = pdf(tmp_path / "a.pdf", pages, [b"<< >>"]).markdown
     assert all(f"Invoice No. {1000 + number}" in markdown for number in range(1, 5))
     assert not re.search(r"(?m)^Page \d", markdown)
+    roman = ("", "VII", "VIII", "IX", "X")
+    for head, foot in ((lambda number: f"Patient {2040 + number}", lambda number: f"Page {number}"),
+                       (lambda number: "Clinic", lambda number: f"Receipt number: {310 + number}"),
+                       (lambda number: f"Receipt INV-000{number}", lambda number: f"Certificate ID: {1000 + number}"),
+                       (lambda number: f"DAFTAR SISWA KELAS {roman[number]}", lambda number: f"{1000 + number}/UN/2026 No. Sertifikat")):
+        pages = [text(60, 770, head(number)) + PROSE + text(60, 200, f"Result {number * 17}") + text(280, 20, foot(number))
+                 for number in range(1, 5)]
+        markdown = pdf(tmp_path / "b.pdf", pages, [b"<< >>"]).markdown
+        assert all(line in markdown for number in range(1, 5) for line in (head(number), foot(number)) if "Page" not in line)
+    for left, right in (("Daily report", "{} March 2026"), ("Invoice No.", "10{}")):
+        pages = [text(60, 770, left) + text(400, 770, right.format(9 + number)) + PROSE for number in range(1, 5)]
+        markdown = pdf(tmp_path / "c.pdf", pages, [b"<< >>"]).markdown
+        assert all(right.format(9 + number) in markdown for number in range(1, 5))
 
 
 def test_vertical_headings_of_a_table_read_forwards(tmp_path):

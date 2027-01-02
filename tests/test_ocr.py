@@ -452,3 +452,117 @@ def test_rows_that_stand_close_are_not_mixed(tmp_path, monkeypatch):
     _page([]).save(tmp_path / "form.png")
     markdown = _convert(tmp_path / "form.png").markdown
     assert "DOSAGE" in markdown and "(mgkg WEIGHT)" in markdown
+
+
+def _table_picture(rows, cell=(260, 60), size=(850, 1100), corner=(20, 20)):
+    """A page with a ruled table of ``rows``; returns it and the boxes (x, y, text) of its cells."""
+    page = Image.new("RGB", size, "white")
+    draw = ImageDraw.Draw(page)
+    cells = []
+    for y, row in enumerate(rows):
+        for x, value in enumerate(row):
+            left, top = corner[0] + x * cell[0], corner[1] + y * cell[1]
+            draw.rectangle((left, top, left + cell[0], top + cell[1]), outline="black", width=3)
+            draw.text((left + 20, top + 16), value, fill="black", font=_font(26))
+            cells.append((left + 20, top + 16, value))
+    return page, cells
+
+
+TABLE = [("Barang", "Jumlah", "Harga"), ("Semen", "40", "62500"), ("Pasir", "12", "18000"), ("Batu", "75", "9500")]
+
+
+def _pdf_with_picture(path, picture, box, *texts, mode=0, drawing=""):
+    """A page of 612 x 792 points with a picture in ``box`` (x, y, width, height) and texts (x, y, size, text)."""
+    from tests.test_limits_and_exact_values import _pdf as digital_pdf
+    commands = drawing + "q {2} 0 0 {3} {0} {1} cm /Im1 Do Q ".format(*box) + " ".join(
+        f"BT {mode} Tr /F1 {size} Tf {x} {y} Td ({text}) Tj ET" for x, y, size, text in texts)
+    digital_pdf(path, b"/MediaBox [0 0 612 792]",
+                b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8"
+                % picture.size, picture.tobytes(), commands.encode())
+    return path
+
+
+def test_a_picture_of_a_table_on_a_page_with_text_becomes_a_table(tmp_path):
+    picture, _cells = _table_picture(TABLE, size=(820, 280))
+    body = [(60, 740 - 14 * line, 11, f"Baris {line} dari laporan pengadaan barang untuk gudang cabang.") for line in range(8)]
+    result = _convert(_pdf_with_picture(tmp_path / "report.pdf", picture, (60, 400, 410, 140), *body))
+    assert all("| " + " | ".join(row) + " |" in result.markdown for row in TABLE)
+    assert "![PDF page 1, image 1]" in result.markdown
+    assert any(warning.startswith("1 table(s) in pictures were read") for warning in result.warnings)
+
+
+def test_a_picture_of_a_table_is_read_once(tmp_path):
+    picture, _cells = _table_picture(TABLE, size=(820, 280))
+    body = [(60, 740 - 14 * line, 11, f"Baris {line} dari laporan pengadaan barang untuk gudang cabang.") for line in range(8)]
+    twice = "q 410 0 0 140 68 404 cm /Im1 Do Q "
+    markdown = _convert(_pdf_with_picture(tmp_path / "a.pdf", picture, (60, 400, 410, 140), *body, drawing=twice)).markdown
+    assert markdown.count("| Pasir | 12 | 18000 |") == 1 and markdown.count("Semen") == 1
+    in_a_cell = "".join(f"{x} {y} {width} 180 re S " for y in (380, 200) for x, width in ((40, 60), (100, 450)))
+    body += [(45, 540, 11, "Daftar"), (110, 545, 11, "Lihat gambar:"), (45, 340, 11, "Catatan"), (110, 340, 11, "Lunas")]
+    markdown = _convert(_pdf_with_picture(tmp_path / "b.pdf", picture, (120, 400, 400, 137), *body, drawing=in_a_cell)).markdown
+    assert "<td>Catatan</td><td>Lunas</td>" in markdown and "Semen" not in markdown and 'alt="PDF page 1, image 1"' in markdown
+
+
+def test_a_page_of_many_pictures_is_not_searched_for_minutes(tmp_path, monkeypatch):
+    from document_converter.converters import ocr
+    searched = []
+    monkeypatch.setattr(ocr, "find_rules", lambda picture: searched.append(picture) or ([], None, 1))
+    pictures = "".join(f"q 100 0 0 100 {number % 20 * 10} {number // 20 * 20} cm /Im1 Do Q " for number in range(200))
+    body = [(60, 770 - 14 * line, 11, f"Keterangan peta nomor {line} untuk semua gudang cabang.") for line in range(5)]
+    _convert(_pdf_with_picture(tmp_path / "map.pdf", Image.new("RGB", (50, 50), "red"), (200, 400, 100, 100), *body,
+                               drawing=pictures))
+    assert 0 < len(searched) <= 50
+
+
+def test_a_chart_on_a_page_with_text_is_not_read(tmp_path, monkeypatch):
+    from document_converter.converters import ocr
+    monkeypatch.setattr(ocr, "recognize_text", lambda picture: pytest.fail("OCR ran"))
+    chart = Image.new("RGB", (820, 560), "white")
+    draw = ImageDraw.Draw(chart)
+    for step in range(5):
+        draw.line((60, 40 + 110 * step, 780, 40 + 110 * step), fill="black", width=2)
+        draw.line((60 + 180 * step, 40, 60 + 180 * step, 480), fill="black", width=2)
+    draw.line([(60 + 9 * x, 260 + 200 * ((x % 20) - 10) // 10) for x in range(81)], fill="black", width=4)
+    body = [(60, 740 - 14 * line, 11, f"Baris {line} dari laporan penjualan semua gudang cabang.") for line in range(8)]
+    assert "![PDF page 1, image 1]" in _convert(
+        _pdf_with_picture(tmp_path / "chart.pdf", chart, (60, 300, 410, 280), *body)).markdown
+
+
+def test_a_scan_with_a_text_layer_gives_its_tables(tmp_path, monkeypatch):
+    from document_converter.converters import ocr
+    monkeypatch.setattr(ocr, "recognize_text", lambda picture: pytest.fail("OCR ran"))
+    rows = TABLE + [(f"Barang {name}", str(7 * number), str(1500 * number)) for number, name in enumerate("ABCDEFGHIJ", 2)]
+    picture, cells = _table_picture(rows)
+    zoom = 612 / 850
+    layer = [(round(x * zoom, 1), round(792 - (y + 24) * zoom, 1), 18, value) for x, y, value in cells]
+    for name in ("clear", "worn"):
+        markdown = _convert(_pdf_with_picture(tmp_path / f"{name}.pdf", picture, (0, 0, 612, 792), *layer)).markdown
+        assert all("| " + " | ".join(row) + " |" in markdown for row in rows), name
+        ImageDraw.Draw(picture).rectangle((790, 330, 810, 490), fill="white")  # a part of the right border
+
+
+def test_a_scanned_page_of_numbers_is_not_read_again(tmp_path, monkeypatch):
+    from document_converter.converters import ocr
+    monkeypatch.setattr(ocr, "recognize_text", lambda picture: pytest.fail("OCR ran"))
+    layer = [(60 + 90 * column, 740 - 20 * row, 11, f"{row}.{column}5 l{row}O") for row in range(30) for column in range(5)]
+    _convert(_pdf_with_picture(tmp_path / "chart.pdf", _page(), (0, 0, 612, 792), *layer, mode=3))
+
+
+def test_a_broken_text_layer_of_a_scan_is_replaced(tmp_path):
+    lines = [f"Baris isi surat nomor {number} yang cukup panjang" for number in range(1, 16)]
+    zoom = 612 / 850
+    for broken, is_read_again in (("8ar1s i;i sur~t n0m•r %d y4ng ct,kup pa|ljang", True), ("Baris isi surat nomor %d yang cukup panjang", False)):
+        layer = [(80 * zoom, round(792 - (124 + 60 * number) * zoom), 18, broken % (number + 1)) for number in range(15)]
+        layer.append((60, 30, 14, "Makassar, 2 Mei 2026"))  # too faint to be seen in the picture
+        result = _convert(_pdf_with_picture(tmp_path / "scan.pdf", _page(lines), (0, 0, 612, 792), *layer, mode=3))
+        assert all(line in result.markdown for line in lines) and "8ar1s" not in result.markdown
+        assert "Makassar, 2 Mei 2026" in result.markdown
+        assert any("OCR" in warning for warning in result.warnings) == is_read_again
+
+
+def test_capitals_and_accents_of_a_text_layer_are_sound():
+    from document_converter.converters.pdf_scans import _share_of_sound_words
+    for text in ("ÖĞRENCİNİN ADI VE SOYADI DOĞUM YERİ ÜNİVERSİTESİ", "CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM Độc lập",
+                 "SPÓŁKA ŻEGLUGA ŁÓDŹ Zażółć", "Cafe\u0301 de\u0301ja\u0300 vu e\u0301te\u0301"):
+        assert _share_of_sound_words(" ".join([text] * 30)) > 0.9, text
+    assert _share_of_sound_words("8ar1s i;i sur~t n0m•r y4ng ct,kup pa|ljang " * 30) < 0.5

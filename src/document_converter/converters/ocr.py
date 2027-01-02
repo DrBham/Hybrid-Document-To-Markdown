@@ -1068,6 +1068,15 @@ def _belongs_to_text(rule, lines):
     return False
 
 
+def find_rules(picture):
+    """The drawn rules of a picture that stands upright, without reading its text.
+
+    Returns the rules as in Reading, the mask of what is dark in the picture, and the pixels of the mask for one of it.
+    """
+    dark_mask, scale = _dark_mask(picture, 0)
+    return _find_rules(dark_mask, scale), dark_mask, scale
+
+
 def _dark_mask(picture, skew):
     """(mask of what is darker than the paper around it, set level; its pixels for one of the picture)."""
     scale = min(1.0, DETECTION_SIDE / max(picture.size))

@@ -15,6 +15,11 @@
   named.
 - PDF tables: more tables without a full grid are found, rows and headings of several lines stay whole, and values stay
   below their own heading.
+- PDF page headers, footers, and page numbers that repeat through a document are found in more cases and stay only once:
+  with the page number inside the line ("Page 3 GAO-04-559"), with small Roman numerals, and close above the text.
+- PDF scans that already hold a text layer: their ruled tables come out as tables. If that text is mostly unreadable, the
+  app reads the page again, and keeps its own reading only when it has more sound words.
+- A picture of a ruled table on a PDF page comes out as a table, with a note to compare it with the picture.
 - Text recognition: more words are found in forms and receipts, above all between ruled lines, in lone digits, and in dark
   photos. Check boxes are recognized.
 

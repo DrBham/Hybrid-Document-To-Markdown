@@ -236,6 +236,59 @@ def test_repeated_headers_and_page_numbers_are_dropped_with_a_warning(tmp_path):
     assert any("Left out 7 page number(s)" in warning for warning in result.warnings)
 
 
+def _book(head, foot, size=9, first_line=600, count=5):
+    """Pages with a running head and a foot, which are functions of the page number; each has text of its own."""
+    words = ("one", "two", "three", "four", "five", "six", "seven", "eight")
+    return [[text(40, 770, head(page), size), *lines(40, first_line, f"Text {words[page - 1]} tells a story", f"and goes on for {words[page - 1]}"), text(40, 300, "It ends."),
+             text(40, 30, foot(page), 9)] for page in range(1, count + 1)]
+
+
+def test_a_page_number_inside_a_running_line_is_found(tmp_path):
+    roman = ("iv", "v", "vi", "vii", "viii")
+    markdown = markdown_of(tmp_path, *_book(
+        lambda page: f"Evaluation Report {roman[page - 1]}", lambda page: f"Page {page + 2} GAO-04-559 State Funding")).markdown
+    assert markdown.count("Evaluation Report") == markdown.count("GAO-04-559") == 1
+    assert all(f"Text {word} tells a story" in markdown for word in ("one", "two", "three", "four", "five"))
+
+
+def test_a_running_head_above_text_that_starts_in_the_margin_is_found(tmp_path):
+    markdown = markdown_of(tmp_path, *_book(
+        lambda page: "Journal of Forests", lambda page: f"CRS-{page + 1}", size=15, first_line=740)).markdown
+    assert markdown.count("Journal of Forests") == 1 and "CRS-" not in markdown
+    assert markdown.count("tells a story") == markdown.count("and goes on for") == 5
+
+
+def test_a_running_head_with_words_of_its_own_stays_once(tmp_path):
+    pages = _book(lambda page: "Wireless Platform", lambda page: "")
+    for number, commands in enumerate(pages, 1):
+        commands.append(text(500, 770, str(number + 20), 9))
+    assert markdown_of(tmp_path, *pages).markdown.count("Wireless Platform") == 1
+    pages[0].append(text(40, 200, "The wireless platform is new."))
+    assert "Wireless Platform" not in markdown_of(tmp_path, *pages).markdown
+
+
+def test_the_same_line_at_the_end_or_start_of_full_pages_stays(tmp_path):
+    words = ("one", "two", "three", "four", "five", "six")
+    answers = [lines(40, 760, *(f"Line {row} of page {word}" for row in range(49)), "A. Eka", "B. Gita",
+                     "C. None of these" if number % 2 else f"C. Name {word}") for number, word in enumerate(words)]
+    assert markdown_of(tmp_path, *answers).markdown.count("C. None of these") == 3
+    slips = [lines(40, 770, "Department: Finance" if number % 2 else "Department: Sales", f"Name: {word}", f"Pay: {word}")
+             for number, word in enumerate(words)]
+    markdown = markdown_of(tmp_path, *slips).markdown
+    assert markdown.count("Department: Finance") == markdown.count("Department: Sales") == 3
+
+
+def test_titles_and_table_numbers_that_look_like_running_lines_stay(tmp_path):
+    titles = ("Plan", "Results", "Results", "Results", "Costs", "Staff", "Next steps", "Thanks")
+    slides = markdown_of(tmp_path, *_book(lambda page: titles[page - 1], lambda page: str(page), size=24, count=8)).markdown
+    assert slides.count("Results") == 3
+    for size, head in ((28, "Question {}"), (14, "Question {}"), (36, "0{}")):
+        numbered = markdown_of(tmp_path, *_book(head.format, lambda page: "", size=size)).markdown
+        assert all(head.format(number) in numbered for number in range(1, 6))
+    tables = markdown_of(tmp_path, *_book(lambda page: f"TABLE {page + 1}", lambda page: str(page))).markdown
+    assert all(f"TABLE {number}" in tables for number in range(2, 7))
+
+
 def test_code_keeps_its_indentation(tmp_path):
     markdown = markdown_of(tmp_path, [
         *lines(40, 700, "def area\\(r\\):"), *lines(68.8, 686, "return r * r"), *lines(40, 672, "print\\(area\\(2\\)\\)"),
