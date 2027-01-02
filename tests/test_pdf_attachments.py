@@ -76,8 +76,8 @@ def test_every_attached_file_comes_once(convert):
     assert files == ("### budget.csv\n\nDescription: Numbers of \\<b>June\n\n| Item | Price |\n| --- | --- |\n| Pen | 2500 |\n\n"
                      "### setup.exe\n\n[Not converted]\n\n"
                      "### inner.pdf\n\n<!-- Page 1 -->\n\nCover\n\n---\n\n#### Embedded files\n\n##### deep.txt\n\nDeep inside\n\n"
-                     "### factur-x.xml\n\n```xml\n<Invoice/>\n```\n\n### data.csv\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n### note\n\nOn the page")
-    assert notes == ["Files attached to this PDF were not converted: setup.exe."]
+                     "### factur-x.xml\n\n[Not converted]\n\n### data.csv\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n### note\n\nOn the page")
+    assert notes == ["Files attached to this PDF were not converted: setup.exe, factur-x.xml."]
 
 
 def test_a_cover_page_without_text_is_not_a_file_without_text(convert):

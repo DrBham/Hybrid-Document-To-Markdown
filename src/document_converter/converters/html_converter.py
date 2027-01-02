@@ -4,7 +4,7 @@ HtmlConverter repairs the markup, takes out whatever could run or load something
 that Markdown can hold, and lets markdownify write the rest. Code, formulas and complex tables are finished before that
 and wait behind tokens. Pictures beside the page are embedded; pictures on the web become links.
 
-The readers of e-books, mail and Office files use single steps of this module.
+The readers of mail and Office files use single steps of this module.
 """
 import html
 from os.path import normpath
@@ -56,7 +56,6 @@ OMITTED_END_TAGS = {
 
 # Readers put this between the chapters, sheets or slides of a page they write: each part converts
 # on its own, so a long book needs neither the time nor the memory of one giant page.
-PART_SEPARATOR = f"<!--{uuid4().hex}-->"
 
 
 # Pages made by an office program; newsletters have "mso-" styles too, but are ordinary pages.
@@ -175,6 +174,14 @@ def remove_tag_prefixes(soup):
 
 
 # Addresses -------------------------------------------------------------------------------------------------------------
+
+def write_html_page(title, blocks, folder):
+    """Write the blocks of HTML as one page into the folder; returns its path."""
+    path = folder / "document.html"
+    path.write_text(f"<html><head><title>{html.escape(title)}</title></head><body>{"".join(blocks)}</body></html>",
+                    encoding="utf-8")
+    return path
+
 
 def url_scheme(address):
     r"""The scheme of an address in lower case; "" without one, "file" for \\server\share, "invalid" for a broken one."""
@@ -1594,7 +1601,7 @@ _UNKNOWN_BLOCK_TAGS = [
 
 
 class HtmlConverter:
-    """Converts one HTML page, or a page that another reader wrote in parts with PART_SEPARATOR between them."""
+    """Converts one HTML page."""
 
     def __init__(self, options):
         self.options = options
@@ -1607,33 +1614,24 @@ class HtmlConverter:
         self._picture_bytes = 0
         self._picture_by_path = {}  # (token, data URI)
         self._picture_marker = "HYBRIDPICTURE" + uuid4().hex  # a page must not know the name of its picture
-        parts = replace_custom_entities(text).split(PART_SEPARATOR)
-        del data, text
-        sections, title, heading = [], "", None
-        for index, part in enumerate(parts):
-            parts[index] = ""  # the memory of a long book
-            with progress.inside_embedded_file():
-                is_office_page = OFFICE_PAGE_PATTERN.search(part) is not None
-                soup = BrowserLikeSoup(escape_unclosed_markup(part), "html.parser")
-                if soup.is_too_deep:
-                    warnings.append("The page nests too deeply; its innermost parts were written side by side.")
-                if ":math" in part or ":svg" in part:
-                    remove_tag_prefixes(soup)
-                if index == 0:
-                    title = _take_title(soup)
-                markdown, first_heading = self._convert_part(soup, source, warnings, is_office_page)
-            heading = first_heading if heading is None else heading
-            if markdown:
-                sections.append(markdown)
-            if len(parts) > 1:  # the reader that wrote the parts counted them once already
-                progress.report(len(parts) + index + 1, 2 * len(parts))
+        text = replace_custom_entities(text)
+        del data
+        is_office_page = OFFICE_PAGE_PATTERN.search(text) is not None
+        soup = BrowserLikeSoup(escape_unclosed_markup(text), "html.parser")
+        if soup.is_too_deep:
+            warnings.append("The page nests too deeply; its innermost parts were written side by side.")
+        if ":math" in text or ":svg" in text:
+            remove_tag_prefixes(soup)
+        del text
+        title = _take_title(soup)
+        markdown, heading = self._convert_page(soup, source, warnings, is_office_page)
         if title and (not heading or heading not in title):
-            sections.insert(0, f"# {escape_inline_text(title)}")
-        markdown = insert_pictures("\n\n".join(sections), self._picture_marker, dict(self._picture_by_path.values()),
+            markdown = f"# {escape_inline_text(title)}\n\n{markdown}".rstrip()
+        markdown = insert_pictures(markdown, self._picture_marker, dict(self._picture_by_path.values()),
                                    self.options.max_output_bytes)
         return ConversionResult(source, source.suffix[1:], markdown, tuple(dict.fromkeys(warnings)))
 
-    def _convert_part(self, soup, source, warnings, is_office_page):
+    def _convert_page(self, soup, source, warnings, is_office_page):
         """The Markdown of a page, or of one part of it, and its first <h1> (None without one)."""
         preserved = {}
         expand_embedded_pages(soup)
@@ -1683,7 +1681,7 @@ class HtmlConverter:
         """Leave out scripts, embedded content and hidden parts, and warn of what a reader would miss."""
         if soup("frameset"):
             warnings.append("This page shows other pages in frames, and they are not part of this file. "
-                            "Convert those pages, or save it again as a web archive in one file (.mht).")
+                            "Convert those pages.")
         if sanitize_html(soup):
             warnings.append("Embedded content of this page (frames, drawings, plug-ins) was left out. "
                             "Compare with the original page.")

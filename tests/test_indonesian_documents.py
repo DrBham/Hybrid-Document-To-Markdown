@@ -184,12 +184,12 @@ def test_centred_section_names_are_headings_in_every_word_format(tmp_path):
         document.add_paragraph(text).alignment = WD_ALIGN_PARAGRAPH.CENTER
     document.add_paragraph("Pasal 5")
     document.save(tmp_path / "law.docx")
-    (tmp_path / "law.rtf").write_text(
+    (tmp_path / "law.rtf.doc").write_text(
         r"{\rtf1\ansi{\stylesheet{\s1 heading 1;}}\pard\s1\par\pard\qc BAB I\line KETENTUAN UMUM\par Bagian Kesatu\par Pasal 1\par\pard Pasal 5\par}", "ascii")
     centre = (0, b"\x61\x24\1")
     (tmp_path / "law.doc").write_bytes(word(
         ["BAB I\vKETENTUAN UMUM\r", "Bagian Kesatu\r", "Pasal 1\r", "Pasal 5\r"], paragraphs=(centre, centre, centre, (0, b""))))
-    for name in ("law.docx", "law.rtf", "law.doc"):
+    for name in ("law.docx", "law.rtf.doc", "law.doc"):
         assert convert(tmp_path / name).strip() == "## BAB I KETENTUAN UMUM\n\n## Bagian Kesatu\n\n## Pasal 1\n\nPasal 5", name
 
 

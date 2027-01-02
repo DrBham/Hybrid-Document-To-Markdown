@@ -509,7 +509,7 @@ def test_words_of_unusual_pictures_are_read(tmp_path, name, picture):
     assert "KATA words" in result.markdown
 
 
-@pytest.mark.parametrize("name", ["moves.gif", "moves.png", "moves.webp"])
+@pytest.mark.parametrize("name", ["moves.png", "moves.webp"])
 def test_later_frames_of_an_animation_are_named(tmp_path, name):
     first, second = (words_on("white", "black", value, "RGB") for value in ("KATA words", "Second"))
     first.save(tmp_path / name, save_all=True, append_images=[second], duration=500)

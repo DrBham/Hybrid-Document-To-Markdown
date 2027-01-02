@@ -17,7 +17,7 @@ def listen(callback: Callable[[int, int], None] | None) -> None:
 
 
 def report(done: int, total: int) -> None:
-    """Say that ``done`` of ``total`` parts (pages, slides, sheets, chapters) are finished.
+    """Say that ``done`` of ``total`` parts (pages, slides, sheets) are finished.
 
     A conversion that keeps reporting is never timed out, so report real steps only.
     """

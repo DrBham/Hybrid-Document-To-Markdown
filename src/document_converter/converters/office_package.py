@@ -29,10 +29,10 @@ _TRANSITIONAL_NAMESPACE = rb"http://schemas.openxmlformats.org/\1/2006/"
 # What damage in one member of a package raises.
 _DAMAGE_ERRORS = BadZipFile, NotImplementedError, OSError, EOFError, UnicodeDecodeError, zlib.error
 _OLE_SIGNATURE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
-ZIP_BASED_EXTENSIONS = frozenset({*VARIANTS, ".docx", ".xlsx", ".pptx", ".epub"})
-_SAME_FORMAT = {**VARIANTS, ".pps": ".ppt", ".mhtml": ".mht"}  # {extension: the one that stands for its format}
+ZIP_BASED_EXTENSIONS = frozenset({*VARIANTS, ".docx", ".xlsx", ".pptx"})
+_SAME_FORMAT = {**VARIANTS, ".pps": ".ppt"}  # {extension: the one that stands for its format}
 _SPREADSHEET_EXTENSIONS = frozenset({".xls", ".xlsx", ".xlsm"})
-_WORD_EXTENSIONS = frozenset({".doc", ".docx", ".docm", ".rtf"})
+_WORD_EXTENSIONS = frozenset({".doc", ".docx", ".docm"})
 # (stream of a compound file, format that has it); the first match counts.
 _FORMAT_BY_STREAM = (
     ("WordDocument", ".doc"),
@@ -85,13 +85,10 @@ def _detect_compound_format(source):
 
 
 def _detect_package_format(source):
-    """The format of a ZIP package: EPUB by its mimetype member, Office by its folders; None for an unknown one."""
+    """The format of a ZIP package by its folders; None for an unknown one."""
     try:
         with ZipFile(source) as archive:
             names = archive.namelist()
-            if "mimetype" in names and archive.getinfo("mimetype").file_size < 100:
-                is_epub = _read_damaged_entry(archive, "mimetype").strip() == b"application/epub+zip"
-                return ".epub" if is_epub else None
     except Exception as exc:  # zipfile and zlib fail in many ways on damaged packages
         raise UnsupportedSource(DAMAGED_MESSAGE) from exc
     return next((file_format for folder, file_format in _FORMAT_BY_FOLDER
@@ -111,8 +108,6 @@ def _detect_text_format(head, extension):
         text = head.removeprefix(b"\xef\xbb\xbf").decode("latin-1")
     if "urn:schemas-microsoft-com:office:spreadsheet" in text and re.search(r"<(?:\w+:)?Workbook\b", text):
         return ".xls"  # XML Spreadsheet 2003
-    if extension == ".xml":
-        return None
     if re.match(r"\s*(?:mime-version|content-type):", text, re.I):
         return ".mht"
     if _HTML_START_PATTERN.match(text):
@@ -137,9 +132,7 @@ def detect_real_format(source: Path, extension: str) -> str:
     is_early_word = head[:2] in {b"\x9b\xa5", b"\xdb\xa5", b"\xdc\xa5"}
     if head.startswith(_OLE_SIGNATURE):
         real_format = _detect_compound_format(source)
-    elif extension == ".xml":
-        real_format = _detect_text_format(head, extension)
-    elif extension not in _SPREADSHEET_EXTENSIONS | _WORD_EXTENSIONS | {*_SAME_FORMAT, ".ppt", ".pptx", ".epub"}:
+    elif extension not in _SPREADSHEET_EXTENSIONS | _WORD_EXTENSIONS | {*_SAME_FORMAT, ".ppt", ".pptx"}:
         real_format = None
     elif head.startswith(b"PK\3\4"):
         real_format = _detect_package_format(source)

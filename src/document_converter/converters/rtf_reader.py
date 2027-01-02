@@ -26,7 +26,7 @@ from .legacy_word import (CONTROL_CHARACTERS, DELETIONS_WARNING, HEADER_OR_FOOTE
                           LIST_NUMBER_FORMATS, MAX_NESTED_FIELDS, WINDOWS_CHARSETS, DocumentWriter, Field, OleObjects,
                           Paragraph, Table, all_paragraphs, with_wmf_size_header, without_empty_paragraphs)
 from .office_package import DAMAGED_MESSAGE, open_compound_file
-from .epub_reader import write_html_page
+from .html_converter import write_html_page
 
 # A control word with its number, a byte in hexadecimal, a brace, text, a backslash with a sign, or what has no meaning.
 _TOKEN_PATTERN = re.compile(

@@ -1,4 +1,4 @@
-"""Rich Text Format (.rtf): every fixture is RTF written here."""
+"""Rich Text Format, which many programs save as .doc: every fixture is RTF written here."""
 from io import BytesIO
 from pathlib import Path
 import re
@@ -19,7 +19,7 @@ HEAD = (r"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fswiss\fcharset0 Arial;}{\f
 
 
 def convert(folder, body, head=HEAD, **options):
-    path = Path(folder) / "sample.rtf"
+    path = Path(folder) / "sample.doc"
     path.write_bytes(body if isinstance(body, bytes) else (head + body + "}").encode("latin-1"))
     return ConverterRouter(options=ConversionOptions(metadata_mode="omit", **options)).convert(path)
 
@@ -121,9 +121,8 @@ def test_damaged_files_keep_what_was_read(tmp_path):
     assert cut.markdown.strip() == "first\n\nsec" and any("ends too early" in warning for warning in cut.warnings)
     odd = r"}{\*\pn\pnlvlbody\pntxtb}\pard c\par{\mmath{\*\moMath\plain{\mr x}{\mf{\mnum}}}}{\nonshppict}{\result}\nestrow\row\fldrslt\ud\par"
     assert "c" in convert(tmp_path, odd).markdown
-    for body in (b"plain words", b"{\\rtf1{\\stylesheet" + b"{" * 1000):
-        with pytest.raises(UnsupportedSource, match="damaged"):
-            convert(tmp_path, body)
+    with pytest.raises(UnsupportedSource, match="damaged"):
+        convert(tmp_path, b"{\\rtf1{\\stylesheet" + b"{" * 1000)
     assert convert(tmp_path, r"a\par}b\par").markdown.strip() == "a\n\nb"  # a brace too many
 
 

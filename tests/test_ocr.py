@@ -164,7 +164,7 @@ def test_photo_without_text_gives_the_picture_and_a_note(tmp_path):
     assert any("No text was found" in warning for warning in result.warnings)
 
 
-@pytest.mark.parametrize("name, data", [("a.png", b"\x89PNG\r\n\x1a\n" + bytes(40)), ("a.jpg", b"\xff\xd8\xff\xe0"), ("a.bmp", b"BM" + bytes(60))])
+@pytest.mark.parametrize("name, data", [("a.png", b"\x89PNG\r\n\x1a\n" + bytes(40)), ("a.jpg", b"\xff\xd8\xff\xe0")])
 def test_damaged_picture_says_so(tmp_path, name, data):
     (tmp_path / name).write_bytes(data)
     with pytest.raises(UnsupportedSource, match="damaged"):

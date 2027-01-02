@@ -30,7 +30,7 @@ WORK_FOLDER, PROGRAM_FOLDER, RELEASE_FOLDER = ROOT / "build", ROOT / "dist" / PR
 # is half as large and the app needs less memory. tools/smoke_release.py checks every format.
 UNUSED_MODULES = (
     "tkinter", "pytest", "_pytest", "unittest", "doctest", "pydoc", "pydoc_data", "pdb", "asyncio", "multiprocessing",
-    "xmlrpc", "ssl", "_ssl", "_hashlib", "_pydecimal", "_pydatetime", "numpy", "cryptography", "defusedxml",
+    "xmlrpc", "ssl", "_ssl", "_hashlib", "_wmi", "_pydecimal", "_pydatetime", "numpy", "cryptography", "defusedxml",
     "PySide6.QtNetwork", "PySide6.QtSvg", "PIL.ImageQt", "PIL.ImageTk", "PIL.AvifImagePlugin", "PIL._imagingcms",
     "PIL._imagingft", "PIL._avif", "onnxruntime", "lxml.html", "lxml.objectify", "lxml.isoschematron",
     "lxml.doctestcompare",

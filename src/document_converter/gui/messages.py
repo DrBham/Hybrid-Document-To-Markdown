@@ -16,14 +16,11 @@ FILE_KIND_EXTENSIONS = {
     "Word": (".docx", ".docm", ".doc"),
     "Excel": (".xlsx", ".xlsm", ".xls"),
     "PowerPoint": (".pptx", ".pptm", ".ppsx", ".ppsm", ".ppt", ".pps"),
-    "Web pages": (".html", ".htm", ".xhtml", ".mht", ".mhtml"),
+    "Web pages": (".html", ".htm"),
     "E-mail": (".eml", ".msg"),
-    "E-books": (".epub",),
-    "Pictures": (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp"),
+    "Pictures": (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp"),
     "Text": (".txt",),
-    "Rich text": (".rtf",),
-    "Tables (CSV)": (".csv", ".tsv"),
-    "Data": (".json", ".xml"),
+    "Tables (CSV)": (".csv",),
 }
 _KIND_BY_EXTENSION = {extension: kind for kind, extensions in FILE_KIND_EXTENSIONS.items() for extension in extensions}
 _PART_NAME_BY_KIND = {"PDF": "page", "PowerPoint": "slide", "Excel": "sheet"}
@@ -105,7 +102,7 @@ def empty_list_message(note: str = "") -> tuple[str, str]:
 
 def nothing_added_message(left_out: str = "") -> tuple[str, str]:
     """Files were chosen or dropped, and none of them is a document."""
-    supported = "The app reads Word, PDF, Excel, PowerPoint, web, e-mail, e-book, text and picture files."
+    supported = "The app reads Word, PDF, Excel, PowerPoint, web, e-mail, text and picture files."
     return "No document was added", f"{left_out}." if left_out else supported
 
 
@@ -231,8 +228,6 @@ _FAILURE_BY_ERROR_TEXT: tuple[tuple[str, Failure], ...] = (
         "Needs a password", "This file needs a password", _PASSWORD_STEPS, True)),
     ("password-protected", Failure("Needs a password. Add a copy without one.", "This file needs a password", (
         "Open it in its own program, remove its password or protection, and save a copy.", "Add that copy."), True)),
-    ("protected by drm", Failure("Protected by DRM. The app cannot read it.", "This book is protected", (
-        "Only the reading app of its shop can open it. Add a copy without DRM, if you have one.",))),
     ("locked to certain accounts", Failure(
         "Locked to an account, not with a password.", "This file is locked to an account", (
             "Open it in Office with that account and save a copy without the protection.", "Add that copy."))),
@@ -270,8 +265,6 @@ _FAILURE_BY_ERROR_TEXT: tuple[tuple[str, Failure], ...] = (
         "Open it in a newer PowerPoint and save it as .pptx.", "Add that copy."))),
     ("pre-release excel", Failure("Saved in an early test format of Excel.", "This workbook has an old format", (
         "Open it in Excel and save it as Excel Workbook (.xlsx).", "Add that copy."))),
-    ("text in pictures", Failure("A picture. This version does not read it.", "This file is a picture", (
-        "This version of the app does not read the text in pictures. Remove it from the list.",))),
 )
 _LIMIT_PATTERN = re.compile(r"has more than ([\d,]+) (table cells|cells|pages)")
 _BLOCKED_PATTERN = re.compile(  # Windows errors 5, 32 and 33: no access, open in another program, locked

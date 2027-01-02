@@ -25,7 +25,7 @@ from .docx_structure import CODE_FONTS, symbol_text
 from .embedded_files import convert_embedded_file, new_placeholder_block
 from .office_package import DAMAGED_MESSAGE, PASSWORD_NEEDED_MESSAGE, open_compound_file
 from .cell_format import BUILTIN_NUMBER_FORMATS, format_number
-from .epub_reader import write_html_page
+from .html_converter import write_html_page
 from .pptx_reader import (HIDDEN_SLIDES_WARNING, join_inline_pieces, list_number_text, safe_web_address,
                           shapes_in_reading_order)
 

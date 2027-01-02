@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 import re
 
-FORMATS = ("txt", "csv", "json", "xml", "html", "htm", "docx", "pptx", "xlsx", "pdf")
+FORMATS = ("txt", "csv", "html", "htm", "docx", "pptx", "xlsx", "pdf")
 EXPECTED_CONTENT_FILE = Path(__file__).resolve().parents[1] / "tests/fixtures/q5/golden.json"
 
 
@@ -51,7 +51,7 @@ def build(root, case):
         from PIL import Image
         picture = root / "diagram.png"
         Image.new("RGB", (16, 12), (38, 47, 56)).save(picture)
-    if extension in {"txt", "csv", "json", "xml", "html", "htm"}:
+    if extension in {"txt", "csv", "html", "htm"}:
         expected = _write_text_file(source, extension, is_stress_case, expected)
     elif extension == "docx":
         _write_word_file(source, picture)
@@ -74,8 +74,6 @@ def _write_text_file(source, extension, is_stress_case, expected):
     source.write_bytes(content.encode("utf-8"))
     if extension == "txt":
         expected["exact"] = content
-    if extension in {"json", "xml"}:
-        expected["exact"] = expected["markdown"]
     if is_stress_case and extension == "csv":
         return {"row": "| 00123 | 1.2300 | data |", "row_count": 20_000, "raw": content}
     return expected

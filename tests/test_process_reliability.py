@@ -17,7 +17,7 @@ from document_converter.services.process_converter import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-FORMATS = ("txt", "csv", "json", "xml", "html", "htm", "docx", "pptx", "xlsx", "pdf")
+FORMATS = ("txt", "csv", "html", "htm", "docx", "pptx", "xlsx", "pdf")
 
 
 @pytest.mark.parametrize("case", (*FORMATS, "stress-txt", "stress-csv", "stress-xlsx", "stress-pdf"))
@@ -310,13 +310,6 @@ def test_malformed_structured_source_is_preserved(tmp_path):
     result = ConverterRouter().convert(source)
     assert '00123,"unclosed' in result.markdown
     assert any("malformed" in warning for warning in result.warnings)
-    deep = tmp_path / "deep.json"
-    deep.write_text("[" * 100_000 + "]" * 100_000)
-    assert any("too deeply" in warning for warning in ConverterRouter().convert(deep).warnings)
-    for extension, content in [("json", '{"broken":'), ("xml", "<unclosed>")]:
-        path = source.with_suffix("." + extension)
-        path.write_text(content)
-        assert content in ConverterRouter().convert(path).markdown
 
 
 def test_missing_office_dependency_does_not_disable_text(tmp_path):
@@ -363,7 +356,7 @@ def test_malformed_binary_files_fail_explicitly(tmp_path, extension):
         ConverterRouter().convert(source)
 
 
-@pytest.mark.parametrize("extension", ["txt", "csv", "json", "xml", "html", "htm"])
+@pytest.mark.parametrize("extension", ["txt", "csv", "html", "htm"])
 def test_empty_text_documents_have_explicit_output_policy(tmp_path, extension):
     source = tmp_path / ("empty." + extension)
     source.write_bytes(b"")
@@ -371,8 +364,6 @@ def test_empty_text_documents_have_explicit_output_policy(tmp_path, extension):
     assert result.source_format == extension
     if extension in {"txt", "html", "htm"}:
         assert result.markdown == ""
-    elif extension in {"json", "xml"}:
-        assert result.markdown == f"```{extension}\n\n```\n"
     else:
         assert "## Original CSV" in result.markdown
 

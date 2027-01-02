@@ -208,7 +208,7 @@ def test_folders_and_mixed_files_go_into_one_list(window, tmp_path):
     create_files(tmp_path, "b.pdf", "A.docx", "~$A.docx", "setup.exe")
     deep = tmp_path / "2026" / "Q3"
     deep.mkdir(parents=True)
-    create_files(deep, "sheet.xlsx", "scan.rtf")
+    create_files(deep, "sheet.xlsx", "scan.png")
     (tmp_path / ".git").mkdir()
     create_files(tmp_path / ".git", "config.txt")
     loose = tmp_path.parent / "loose.csv"
@@ -217,7 +217,7 @@ def test_folders_and_mixed_files_go_into_one_list(window, tmp_path):
     window.dropEvent(drop_event(file_mime(tmp_path, loose, tmp_path / "b.pdf")))
 
     names = [window.list.topLevelItem(row).text(0) for row in range(window.list.topLevelItemCount())]
-    assert names == ["A.docx", "b.pdf", "scan.rtf", "sheet.xlsx", "loose.csv"]
+    assert names == ["A.docx", "b.pdf", "scan.png", "sheet.xlsx", "loose.csv"]
     assert window.shown_message[1] == (
         "Added 5 files. Left out 4: 1 of other types (.exe), 1 already in the list, "
         "1 temporary Office file, 1 hidden folder."

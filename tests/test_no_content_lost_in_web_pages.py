@@ -1,9 +1,7 @@
 """Every place of a page, mail, book or data file that shows something to its reader has its words in the Markdown."""
-import io
 import re
 import struct
 import time
-import zipfile
 
 import pytest
 
@@ -11,7 +9,7 @@ from compound_file import compound_file
 
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
-from test_mail_reader import PNG, fixed, substance
+from test_mail_reader import fixed, substance
 
 
 def convert(path, content):
@@ -107,27 +105,23 @@ def test_places_of_a_page(tmp_path, body, expected):
 
 def test_a_page_is_read_in_the_encoding_of_its_xml_declaration(tmp_path):
     page = '<?xml version="1.0" encoding="iso-8859-2"?><html><body><p>zażółć gęślą</p></body></html>'
-    assert convert(tmp_path / "page.xhtml", page.encode("iso-8859-2")).markdown == "zażółć gęślą"
+    assert convert(tmp_path / "page.html", page.encode("iso-8859-2")).markdown == "zażółć gęślą"
 
 
 DTD = """<!DOCTYPE html [<!-- isn't --><!ENTITY firm "PT Maju's"><!ENTITY dash '&#8212;'><!ENTITY far SYSTEM "file:///C:/a.txt">
 <!ENTITY tag "<img src=x onerror=x>"><!ENTITY two "&firm;&firm;">]>"""
 
 
-@pytest.mark.parametrize("name", ["a.xhtml", "a.epub"])
-def test_only_plain_words_of_the_doctype_are_filled_in(tmp_path, name):
+def test_only_plain_words_of_the_doctype_are_filled_in(tmp_path):
     page = DTD + "<html><body><p>&firm; &dash; KATA</p><p>&far; &tag; &two;</p></body></html>"
-    data = io.BytesIO(book({"a": ""}))
-    with zipfile.ZipFile(data, "a") as package, pytest.warns(UserWarning):  # the same name again: readers take the last one
-        package.writestr("a.xhtml", page)
-    markdown = convert(tmp_path / name, page if name == "a.xhtml" else data.getvalue()).markdown
+    markdown = convert(tmp_path / "a.html", page).markdown
     assert "PT Maju's — KATA" in markdown and "]>" not in markdown
     assert "PT Maju" not in markdown.partition("KATA")[2] and "a.txt" not in markdown and "<img" not in markdown
 
 
 def test_entities_and_stray_tags_cost_no_time_or_memory(tmp_path):
     page = f'<!DOCTYPE html [<!ENTITY a "{"x" * 200}">]><p>' + "&a;" * 100_000
-    assert len(convert(tmp_path / "a.xhtml", page).markdown) < 1_000_000
+    assert len(convert(tmp_path / "a.html", page).markdown) < 1_000_000
     started = time.perf_counter()
     convert(tmp_path / "a.html", "</p> " * 30_000 + "<xmp " * 50_000 + "</xmp>")
     assert time.perf_counter() - started < 8
@@ -257,55 +251,13 @@ def test_every_kind_of_frame_in_a_web_archive(tmp_path):
     page = "<frameset><frame src='a.xhtml'><frame src='b.txt'><frame src='gone.html'></frameset>"
     parts = [f"Content-Type: {kind}\nContent-Location: http://e.org/{name}\n\n{text}" for kind, name, text in (
         ("text/html", "", page), ("application/xhtml+xml", "a.xhtml", "<p>KATA1</p>"), ("text/plain", "b.txt", "KATA2 <b>"))]
-    result = convert(tmp_path / "a.mht", "From: <Saved by Blink>\nSubject: S\n" + mixed(*parts, kind="related"))
+    result = convert(tmp_path / "a.doc", "MIME-Version: 1.0\nSubject: S\n" + mixed(*parts, kind="related"))
     assert result.markdown == "# S\n\nKATA1\n\nKATA2 \\<b>"
-    assert result.warnings == ("A frame of this page is not in the file, or it shows no page.",)
+    assert result.warnings[1:] == ("A frame of this page is not in the file, or it shows no page.",)
 
 
 def test_a_page_that_no_frame_of_a_web_archive_shows_is_told(tmp_path):
     parts = [f"Content-Type: text/html\nContent-Location: http://e.org/{name}\n\n{text}" for name, text in (
         ("", "<p>a</p><iframe src='dot.html' width=1 height=1></iframe>"), ("dot.html", "x"), ("slide2.html", "<p>b</p>"))]
-    result = convert(tmp_path / "a.mht", "From: <Saved by Blink>\nSubject: S\n" + mixed(*parts, kind="related"))
+    result = convert(tmp_path / "a.doc", "MIME-Version: 1.0\nSubject: S\n" + mixed(*parts, kind="related"))
     assert "1 page(s) of this web archive that no frame shows were left out." in result.warnings
-
-
-# Books
-
-def book(pages, metadata="<dc:title>B</dc:title>", spine=("a",), more="", files=()):
-    data = io.BytesIO()
-    with zipfile.ZipFile(data, "w") as package:
-        package.writestr("META-INF/container.xml", "<container><rootfiles><rootfile full-path='p.opf'/></rootfiles></container>")
-        package.writestr("p.opf", "<package xmlns:dc='d'><metadata>" + metadata + "</metadata><manifest>" + more + "".join(
-            f"<item id='{name}' href='{name}.xhtml' media-type='application/xhtml+xml'/>" for name in pages)
-            + "</manifest><spine>" + "".join(f"<itemref idref='{name}'/>" for name in spine) + "</spine></package>")
-        for name, body in pages.items():
-            package.writestr(name + ".xhtml", f"<html><body>{body}</body></html>")
-        for name, content in files:
-            package.writestr(name, content)
-    return data.getvalue()
-
-
-@pytest.mark.parametrize("pages, expected", [
-    ({"a": "<p>x</p><aside epub:type='footnote' hidden='hidden'>KATA</aside><li role='doc-endnote' style='display:none'>KATA2</li>"}, "x\n\nKATA\n\n- KATA2"),
-    ({"a": "<p>see <a href='n.xhtml#n1'>note</a></p>", "n": "<p>KATA</p>", "unused": "<p>draft</p>"}, "see note\n\nKATA"),
-    ({"a": "<pre><![CDATA[if a < b: <i>KATA</i>]]></pre>"}, "```\nif a < b: <i>KATA</i>\n```"),
-    ({"a": "<p>half <m:math><m:mfrac><m:mn>1</m:mn><m:mn>2</m:mn></m:mfrac></m:math></p>"}, "half 1/2"),
-    ({"a": "<p>one<span epub:type='pagebreak' role='doc-pagebreak' aria-label='13'/>word</p>"}, "oneword"),
-])
-def test_places_of_a_book(tmp_path, pages, expected):
-    assert convert(tmp_path / "a.epub", book(pages)).markdown == "# B\n\n" + expected
-
-
-def test_a_page_that_nothing_in_a_book_leads_to_is_told(tmp_path):
-    pages = {"a": "<p>see <a href='n.xhtml'>n</a></p>", "n": "<p>b</p>", "unused": "<p>draft</p>"}
-    assert "1 page(s) of this book that neither its reading order nor a link leads to were left out." in convert(tmp_path / "a.epub", book(pages)).warnings
-
-
-def test_titles_cover_and_drawings_of_a_book(tmp_path):
-    cover = "<item id='c' href='c.png' media-type='image/png'/><item id='s' href='s.png' media-type='image/png'/>"
-    metadata = "<dc:title>B</dc:title><dc:title>KATA</dc:title><dc:creator>Ani</dc:creator><meta name='cover' content='c'/>"
-    files = [("c.png", PNG), ("s.png", PNG)]
-    markdown = convert(tmp_path / "a.epub", book({"a": "<object data='s.png' type='image/png'>drawing</object>"}, metadata, more=cover, files=files)).markdown
-    assert re.sub(r"\(data:.*?\)", "()", markdown).startswith("# B\n\nKATA\n\nAni\n\n![Cover]") and "![drawing]" in markdown
-    shown = convert(tmp_path / "b.epub", book({"a": "<img src='c.png' alt='front'/>"}, metadata, more=cover, files=files)).markdown
-    assert "Cover" not in shown

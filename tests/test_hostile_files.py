@@ -238,7 +238,7 @@ def test_sheet_and_part_names(tmp_path):
 def test_a_malformed_address_costs_only_the_link(tmp_path):
     assert "Isi tautan" in convert(write(tmp_path, "a.html", '<p>Isi <a href="http://[x">tautan</a></p>')).markdown
     page = "MIME-Version: 1.0\nContent-Type: text/html\nContent-Location: http://[x\n\n<p>Isi <a href=b.html>tautan</a></p>"
-    assert "Isi" in convert(write(tmp_path, "a.mht", page)).markdown
+    assert "Isi" in convert(write(tmp_path, "a.doc", page)).markdown
 
 
 def test_picture_descriptions_do_not_name_folders(tmp_path):
@@ -426,14 +426,8 @@ def test_external_entities_and_includes_are_not_read(tmp_path):
     parts["word/document.xml"] = declaration + "?>" + head + rest.replace("Isi</w:t>", f"Isi &x;</w:t>{include}")
     with pytest.raises(ValueError, match="DTD"):
         convert(package(tmp_path, "b.docx", parts))
-    book = package(tmp_path, "a.epub", {
-        "META-INF/container.xml": "<container><rootfiles><rootfile full-path='o.opf'/></rootfiles></container>",
-        "o.opf": head + "<package><metadata><title>T &x;</title></metadata><manifest><item id='a' href='a.xhtml'/></manifest>"
-                        "<spine><itemref idref='a'/></spine></package>",
-        "a.xhtml": head + f"<html><body>Isi &x;{include}</body></html>"})
-    for source in (book, write(tmp_path, "a.xhtml", head + f"<html><body>Isi &x;{include}</body></html>")):
-        markdown = convert(source).markdown
-        assert "Isi" in markdown and "KENARI" not in markdown
+    source = write(tmp_path, "a.html", head + f"<html><body>Isi &x;{include}</body></html>")
+    assert "Isi" in convert(source).markdown and "KENARI" not in convert(source).markdown
 
 
 # Privacy ----------------------------------------------------------------------------------

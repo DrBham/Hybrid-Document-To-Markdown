@@ -1,4 +1,4 @@
-"""E-mail messages (.eml, .msg, winmail.dat) and web archives (.mht)."""
+"""E-mail messages (.eml, .msg, winmail.dat) and web archives under the name of an Office file."""
 import base64
 import re
 import struct
@@ -138,7 +138,7 @@ def test_web_archive_with_frames_and_pictures(convert):
             b'<p>Atas <a href="../b.html">b</a></p><img src="p.png" alt="P"><iframe src="cid:f@x"></iframe><iframe src="cid:f@x"></iframe><p>Bawah</p>')
     frame = b"Content-Type: text/html\nContent-ID: <f@x>\n\n<title>T</title><b>Bingkai<iframe src='http://example.org/a/i.html'>"
     picture = b"Content-Type: image/png\nContent-Location: http://example.org/a/p.png\n" + encoded(PNG)
-    markdown, _ = convert(b"From: <Saved by Blink>\nSubject: S\n" + parts(b"related", page, frame, picture), "page.mhtml")
+    markdown, _ = convert(b"MIME-Version: 1.0\nSubject: S\n" + parts(b"related", page, frame, picture), "page.doc")
     assert markdown.startswith("# Judul\n\nAtas [b](http://example.org/b.html)\n\n![P](data:image/png;base64,")
     assert markdown.count("Bingkai") == 1 and markdown.count("Atas") == 1 and markdown.endswith("Bawah")
 
@@ -149,7 +149,7 @@ def test_workbook_archive_has_a_section_per_sheet(convert):
     root = b"Content-Type: text/html\nContent-Location: file:///C:/1/b.htm\n\n<html><!--[if gte mso 9]>" + names + b'<![endif]--><frameset><frame src="b_files/s1.htm">'
     sheets = [b"Content-Type: text/html\nContent-Location: file:///C:/1/b_files/s%d.htm\n\n<table><tr><td>k%d<td>1<tr><td>x<td>2</table>" % (n, n)
               for n in (3, 2, 1)]
-    markdown, warnings = convert(b"MIME-Version: 1.0\n" + parts(b"related", root, *sheets), "book.mht")
+    markdown, warnings = convert(b"MIME-Version: 1.0\n" + parts(b"related", root, *sheets), "book.xls")
     assert re.findall(r"^## .*|\bk\d", markdown, re.M) == ["## A & B", "k1", "## C", "k3"]
     assert "Hidden worksheet skipped: Rahasia" in warnings
 

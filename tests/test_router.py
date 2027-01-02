@@ -46,8 +46,6 @@ def test_router_selects_txt_converter(tmp_path):
         (".csv", "# CSV Converter"),
         (".html", "# HTML Converter"),
         (".htm", "# HTM Converter"),
-        (".json", "# JSON Converter"),
-        (".xml", "# XML Converter"),
     ],
 )
 def test_router_selects_correct_converter(
@@ -80,8 +78,6 @@ def test_router_selects_correct_converter(
             (".csv", "# CSV Converter"),
             (".html", "# HTML Converter"),
             (".htm", "# HTM Converter"),
-            (".json", "# JSON Converter"),
-            (".xml", "# XML Converter"),
         ]
     })
 

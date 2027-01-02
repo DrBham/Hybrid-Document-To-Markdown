@@ -13,17 +13,12 @@ SUPPORTED_FORMATS = frozenset({
     ".csv",
     ".html",
     ".htm",
-    ".json",
-    ".xml",
     ".docm",
     ".xlsm",
     ".pptm", ".ppsx", ".ppsm",
-    ".epub",
-    ".tsv",
-    ".xhtml",
     ".doc", ".xls", ".ppt", ".pps",
-    ".rtf", ".eml", ".msg", ".mht", ".mhtml",
-    ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".gif",
+    ".eml", ".msg",
+    ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp",
 })
 
 MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024

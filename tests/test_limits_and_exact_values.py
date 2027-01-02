@@ -11,7 +11,6 @@ from PIL import Image
 
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
-from document_converter.core.markdown_escaping import code_fence
 from document_converter.services.picture_export import export_with_pictures
 from document_converter.services.markdown_exporter import MarkdownExporter
 from document_converter.services.batch_converter import BatchConverter
@@ -23,18 +22,6 @@ def test_txt_exact_content(tmp_path, text):
     source = tmp_path / "source.txt"
     source.write_bytes(text.encode("utf-8"))
     assert ConverterRouter().convert(source).markdown == text
-
-
-@pytest.mark.parametrize("extension,text", [
-    ("json", '{"n":1.2300,"large":9007199254740993,"text":"````"}'),
-    ("xml", '<!DOCTYPE root [<!ENTITY ext SYSTEM "file:///private">]><root>&ext;</root>'),
-])
-def test_structured_data_fence_preserves_source_without_entity_resolution(tmp_path, extension, text):
-    source = tmp_path / f"source.{extension}"
-    source.write_text(text, encoding="utf-8")
-    markdown = ConverterRouter().convert(source).markdown
-    assert markdown == code_fence(text, extension)
-    assert markdown.splitlines()[0].startswith("`" * (5 if extension == "json" else 3))
 
 
 def test_csv_preserves_original_and_multiline(tmp_path):

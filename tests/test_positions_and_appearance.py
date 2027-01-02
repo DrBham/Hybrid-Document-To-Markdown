@@ -81,7 +81,7 @@ def test_a_table_row_that_starts_in_a_later_column_stays_there(tmp_path):
 
 @pytest.mark.parametrize("left, row", [(4000, "|  |  | 20 |"), (200, None)])  # a row that is only indented gets no empty cell
 def test_a_moved_row_of_an_rtf_table(tmp_path, left, row):
-    markdown = convert(tmp_path / "a.rtf", r"""{\rtf1\ansi
+    markdown = convert(tmp_path / "a.doc", r"""{\rtf1\ansi
 \trowd\trgaph70\cellx2000\cellx4000\cellx6000\pard\intbl Item\cell Jan\cell Feb\cell\row
 \trowd\trgaph70\trleft%d\cellx6000\pard\intbl 20\cell\row
 \pard after\par}""" % left).markdown
@@ -233,16 +233,3 @@ def test_saving_a_line_full_of_brackets_is_quick():
     data = "![a](data:image/png;base64,QUJD)"
     assert rewrite_image_uris("![" * 40_000 + "\n" + "![" * 4_000 + data, lambda uri: "a.png").endswith("![a](a.png)")
     assert time.process_time() - started < 2
-
-
-def test_the_note_mark_of_a_book_is_not_part_of_the_number(tmp_path):
-    from zipfile import ZipFile
-    with ZipFile(tmp_path / "a.epub", "w") as book:
-        book.writestr("mimetype", "application/epub+zip")
-        book.writestr("META-INF/container.xml", '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'
-                      '<rootfile full-path="b.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
-        book.writestr("b.opf", '<package xmlns="http://www.idpf.org/2007/opf"><manifest><item id="c" href="c.xhtml" '
-                      'media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c"/></spine></package>')
-        book.writestr("c.xhtml", '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body><p>The law of '
-                      '1990<a epub:type="noteref" href="#n">1</a> stands.</p><p id="n">Note.</p></body></html>')
-    assert "1990<sup>1</sup> stands" in convert(tmp_path / "a.epub").markdown

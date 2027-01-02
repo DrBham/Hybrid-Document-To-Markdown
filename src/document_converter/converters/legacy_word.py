@@ -36,7 +36,7 @@ from .docx_structure import (CODE_FONTS, CODE_LINE_PATTERN, CODE_STYLE_PATTERN, 
 from .embedded_files import convert_embedded_file, new_placeholder_block
 from .html_converter import url_scheme
 from .office_package import DAMAGED_MESSAGE, PASSWORD_NEEDED_MESSAGE, open_compound_file
-from .epub_reader import write_html_page
+from .html_converter import write_html_page
 
 # Number formats (nfc) under the names of WordprocessingML.
 LIST_NUMBER_FORMATS = (

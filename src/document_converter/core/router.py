@@ -13,19 +13,19 @@ from .options import ConversionOptions
 from .output_checks import finalize_result
 from .markdown_escaping import replace_tokens
 
-TEXT_FORMATS = frozenset({".txt", ".csv", ".tsv", ".json", ".html", ".htm", ".xhtml"})
-PICTURE_FORMATS = frozenset({".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".gif"})
+TEXT_FORMATS = frozenset({".txt", ".csv", ".html", ".htm"})
+PICTURE_FORMATS = frozenset({".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp"})
 
 
 def _find_rewriter(kind):
     """The function that rewrites an old or unusual format as a web page or workbook; None when a parser reads it as is.
 
+    Old Word and Excel files often hold another format: programs save .rtf, .mht and .tsv content under their names.
+
     rewrite(source, folder, options) returns the path of the file that it wrote in ``folder``, notes for the user,
     and optionally finished Markdown: a dict or EmbeddedFiles with the Markdown for each token that stands in the page.
     """
-    if kind == ".epub":
-        from ..converters.epub_reader import epub_to_html as rewrite
-    elif kind == ".doc":
+    if kind == ".doc":
         from ..converters.legacy_word import doc_to_html as rewrite
     elif kind in {".ppt", ".pps"}:
         from ..converters.legacy_powerpoint import ppt_to_html as rewrite
@@ -33,7 +33,7 @@ def _find_rewriter(kind):
         from ..converters.legacy_excel import workbook_to_xlsx as rewrite
     elif kind == ".rtf":
         from ..converters.rtf_reader import rtf_to_html as rewrite
-    elif kind in {".eml", ".msg", ".mht", ".mhtml"}:
+    elif kind in {".eml", ".msg", ".mht"}:
         from ..converters.mail_reader import mail_to_html as rewrite
     else:
         rewrite = None
@@ -78,9 +78,9 @@ _XFA_WARNING = ("This form draws its pages only in Adobe Acrobat (XFA), so its f
 
 def _find_parser(kind):
     """The class that parses this format."""
-    if kind in {".txt", ".csv", ".tsv", ".json", ".xml", ".xlsx"}:
+    if kind in {".txt", ".csv", ".tsv", ".xlsx"}:
         from ..converters.text_data_converter import TextDataConverter as parser
-    elif kind in {".html", ".htm", ".xhtml"}:
+    elif kind in {".html", ".htm"}:
         from ..converters.html_converter import HtmlConverter as parser
     elif kind == ".pdf":
         from ..converters.pdf_converter import PdfConverter as parser
@@ -178,7 +178,7 @@ class _FileConverter:
     @staticmethod
     def _parse(path, extension, options):
         parser = _find_parser(extension)(options)
-        if extension in TEXT_FORMATS or extension == ".xml":
+        if extension in TEXT_FORMATS or extension == ".tsv":
             return parser.convert(path)
         from ..embedded_media.converter import EmbeddedMediaDocumentConverter
         return EmbeddedMediaDocumentConverter(parser, options=options).convert(path)

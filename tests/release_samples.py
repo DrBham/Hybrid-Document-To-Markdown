@@ -1,8 +1,6 @@
 """One small file for every format of the app, and what its Markdown must hold: for the tests and the built release."""
 import base64
 from email.message import EmailMessage
-import json
-from zipfile import ZipFile
 
 WORDS = "Rencana kerja 2025"
 LOCKED, PASSWORD = "locked.pdf", "s3cret"
@@ -32,7 +30,7 @@ def build(folder):
     from test_legacy_powerpoint import deck, page, shape, text
     from test_legacy_word import word
     from test_mail_reader import fixed, substance
-    from test_office_variants_and_epub import rewrite
+    from test_office_variants import rewrite
 
     samples = {}
 
@@ -45,20 +43,18 @@ def build(folder):
     html = f"<html><head><title>t</title></head><body><h1>{WORDS}</h1><p>Isi</p></body></html>"
     add("a.txt", WORDS)
     add("a.csv", f"id,nama\n1,{WORDS}\n")
-    add("a.tsv", f"id\tnama\n1\t{WORDS}\n")
-    add("a.json", json.dumps({"judul": WORDS}))
-    add("a.xml", f"<a><b>{WORDS}</b></a>")
-    for extension in ("html", "htm", "xhtml"):
+    for extension in ("html", "htm"):
         add("a." + extension, html)
-    add("a.rtf", rf"{{\rtf1\ansi {{\b {WORDS}}}\par}}")
     mail = EmailMessage()
     mail["Subject"], mail["From"] = WORDS, "rina@example.org"
     mail.set_content("Isi")
     mail.add_alternative(html, subtype="html")
     add("a.eml", mail.as_bytes())
-    for extension in ("mht", "mhtml"):
-        add("a." + extension, "MIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n"
-                              "Content-Transfer-Encoding: base64\r\n\r\n" + base64.encodebytes(html.encode()).decode())
+    # Programs save these formats under the names of Word and Excel files.
+    add("rtf.doc", rf"{{\rtf1\ansi {{\b {WORDS}}}\par}}")
+    add("tsv.xls", f"id\tnama\n1\t{WORDS}\n")
+    add("mht.doc", "MIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n"
+                   "Content-Transfer-Encoding: base64\r\n\r\n" + base64.encodebytes(html.encode()).decode())
     add("a.msg", compound_file({"__properties_version1.0": fixed(),
                                 **substance(p001A001F="IPM.Note", p0037001F=WORDS, p1000001F="Isi")}))
 
@@ -68,17 +64,9 @@ def build(folder):
         add("a." + extension)
     save(add("a.xls"), workbook([("Data", 0, label(0, 0, 0))], [WORDS]))
 
-    with ZipFile(add("a.epub"), "w") as book:
-        book.writestr("mimetype", "application/epub+zip")
-        book.writestr("META-INF/container.xml", '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>'
-                      '<rootfile full-path="b.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
-        book.writestr("b.opf", '<package xmlns="http://www.idpf.org/2007/opf"><manifest><item id="c" href="c.xhtml" '
-                      'media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c"/></spine></package>')
-        book.writestr("c.xhtml", html.replace("<html>", '<html xmlns="http://www.w3.org/1999/xhtml">'))
-
     scan = Image.new("RGB", (900, 300), "white")
     ImageDraw.Draw(scan).text((60, 100), WORDS, fill="black", font=ImageFont.load_default(40))
-    for extension in ("png", "jpg", "jpeg", "tif", "tiff", "bmp", "webp", "gif"):
+    for extension in ("png", "jpg", "jpeg", "tif", "tiff", "webp"):
         scan.save(add("scan." + extension))
     scan.save(add("scan.pdf"), resolution=100)
     _locked_pdf(add(LOCKED, holds="The secret plan"), PASSWORD)

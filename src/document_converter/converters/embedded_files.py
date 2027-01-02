@@ -109,7 +109,7 @@ def unwrap_embedded_object(data: bytes):
         if data.startswith(b"%PDF"):
             return "object.pdf", data
         if data.startswith(b"{\\rtf"):
-            return "object.rtf", data
+            return "object.doc", data
         import olefile
         if data.startswith(olefile.MAGIC):
             return _unwrap_compound_file(data)

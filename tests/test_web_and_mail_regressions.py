@@ -4,7 +4,6 @@ import io
 import random
 import re
 import time
-import zipfile
 from hashlib import sha256
 
 import pytest
@@ -123,25 +122,6 @@ def test_a_base_address_makes_no_link_active(tmp_path):
 
 # A picture that comes back
 
-def book(chapters, picture):
-    data = io.BytesIO()
-    with zipfile.ZipFile(data, "w") as archive:
-        archive.writestr("mimetype", "application/epub+zip")
-        archive.writestr("META-INF/container.xml", (
-            '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles>'
-            '<rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>'))
-        items = "".join(f'<item id="c{number}" href="c{number}.xhtml" media-type="application/xhtml+xml"/>' for number in range(len(chapters)))
-        order = "".join(f'<itemref idref="c{number}"/>' for number in range(len(chapters)))
-        archive.writestr("book.opf", (
-            '<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
-            f'<dc:title>Book</dc:title></metadata><manifest>{items}<item id="p" href="p.png" media-type="image/png"/></manifest>'
-            f"<spine>{order}</spine></package>"))
-        for number, chapter in enumerate(chapters):
-            archive.writestr(f"c{number}.xhtml", f'<html xmlns="http://www.w3.org/1999/xhtml"><body>{chapter}</body></html>')
-        archive.writestr("p.png", picture)
-    return data.getvalue()
-
-
 def letter(picture, uses):
     return (b"From: a@example.org\nTo: b@example.org\nSubject: News\nMIME-Version: 1.0\nContent-Type: multipart/related; boundary=XX\n\n"
             b"--XX\nContent-Type: text/html; charset=utf-8\n\n" + b"<p>news <img src='cid:p'></p>" * uses
@@ -149,12 +129,11 @@ def letter(picture, uses):
             + base64.encodebytes(picture) + b"--XX--\n")
 
 
-@pytest.mark.parametrize("kind", ["html", "epub", "eml"])
+@pytest.mark.parametrize("kind", ["html", "eml"])
 def test_a_picture_used_many_times_is_written_once(tmp_path, kind):
     picture, uses = png(100), 40  # 30 KB; 40 copies are far more than the limit below
     (tmp_path / "p.png").write_bytes(picture)
-    content = {"html": lambda: "<p>text <img src='p.png' alt='Mark'></p>" * uses, "eml": lambda: letter(picture, uses),
-               "epub": lambda: book([f"<h1>Chapter {number}</h1><p><img src='p.png'/></p>" for number in range(uses)], picture)}[kind]()
+    content = {"html": lambda: "<p>text <img src='p.png' alt='Mark'></p>" * uses, "eml": lambda: letter(picture, uses)}[kind]()
     result = convert(tmp_path / f"file.{kind}", content, max_output_bytes=200_000)
     [name] = DEFINITION.findall(result.markdown)
     assert result.markdown.count(f"][{name}]") == uses

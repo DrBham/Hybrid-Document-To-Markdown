@@ -205,18 +205,7 @@ def test_table_cells_stay_readable_and_inside_the_row():
         "| first_name | R&D | C:\\temp | \\_x\\_ | &amp;lt; | a\\\\\\|b | \\<i> |")
 
 
-# JSON, XML and encodings
-
-def test_json_lines_are_not_reported_as_invalid(tmp_path):
-    assert not convert(tmp_path, "log.json", '{"a":1}\n{"a":2}\n').warnings
-    assert convert(tmp_path, "bad.json", '{"a":1}\n{"a":\n').warnings
-
-
-def test_xml_declared_encoding_is_honoured(tmp_path):
-    text = '<?xml version="1.0" encoding="ISO-8859-2"?>\n<r>Zażółć gęślą jaźń</r>'
-    result = convert(tmp_path, "pl.xml", text.encode("iso-8859-2"))
-    assert text in result.markdown and not result.warnings
-
+# Encodings
 
 def test_wrong_declaration_does_not_break_utf8_and_web_labels_are_wide(tmp_path):
     page = "<meta charset={}><p>{}</p>"

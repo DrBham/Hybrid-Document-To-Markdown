@@ -1,13 +1,12 @@
-"""Reads .txt, .csv, .tsv, .json and .xml files; the words and values stay as they are in the file."""
+"""Reads .txt and .csv files; the words and values stay as they are in the file."""
 import csv
 import io
-import json
 import re
 from collections import Counter
 from pathlib import Path
 
 from ..core import progress
-from ..core.encoding import XML_ENCODING_PATTERN, declared_encoding, decode_text
+from ..core.encoding import decode_text
 from ..core.models import ConversionResult
 from ..core.options import ConversionOptions
 from ..core.markdown_escaping import escape_active_content, escape_line_start, code_fence, single_line_text, pipe_table
@@ -52,7 +51,7 @@ class _TooManyCells(Exception):
 
 
 class TextDataConverter:
-    """Writes text as Markdown text, tables as Markdown tables, and data as a code block."""
+    """Writes text as Markdown text and tables as Markdown tables."""
 
     def __init__(self, options: ConversionOptions):
         self.options = options
@@ -62,12 +61,8 @@ class TextDataConverter:
         if suffix == ".xlsx":
             from .worksheets import workbook_to_markdown
             return workbook_to_markdown(source, self.options)
-        data = source.read_bytes()
-        declared = declared_encoding(data, XML_ENCODING_PATTERN) if suffix == ".xml" else None
-        text, decode_warning = decode_text(data, self.options.encoding, declared)
-        if suffix in {".json", ".xml"}:
-            markdown, warnings = code_fence(text, suffix[1:]), []
-        elif suffix in {".csv", ".tsv"}:
+        text, decode_warning = decode_text(source.read_bytes(), self.options.encoding)
+        if suffix in {".csv", ".tsv"}:
             markdown, warnings = self._convert_table(text, "\t" if suffix == ".tsv" and "\t" in text else None)
         elif self.options.text_mode == "readable" and (delimiter := plain_text.find_table_delimiter(text)):
             markdown, warnings = self._convert_table(text, delimiter)
@@ -75,8 +70,6 @@ class TextDataConverter:
             markdown, warnings = self._convert_plain_text(text)
         if decode_warning:
             warnings.append(decode_warning)
-        if suffix == ".json":
-            warnings += _check_json(text)
         if not text.strip() or not markdown.strip():
             warnings.append("The source file has no text.")
         return ConversionResult(source, suffix[1:], markdown, tuple(warnings))
@@ -199,19 +192,3 @@ def _split_titles_from_table(rows: list[list[str]], delimiter: str) -> tuple[lis
     if any(len(row) > 1 and width < 3 for row in rows[:title_count]):
         title_count = 0  # "name," above "Ani,12" is a header with a blank cell
     return comments + ["".join(row) for row in rows[:title_count]], rows[title_count:]
-
-
-def _check_json(text: str) -> list[str]:
-    """Warnings about JSON that is not valid."""
-    try:
-        json.loads(text)
-    except ValueError:
-        try:
-            values = [json.loads(line) for line in text.splitlines() if line.strip()]
-        except ValueError:
-            values = []
-        if len(values) < 2:  # otherwise JSON Lines: one valid value per line
-            return ["The JSON is not valid; its text was kept unchanged."]
-    except (RecursionError, MemoryError):
-        return ["The JSON nests too deeply or is too large to validate; its text was kept unchanged."]
-    return []

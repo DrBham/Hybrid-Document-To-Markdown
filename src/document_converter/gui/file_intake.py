@@ -20,15 +20,11 @@ _KINDS = (
     ("pdf", "PDF", (".pdf",)),
     ("pptx", "PowerPoint", (".pptx", ".pptm", ".ppsx", ".ppsm", ".ppt", ".pps")),
     ("xlsx", "Excel", (".xlsx", ".xlsm", ".xls")),
-    ("html", "Web page", (".html", ".htm", ".xhtml", ".mht", ".mhtml")),
+    ("html", "Web page", (".html", ".htm")),
     ("eml", "E-mail", (".eml", ".msg")),
-    ("epub", "E-book", (".epub",)),
-    ("png", "Picture or scan", (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp", ".gif")),
+    ("png", "Picture or scan", (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp")),
     ("txt", "Text", (".txt",)),
-    ("rtf", "Rich text", (".rtf",)),
-    ("csv", "CSV table", (".csv", ".tsv")),
-    ("json", "JSON", (".json",)),
-    ("xml", "XML", (".xml",)),
+    ("csv", "CSV table", (".csv",)),
 )
 # The same, with only those extensions that this copy of the app can read.
 FILE_KINDS = tuple(

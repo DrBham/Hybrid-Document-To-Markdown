@@ -86,8 +86,6 @@ def test_real_text_pdf_conversion(tmp_path):
         (".csv", "name,value\nCheckpoint C,1\n", "Checkpoint C"),
         (".html", "<h1>Checkpoint C HTML</h1>", "Checkpoint C HTML"),
         (".htm", "<h1>Checkpoint C HTM</h1>", "Checkpoint C HTM"),
-        (".json", '{"milestone": "Checkpoint C JSON"}', "Checkpoint C JSON"),
-        (".xml", "<milestone>Checkpoint C XML</milestone>", "Checkpoint C XML"),
     ],
 )
 def test_real_text_format_conversion(tmp_path, extension, content, expected):

@@ -140,7 +140,7 @@ def test_hidden_word_art_and_hidden_fields_are_left_out(tmp_path):
 
 
 def test_a_drawn_field_of_rtf_leaves_a_mark_and_a_field_with_a_result_does_not(tmp_path):
-    result = convert(tmp_path / "field.rtf", r"{\rtf1 {\field{\*\fldinst AUTONUMLGL}} The tenant pays {\field{\*\fldinst EQ 1}{\fldrslt 7}} euros.\par}")
+    result = convert(tmp_path / "field.doc", r"{\rtf1 {\field{\*\fldinst AUTONUMLGL}} The tenant pays {\field{\*\fldinst EQ 1}{\fldrslt 7}} euros.\par}")
     assert result.markdown.strip() == "[Field: AUTONUMLGL] The tenant pays 7 euros."
 
 

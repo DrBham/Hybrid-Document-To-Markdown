@@ -1,6 +1,5 @@
-"""Office variants, EPUB and TSV, plus errors that tell the user what to do."""
+"""Office variants and files under a wrong name, plus errors that tell the user what to do."""
 import re
-from io import BytesIO
 import struct
 from zipfile import ZipFile
 
@@ -8,7 +7,6 @@ import pytest
 from compound_file import compound_file
 from docx import Document
 from openpyxl import Workbook
-from PIL import Image
 
 from document_converter.converters.office_package import open_compound_file
 from document_converter.core.models import UnsupportedSource
@@ -62,29 +60,6 @@ def test_strict_open_xml_workbook_converts(tmp_path):
     assert "| Item | 7 |" in convert(strict).markdown
 
 
-def test_epub_follows_the_spine_and_embeds_pictures(tmp_path):
-    source = tmp_path / "x.epub"
-    picture = BytesIO()
-    Image.new("RGB", (4, 4), "red").save(picture, "PNG")
-    with ZipFile(source, "w") as archive:
-        archive.writestr("META-INF/container.xml", '<container><rootfiles><rootfile full-path="OPS/book.opf"/></rootfiles></container>')
-        archive.writestr("OPS/book.opf", """<package xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>My Book</dc:title><dc:creator>Ada</dc:creator></metadata>
-<manifest><item id="a" href="text/a.xhtml"/><item id="b" href="text/b.xhtml"/></manifest><spine><itemref idref="b"/><itemref idref="a"/></spine></package>""")
-        archive.writestr("OPS/text/a.xhtml", '<html><head><title/></head><body><h2>Second</h2><img src="../img/p.png" alt="Dot"/></body></html>')
-        archive.writestr("OPS/text/b.xhtml", '<html><body><h2>First</h2><p>See <a href="a.xhtml#x">later</a><script>alert(1)</script></p></body></html>')
-        archive.writestr("OPS/img/p.png", picture.getvalue())
-    markdown = convert(source).markdown
-    assert markdown.startswith("# My Book") and "Ada" in markdown
-    assert markdown.index("## First") < markdown.index("## Second") < markdown.index("![Dot](data:image/png;base64,")
-    assert "See later" in markdown and "alert" not in markdown
-
-
-def test_tsv_uses_tabs_even_when_commas_are_present(tmp_path):
-    source = tmp_path / "x.tsv"
-    source.write_text("name\tnote\nA\tx, y, z\n", encoding="utf-8")
-    assert "| A | x, y, z |" in convert(source).markdown
-
-
 @pytest.mark.parametrize("name, data, message", [
     ("a.docx", compound_file({"EncryptedPackage": b"x", "EncryptionInfo": b"y" * 5000}), "password-protected"),
     ("a.docx", compound_file({"EncryptedPackage": b"x", "EncryptionInfo": b'<keyEncryptor uri="keyEncryptor/certificate">' + b" " * 5000}),
@@ -93,7 +68,6 @@ def test_tsv_uses_tabs_even_when_commas_are_present(tmp_path):
     ("a.doc", compound_file({"WordDocument": bytes(600), "\tDRMContent": b"x"}), "locked to certain accounts"),
     ("a.xlsx", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + bytes(64), "damaged or incomplete"),
     ("a.pptx", b"PK\x03\x04 cut short", "damaged or incomplete"),
-    ("a.epub", b"not a zip", "damaged or incomplete"),
     ("a.pdf", b"%PDF-1.4 cut short", "damaged or incomplete"),
 ])
 def test_unreadable_files_say_what_to_do(tmp_path, name, data, message):
@@ -138,7 +112,7 @@ def test_embedded_files_convert_up_to_a_depth_and_name_what_is_missing(monkeypat
     from document_converter.converters import embedded_files
     from document_converter.core import progress
     options, steps = ConversionOptions(), []
-    markdown, warnings = embedded_files.convert_embedded_file(b"a\tb\n1\t2\n", "Data.TSV", options)
+    markdown, warnings = embedded_files.convert_embedded_file(b"a,b\n1,2\n", "Data.CSV", options)
     assert "| a | b |" in markdown and not warnings
     assert embedded_files.convert_embedded_file(b"MZ", "setup.exe", options) == ("", ("setup.exe: files of this type are not converted.",))
     assert "damaged" in embedded_files.convert_embedded_file(b"no zip", "x.docx", options)[1][0]

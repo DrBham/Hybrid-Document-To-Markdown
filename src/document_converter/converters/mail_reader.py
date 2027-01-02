@@ -1,4 +1,4 @@
-"""Turn e-mail messages (.eml, .msg) and web archives (.mht) into one local HTML page.
+"""Turn e-mail messages (.eml, .msg), and web archives saved as .doc, into one local HTML page.
 
 ``mail_to_html`` is the entry for a file. The page then goes through HtmlConverter, which sanitizes and escapes it.
 Nothing is ever fetched, and no address, path or file name from a message is opened. outlook_reader reads .msg files and
@@ -866,7 +866,7 @@ class _PageWriter:
         if item.mime_type in _REPORT_NAME_BY_TYPE:
             return text_to_html(decode_mail_text(item.data, item.charset)[0])
         name, suffix = item.name or "Attachment", item.suffix
-        if suffix not in SUPPORTED_FORMATS:
+        if suffix not in SUPPORTED_FORMATS and suffix not in MIME_TYPES:
             suffix = EXTENSION_BY_MIME_TYPE.get(item.mime_type, "")
             if not suffix or item.suffix and suffix != ".txt":  # an unknown ending outweighs the type, except for text
                 return ""
