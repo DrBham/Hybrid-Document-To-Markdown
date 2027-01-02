@@ -480,10 +480,31 @@ def test_lost_symbols_and_doubtful_merges_are_told_in_plain_words(tmp_path):
     document.add_paragraph("Unit")._p.append(w_xml('<w:r><w:sym w:font="Symbol" w:char="F094"/></w:r>'))
     table = document.add_table(1, 2)
     table.cell(0, 0).text = "a"
-    table.rows[0]._tr.append(w_xml('<w:bookmarkStart w:id="1" w:name="x"/>'))
+    table.rows[0]._tr.append(w_xml("<w:p/>"))
     assert set(convert(document, tmp_path / "x.docx").warnings) == {
         "A symbol of a special font could not be read and was left out.",
         "Merged cells of a table may stand as separate cells. Compare it with the document."}
+
+
+def test_bookmarks_between_rows_and_cells_keep_merged_cells(tmp_path):
+    document = Document()
+    table = document.add_table(3, 2)
+    for row, texts in enumerate((("Band", "Low"), ("", "High"), ("Total", "9"))):
+        for column, text in enumerate(texts):
+            table.cell(row, column).text = text
+    table.cell(0, 0).merge(table.cell(1, 0))
+    table.rows[0]._tr.addprevious(w_xml('<w:bookmarkStart w:id="1" w:name="before"/>'))
+    table.rows[2]._tr.append(w_xml('<w:bookmarkStart w:id="2" w:name="last"/>'))
+    result = convert(document, tmp_path / "x.docx")
+    assert re.search(r'rowspan="2"[^>]*>\s*Band', result.markdown)
+    assert not any("may stand as separate cells" in warning for warning in result.warnings)
+
+
+def test_list_sign_of_a_symbol_font_without_a_number_format_is_a_bullet(tmp_path):
+    document = Document()
+    add_numbering(document, 90, [("none", "\uf0a8", 1)], 901)
+    numbered(document, "Parameters", 901)
+    assert "\uf0a8" not in convert(document, tmp_path / "x.docx").markdown
 
 
 def test_text_box_is_read_once_with_or_without_fallback(tmp_path):

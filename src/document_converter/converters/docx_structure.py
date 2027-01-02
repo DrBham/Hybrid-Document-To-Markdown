@@ -12,6 +12,7 @@ from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass, field
 from io import BytesIO
+from itertools import chain
 from typing import NamedTuple
 from uuid import uuid4
 from xml.etree import ElementTree as ET
@@ -726,6 +727,7 @@ def _show_what_mammoth_drops(root, styles, include_hidden):
     _translate_symbol_fonts(root, styles)
     for table in root.iter(word_tag("tbl")):
         _fill_skipped_columns(table)
+        _move_bookmarks_into_cells(table)
     _show_ruby_readings(root)
     _show_dropdown_choices(root)
     for name, replacement in (("cr", "br"), ("ptab", "tab")):
@@ -745,6 +747,16 @@ def _translate_symbol_fonts(root, styles):
             if not names:
                 names = list(filter(None, [styles.font(run_style_id(properties), "character")]))
             node.text = symbol_text(node.text, *names)
+
+
+def _move_bookmarks_into_cells(table):
+    """Put a bookmark that stands between rows or cells into a cell next to it: mammoth would undo all merged cells."""
+    for parent in (table, *table.iterfind(word_tag("tr"))):
+        for bookmark in parent.findall(word_tag("bookmarkStart")):
+            neighbours = chain(bookmark.itersiblings(), bookmark.itersiblings(preceding=True))
+            paragraph = next((node for neighbour in neighbours for node in neighbour.iter(word_tag("p"))), None)
+            if paragraph is not None:
+                paragraph.insert(0 if paragraph.find(word_tag("pPr")) is None else 1, bookmark)
 
 
 def _fill_skipped_columns(table):

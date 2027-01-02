@@ -303,7 +303,7 @@ class ListNumbering:
             counters[level_index] = pending_starts.pop(level_index, level.start)
         _forget_levels(counters, [deeper for deeper in counters if deeper > level_index
                                   and _restarts_after(levels.get(deeper), level_index)])
-        if level.number_format == "bullet":
+        if level.number_format == "bullet" or re.fullmatch("[\ue000-\uf8ff]", level.template):
             # Words in place of a bullet, such as "Note:", are text to the reader.
             has_words = len(re.findall(r"[^\W\d_]", level.template)) > 1
             words = level.template.strip() if has_words else ""

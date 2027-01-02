@@ -46,9 +46,11 @@ HARMLESS_MESSAGE_PATTERN = re.compile(
     r"|w:altChunk|w:perm(?:Start|End)|w:customXml\w+Range|w:separator|w:continuationSeparator)"
     r"|Image of type .* is unlikely to display")  # embedded_media.converter redraws such pictures or names them
 # {start of a message of mammoth about lost content: the warning that the reader gets for it}
+_MERGED_CELLS_WARNING = "Merged cells of a table may stand as separate cells. Compare it with the document."
 WARNING_BY_MESSAGE_START = {
     "A w:sym element": "A symbol of a special font could not be read and was left out.",
-    "unexpected non-cell element": "Merged cells of a table may stand as separate cells. Compare it with the document.",
+    "unexpected non-cell element": _MERGED_CELLS_WARNING,
+    "unexpected non-row element": _MERGED_CELLS_WARNING,
 }
 # The start of a paragraph that Markdown would read as a heading, quote, fence, rule or link definition.
 BLOCK_MARKER_PATTERN = re.compile(
