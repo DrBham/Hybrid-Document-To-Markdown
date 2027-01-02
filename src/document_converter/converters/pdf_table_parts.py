@@ -127,8 +127,7 @@ def split_at_gaps(line, max_gap=0.6):
     """The pieces of a line between gaps wider than ``max_gap`` letter heights, as lists of words."""
     pieces = [[line[0]]]
     for word in line[1:]:
-        previous = pieces[-1][-1]
-        if word["x0"] - previous["x1"] > min_cell_gap(previous, word, max_gap) * (word["bottom"] - word["top"]):
+        if starts_new_cell(pieces[-1][-1], word, max_gap, word["bottom"] - word["top"]):
             pieces.append([word])
         else:
             pieces[-1].append(word)
@@ -148,11 +147,16 @@ def are_two_numbers(left, right):
             and 2 * left_digits >= len(left["text"]) and 2 * right_digits >= len(right["text"]))
 
 
-def min_cell_gap(left, right, usual_gap):
-    """The space between two neighbours, in letter heights, from which on they stand in two cells."""
+def starts_new_cell(left, right, usual_gap, height):
+    """Whether two neighbours stand in two cells: more than ``usual_gap`` letter heights apart, numbers less."""
+    gap = right["x0"] - left["x1"]
+    if gap > usual_gap * height:
+        return True
+    if gap <= 0.15 * height:
+        return False
     if right["text"].startswith(_CURRENCY_SIGNS) and is_amount(left["text"]):
-        return 0.15  # the sign stands at the left edge of its column, close to the number before it
-    return min(usual_gap, 0.45) if are_two_numbers(left, right) else usual_gap
+        return True  # the sign stands at the left edge of its column, close to the number before it
+    return gap > 0.45 * height and are_two_numbers(left, right)
 
 
 def is_amount(text):

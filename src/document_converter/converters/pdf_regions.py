@@ -4,6 +4,7 @@
 running text in columns from tables, and read turned pages and turned text. Words are the dicts of
 ``pdf_words.text_words``.
 """
+from bisect import bisect_left
 import math
 import re
 import statistics
@@ -53,6 +54,10 @@ def _is_mostly_amounts(words):
     return 2 * sum(has_only_numbers.values()) > len(has_only_numbers)
 
 
+def _middle_height(word):
+    return (word["top"] + word["bottom"]) / 2
+
+
 def _group_into_rows(words, edge="top"):
     """The words in rows: those of a row have the same top (or other ``edge``), rounded to 2 points."""
     rows: dict[int, list] = {}
@@ -82,10 +87,10 @@ def _find_column_edges(words, left, right):
     return edges
 
 
-def _find_crossing_rows(words, gutter, edge, word_space):
+def _find_crossing_rows(rows, gutter, edge, word_space):
     """The stretches of the page (top, bottom) whose text crosses the gutter, from top to bottom."""
     stretches = []
-    for row in _group_into_rows(words):
+    for row in rows:
         left_ends = [word["x1"] for word in row if word["x1"] <= gutter]
         right_starts = [word["x0"] for word in row if word["x0"] >= gutter]
         # A gap no wider than a few word spaces is ordinary prose that happens to break there,
@@ -103,9 +108,9 @@ def _find_crossing_rows(words, gutter, edge, word_space):
     return merged
 
 
-def _has_two_columns(words, gutter, top, bottom):
+def _has_two_columns(band_words, gutter):
     """Whether the text of a band stands in two columns beside the gutter."""
-    band_words = [word for word in words if top <= (word["top"] + word["bottom"]) / 2 < bottom and word["text"]]
+    band_words = [word for word in band_words if word["text"]]
     right_words = [word for word in band_words if word["x0"] >= gutter]
     left_tops = {round(word["top"]) for word in band_words if word["x1"] <= gutter}
     right_tops = {round(word["top"]) for word in right_words}
@@ -121,16 +126,23 @@ def _has_two_columns(words, gutter, top, bottom):
     return 2 * sum(word["text"][0] == ":" for word in right_words) < len(right_tops)
 
 
-def _split_into_bands(words, gutter, edge, top, bottom, word_space):
-    """Cut an area where text crosses the gutter: (top, bottom, whether the band holds two columns)."""
+def _split_into_bands(words, rows, gutter, edge, top, bottom, word_space):
+    """Cut an area where text crosses the gutter: (top, bottom, whether the band holds two columns).
+
+    ``words`` go by ``_middle_height``, and ``rows`` are the same words in rows.
+    """
+    def has_two_columns(start, end):
+        first, last = (bisect_left(words, height, key=_middle_height) for height in (start, end))
+        return _has_two_columns(words[first:last], gutter)
+
     bands, band_top = [], top
-    for start, end in _find_crossing_rows(words, gutter, edge, word_space):
+    for start, end in _find_crossing_rows(rows, gutter, edge, word_space):
         if start > band_top:
-            bands.append((band_top, start, _has_two_columns(words, gutter, band_top, start)))
+            bands.append((band_top, start, has_two_columns(band_top, start)))
         bands.append((max(start, band_top), end, False))
         band_top = max(band_top, end)
     if band_top < bottom:
-        bands.append((band_top, bottom, _has_two_columns(words, gutter, band_top, bottom)))
+        bands.append((band_top, bottom, has_two_columns(band_top, bottom)))
     joined: list[tuple[float, float, bool]] = []  # neighbours without columns are one band
     for start, end, has_columns in bands:
         if joined and not has_columns and not joined[-1][2]:
@@ -153,7 +165,7 @@ def _are_lines_at_edge(lines, edge):
             and 5 * (at_edge_count + hanging_count) >= 3 * len(starts))
 
 
-def _find_middle_gutter(words, left, right):
+def _find_middle_gutter(rows, left, right):
     """The x near the middle where the most text rows have a clear 5 pt gap with text close on either side, or None.
 
     At least 8 rows must have that gap. Each row is a number with a bit for every whole x: that is much faster
@@ -167,7 +179,7 @@ def _find_middle_gutter(words, left, right):
         return (1 << end + 1) - (1 << start) if end >= start else 0
 
     row_count_by_index = [0] * (last_x - first_x + 1)
-    for row in _group_into_rows(words):
+    for row in rows:
         blocked = close_to_text = 0
         for word in row:
             x0, x1 = (min(right + 100, max(left - 100, x)) for x in (word["x0"], word["x1"]))
@@ -197,25 +209,26 @@ def _find_middle_of_longest_run(positions):
     return (longest[0] + longest[-1]) / 2
 
 
-def _measure_word_space(words):
+def _measure_word_space(rows):
     """The usual gap between two words of a line."""
     gaps = []
-    for row in _group_into_rows(words):
-        row.sort(key=lambda word: word["x0"])
+    for row in rows:
+        row = sorted(row, key=lambda word: word["x0"])
         gaps += [word["x0"] - previous["x1"] for previous, word in zip(row, row[1:])
                  if 0 < word["x0"] - previous["x1"] < 8]
     return statistics.median(gaps) if gaps else 3.0
 
 
-def _find_gutter_candidates(words, left, right):
+def _find_gutter_candidates(words, rows, left, right):
     """Places where a gutter can be: (x, left edge of the column behind it, or None for the one near the middle)."""
     candidates = []
     for edge in _find_column_edges(words, left, right):
-        crossing_count = {x: sum(word["x0"] < x < word["x1"] for word in words) for x in range(edge - 10, edge)}
+        nearby_spans = [(word["x0"], word["x1"]) for word in words if word["x0"] < edge and word["x1"] > edge - 10]
+        crossing_count = {x: sum(x0 < x < x1 for x0, x1 in nearby_spans) for x in range(edge - 10, edge)}
         fewest = min(crossing_count.values())
         gutter = _find_middle_of_longest_run([x for x, count in crossing_count.items() if count == fewest])
         candidates.append((gutter, edge))
-    middle = _find_middle_gutter(words, left, right)
+    middle = _find_middle_gutter(rows, left, right)
     if middle is not None:
         candidates.append((middle, None))
     return candidates
@@ -250,10 +263,11 @@ def split_into_columns(words, left, right, top, bottom, depth=0):
     whole_area = [(left, right, top, bottom)]
     if depth > 5 or len(words) < 16 or right - left < 80:
         return whole_area
-    word_space = _measure_word_space(words)
+    rows, words_by_height = _group_into_rows(words), sorted(words, key=_middle_height)
+    word_space = _measure_word_space(rows)
     choices = []
-    for gutter, edge in _find_gutter_candidates(words, left, right):
-        bands = _split_into_bands(words, gutter, edge, top, bottom, word_space)
+    for gutter, edge in _find_gutter_candidates(words, rows, left, right):
+        bands = _split_into_bands(words_by_height, rows, gutter, edge, top, bottom, word_space)
         line_count = _count_separated_lines(words, bands, gutter, edge, is_inner_area=depth > 0)
         if line_count:
             choices.append((line_count, gutter, bands))

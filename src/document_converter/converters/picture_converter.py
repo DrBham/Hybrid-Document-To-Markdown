@@ -196,17 +196,23 @@ def _write_pdf(path, pages, page_pictures):
             _build_image_object(page),
         ]
     objects[1] = b"<</Type/Pages/Count %d/Kids[%s]>>" % (len(page_references), b" ".join(page_references))
-    with open(path, "wb") as file:
-        file.write(b"%PDF-1.4\n")
-        offsets = []
-        for number, content in enumerate(objects, 1):
-            offsets.append(file.tell())
-            file.write(b"%d 0 obj\n%s\nendobj\n" % (number, content))
-        xref_offset = file.tell()
-        file.write(b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1))
-        file.write(b"".join(b"%010d 00000 n \n" % offset for offset in offsets))
-        file.write(b"trailer<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % (len(objects) + 1, xref_offset))
+    path.write_bytes(join_pdf_objects(objects))
     return page_pictures
+
+
+def join_pdf_objects(objects: list[bytes]) -> bytes:
+    """A PDF file with these objects, numbered from 1; the first is its catalog."""
+    file = BytesIO()
+    file.write(b"%PDF-1.4\n")
+    offsets = []
+    for number, content in enumerate(objects, 1):
+        offsets.append(file.tell())
+        file.write(b"%d 0 obj\n%s\nendobj\n" % (number, content))
+    xref_offset = file.tell()
+    file.write(b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1))
+    file.write(b"".join(b"%010d 00000 n \n" % offset for offset in offsets))
+    file.write(b"trailer<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % (len(objects) + 1, xref_offset))
+    return file.getvalue()
 
 
 def _build_image_object(page):

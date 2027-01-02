@@ -423,11 +423,15 @@ class _Interpreter(PDFPageInterpreter):
 
     def do_Do(self, xobjid):
         attributes = getattr(resolve1(self.xobjmap.get(getattr(xobjid, "name", None))), "attrs", {})
-        hidden_marks = self.device.hidden_marks
-        marks_before = hidden_marks[:]
-        hidden_marks.append(_is_layer_hidden(self.device.page.pdf.doc, attributes.get("OC")))
+        device = self.device
+        marks_before, mcids_before, was_in_form = device.hidden_marks[:], device.open_mcids[:], device.is_in_form
+        device.hidden_marks.append(_is_layer_hidden(device.page.pdf.doc, attributes.get("OC")))
+        device.open_mcids.append(device.cur_mcid)
+        device.is_in_form = True
         super().do_Do(xobjid)
-        hidden_marks[:] = marks_before  # the drawing may leave marks open, or close one too many
+        # The drawing may leave marks open, or close one too many.
+        device.hidden_marks[:], device.open_mcids[:], device.is_in_form = marks_before, mcids_before, was_in_form
+        device.cur_mcid = mcids_before[-1] if mcids_before else None
 
     def do_TJ(self, seq):
         if self.textstate.font is not None:  # the device reads the colors at once: no copy of the state
@@ -661,6 +665,8 @@ class _Device(PDFPageAggregatorWithMarkedContent):
         self.color_space_names = {}
         self.path_count = 0
         self.hidden_marks = []  # one entry for every open mark: True when it belongs to a layer that is off
+        self.open_mcids = []  # one entry for every open mark: the number of it or of the one around it
+        self.is_in_form = False  # a form numbers its marks for itself, its text belongs to the mark around the form
         page.invisible_chars = []  # (character, whether a layer that is off hides it)
         self.resources = None  # of the page, or of the form that is drawn
         # Open marks that tell their text: (number of open marks, text, objects drawn so far, their list).
@@ -669,6 +675,7 @@ class _Device(PDFPageAggregatorWithMarkedContent):
     def begin_tag(self, tag, props=None):
         name = getattr(props, "name", None)
         is_hidden = False
+        properties = {}
         with suppress(AttributeError, KeyError, TypeError):
             properties = props if name is None else resolve1(resolve1(resolve1(self.resources)["Properties"])[name])
             if "ActualText" in properties:
@@ -680,7 +687,11 @@ class _Device(PDFPageAggregatorWithMarkedContent):
                 is_hidden = _is_layer_hidden(
                     self.page.pdf.doc, resolve1(resolve1(self.resources)["Properties"])[name])
         self.hidden_marks.append(is_hidden)
+        outer_mcid = self.cur_mcid
         super().begin_tag(tag, props)
+        mcid = properties.get("MCID") if isinstance(properties, dict) and not self.is_in_form else None
+        self.cur_mcid = outer_mcid if mcid is None else mcid
+        self.open_mcids.append(self.cur_mcid)
 
     def end_tag(self):
         if self.hidden_marks:
@@ -689,6 +700,9 @@ class _Device(PDFPageAggregatorWithMarkedContent):
             _mark_count, text, start, drawn = self.actual_texts.pop()
             self._apply_actual_text(text, start, drawn)
         super().end_tag()
+        if self.open_mcids:
+            self.open_mcids.pop()
+        self.cur_mcid = self.open_mcids[-1] if self.open_mcids else None
 
     def _apply_actual_text(self, text, start, drawn):
         """Put the text that a mark tells in the place of the characters drawn inside it, ``drawn[start:]``.

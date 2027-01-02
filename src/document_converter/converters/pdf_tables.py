@@ -20,7 +20,8 @@ from .pdf_regions import crosses_text_columns, is_text_in_columns
 from .pdf_table_parts import (
     CAPTION_PATTERN, NUMBER_PATTERN, TableCell, boxes_overlap, count_aligned_spans, count_words_inside,
     group_rules_by_height, group_words_into_rows, is_amount, is_value, join_currency_signs, join_words, measure_span,
-    merge_spans, min_cell_gap, render_html_table, render_pipe_table, split_at_gaps, words_between, words_inside,
+    merge_spans, render_html_table, render_pipe_table, split_at_gaps, starts_new_cell, words_between,
+    words_inside,
 )
 from .pdf_text import BULLET_CHARACTERS, LIST_MARKER_PATTERN, join_lines
 from .pdf_words import cell_texts
@@ -43,6 +44,10 @@ class TableBlock:
     segments: list[dict] = field(default_factory=list)  # the geometry of each page
     header_row_count: int = 1
     text: str = ""  # finished Markdown of a table whose rows are not drawn
+    # The numbers of the table and of its first and last row in a tagged PDF; they are the same on the next page.
+    part: int = 0
+    first_row: int = 0
+    last_row: int = 0
 
     def root(self) -> TableBlock:
         """The first part of a table that continues over several pages."""
@@ -190,7 +195,14 @@ def _join_fragments(left: str, right: str) -> str:
 
 def _merge_table(root: TableBlock, continuation: TableBlock) -> None:
     """Move the rows of a table to the one that it continues."""
-    if root.rows and continuation.rows and _is_continuation_row(root.rows[-1], continuation.rows[0]):
+    is_cut_row = False
+    if continuation.part and continuation.part == root.part:
+        if _repeats_header(root, continuation):
+            del continuation.rows[0]
+        is_cut_row = continuation.first_row == root.last_row
+        root.last_row = continuation.last_row
+    if root.rows and continuation.rows and (
+            is_cut_row or _is_continuation_row(root.rows[-1], continuation.rows[0])):
         for upper_cell, lower_cell in zip(root.rows[-1], continuation.rows.pop(0)):
             upper_cell.text = _join_fragments(upper_cell.text, lower_cell.text)
     root.rows.extend(continuation.rows)
@@ -210,8 +222,9 @@ def join_continued_tables(pages) -> int:
         current = current_page.tables[0]
         ends_at_foot = previous.bbox[3] >= previous.page_height * 0.80
         starts_at_head = current.bbox[1] <= current.page_height * 0.20
-        if (ends_at_foot and starts_at_head and _have_same_columns(previous, current)
-                and not _repeats_header(previous, current)):
+        is_same_part = previous.part and previous.root().part == current.part
+        if is_same_part or (ends_at_foot and starts_at_head and _have_same_columns(previous, current)
+                            and not _repeats_header(previous, current)):
             _merge_table(previous.root(), current)
             joined_count += 1
     return joined_count
@@ -496,12 +509,10 @@ def _split_into_cells(row):
     starts_with_marker = row[0]["text"] in BULLET_CHARACTERS or LIST_MARKER_PATTERN.match(row[0]["text"] + " ")
     cells = [[row[0]]]
     for word in row[1:]:
-        previous = cells[-1][-1]
         is_after_marker = starts_with_marker and len(cells) == len(cells[0]) == 1
         # Dots that lead to the next cell are not cells.
-        is_leader = word["text"] == "." or all(other["text"] == "." for other in cells[-1])
-        is_apart = word["x0"] - previous["x1"] > min_cell_gap(previous, word, 1) * height
-        if is_apart and not is_after_marker and not is_leader:
+        if (starts_new_cell(cells[-1][-1], word, 1, height) and not is_after_marker and word["text"] != "."
+                and not all(other["text"] == "." for other in cells[-1])):
             cells.append([word])
         else:
             cells[-1].append(word)
@@ -889,6 +900,15 @@ def _table_keeps_text(table, rows, page):
     return kept_count * (1 if getattr(page, "has_rules_of_picture", False) else 2) >= len(chars)
 
 
+def is_bulleted_list(markdown):
+    """Whether a table, as Markdown, is only a list: its rows hold a bullet and one text."""
+    rows = [[cell.strip() for cell in line.strip("|").split("|")] for line in markdown.split("\n") if line[:1] == "|"]
+    del rows[1:2]  # the line below the header
+    bullet_count = sum(any(cell and cell in BULLET_CHARACTERS for cell in row) for row in rows)
+    return 2 * bullet_count > len(rows) and all(
+        sum(bool(cell) and cell not in BULLET_CHARACTERS for cell in row) < 2 for row in rows)
+
+
 def find_ruled_tables(page, page_number, words, counts, options):
     """The ruled tables of a page as blocks, and those with horizontal rules only as (bbox, Markdown).
 
@@ -961,6 +981,7 @@ def _without_shaded_rows(grids, words):
 
 def _has_several_numbers_per_cell(grid, words):
     """Whether many rows have a cell with numbers far apart: the shading does not show all columns."""
+    words = words_inside(words, grid.bbox)
     crowded_row_count = 0
     for row in grid.rows:
         lines = [line for cell in row.cells if cell for line in group_words_into_rows(words_inside(words, cell))]
@@ -1007,7 +1028,7 @@ def _build_ruled_table(page, page_number, grid, raw_rows, words):
     for raw_row, grid_row in zip(raw_rows, grid.rows):
         repaired_row = []
         for value, cell in zip(raw_row, grid_row.cells):
-            text, cell_repair_count = _repair_wrapped_text(value or "", cell, words)
+            text, cell_repair_count = repair_wrapped_text(value or "", cell, words)
             repaired_row.append(text)
             repair_count += cell_repair_count
         repaired_rows.append(repaired_row)
@@ -1030,11 +1051,11 @@ def _build_ruled_table(page, page_number, grid, raw_rows, words):
         geometry=geometry,
         repair_count=repair_count,
         segments=[geometry],
-        header_row_count=_count_header_rows(rows),
+        header_row_count=count_header_rows(rows),
     )
 
 
-def _repair_wrapped_text(value, cell, words):
+def repair_wrapped_text(value, cell, words):
     """The text of a cell with its wrapped lines joined, and how many broken tokens were repaired."""
     lines = _find_lines_in_cell(cell, words) if "\n" in value else []
     value = _order_words_by_line(value, lines)
@@ -1121,7 +1142,7 @@ def _split_row_labels(rows, words):
     return rows
 
 
-def _count_header_rows(rows):
+def count_header_rows(rows):
     """How many rows of a drawn grid are headings.
 
     The first is one, and so is the next below an empty row or below a title over several columns.

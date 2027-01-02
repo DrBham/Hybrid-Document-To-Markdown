@@ -134,7 +134,7 @@ def text_lines(chars, line_step=3):
     return lines
 
 
-def _cell_text(chars):
+def text_of_chars(chars):
     """``extract_text(**WORD_GAP_OPTIONS)`` of the characters in a cell."""
     rotated_chars = [char for char in chars if not char.get("upright", True)]
     if rotated_chars:
@@ -142,7 +142,7 @@ def _cell_text(chars):
         chars = [char for char in chars if char.get("upright", True)]
         width, height = max(char["x1"] for char in rotated_chars) + 1, max(char["bottom"] for char in rotated_chars) + 1
         rotated_lines = read_rotated_text(rotated_chars, width, height, raw=True)
-        return "\n".join(filter(None, [_cell_text(chars) if chars else "", *rotated_lines]))
+        return "\n".join(filter(None, [text_of_chars(chars) if chars else "", *rotated_lines]))
     words = [(min([char["top"] for char in word]), _word_text(word)) for word in _group_into_words(chars)]
     line_by_top = _number_lines([top for top, _text in words])
     words_by_line = {}
@@ -169,7 +169,7 @@ def cell_texts(chars, rows):
                 continue
             x0, top, x1, bottom = cell
             cell_chars = [char for x, y, char in row_chars if x0 <= x < x1 and top <= y < bottom]
-            texts.append(_cell_text(cell_chars) if cell_chars else "")
+            texts.append(text_of_chars(cell_chars) if cell_chars else "")
         texts_by_row.append(texts)
     return texts_by_row
 

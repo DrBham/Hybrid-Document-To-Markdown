@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field, replace
+from itertools import groupby
 import re
 import statistics
 import unicodedata
@@ -31,14 +32,17 @@ from .fast_pdf_objects import open_readable_pdf, pdfplumber, read_page_objects
 from .pdf_table_parts import boxes_overlap
 from .pdf_tables import (
     find_aligned_tables, find_two_column_lines, find_name_value_lists, render_table, join_continued_tables,
-    find_ruled_tables, TableBlock,
+    find_ruled_tables, is_bulleted_list, TableBlock,
 )
 from .pdf_text import (
     BULLET_CHARACTERS, MEANINGFUL_SYMBOLS, CJK_PATTERN, LIST_MARKER_PATTERN, PRIVATE_MARKS_PATTERN, TEX_LIGATURES,
     TEX_TEXT_FONT_PATTERN, WORD_PATTERN, annotations_to_markdown, resolve_private_marks, font_style, join_lines,
     reduce_annotations, escape_page_text, to_logical_order, mark_superscripts, pdfium_page_text, align_baselines,
     repair_word_spaces,
+    level_list_markers,
 )
+from .pdf_tagged_tables import apply_tagged_tables
+from .pdf_tags import TagReader, main_tag
 from .pdf_words import text_lines, text_words
 
 
@@ -46,6 +50,7 @@ from .pdf_words import text_lines, text_words
 class _Heading:
     text: str
     size: float
+    level: int = 0  # 0 when the document does not tell it
 
 
 @dataclass
@@ -81,10 +86,14 @@ class _MarginLine:
 
 
 _HEADING_SIZE_RATIO = 1.15  # text this much larger than the body text is a heading
+_MAX_WRONG_TAGS = 0.2  # the share of lines that the tags of a document may put into the wrong paragraph
+_MAX_CUT_ROWS = 0.3  # the share of its rows that a table without rules may take out of paragraphs
+_MIN_HEADING_TAGS = 0.25  # tagged headings for each line that only looks like one, when the author used heading styles
 _SLIDE_TEXT_SIZE = 16  # text this large at the top of a page is the title of a slide, whatever its body text
 _MEDIA_TOKEN_PREFIX = "HYBRIDPAGE"  # stands in the Markdown until a picture of the page takes its place
 
 _NUMBERED_HEADING_PATTERN = re.compile(r"^(\d{1,2}(?:\.\d+)*)\.?\s+\S")
+_SECTION_NUMBER_PATTERN = re.compile(r"^\d{1,2}\.\d{1,2}[. ]")  # "1.2 Scope" is a heading whatever the document says
 _PAGE_NUMBER_PATTERN = re.compile(
     r"^(?:page|hal(?:aman)?\.?|seite|p\.)?\s*[-–—]?\s*\d{1,4}(?:\s*(?:/|of|dari|von|de|sur)\s*\d{1,4})?\s*[-–—]?$",
     re.I)
@@ -280,6 +289,15 @@ def _set_right_limits(lines, right, line_height, paragraph_gap):
             line["right_limit"] = edge if is_inset else right
 
 
+def _mark_listed_lines(lines):
+    """Set "is_listed" on the lines of lists with bullets: on slides their text is as large as a heading elsewhere."""
+    for _size, run in groupby(lines, key=lambda line: round(line["size"], 1)):
+        run = list(run)
+        bullets = [index for index, line in enumerate(run) if line.get("has_bullet")]
+        for line in run[bullets[0]:] if len(bullets) > 1 else ():
+            line["is_listed"] = True
+
+
 def _is_deliberate_break(line, following, right_limit):
     """True when the next line's first word would have fitted on this line, or both are set flush right."""
     size = line["size"]
@@ -310,8 +328,9 @@ class _BlockBuilder:
     text, _Heading and TableBlock entries in reading order.
     """
 
-    def __init__(self, items, body_size, usual_gap):
+    def __init__(self, items, body_size, usual_gap, has_heading_tags=False):
         self.items = items
+        self.has_heading_tags = has_heading_tags
         self.body_size = body_size
         lines = [item for _top, _x0, item in items if isinstance(item, dict)]
         if lines:
@@ -320,8 +339,10 @@ class _BlockBuilder:
             self.line_height = statistics.median_high([line["bottom"] - line["top"] for line in lines])
             self.paragraph_gap = _max_paragraph_gap(lines, self.line_height, usual_gap)
             _set_right_limits(lines, self.right, self.line_height, self.paragraph_gap)
+            _mark_listed_lines(lines)
         self.following_line_by_id = {id(line): following for line, following in zip(lines, lines[1:])}
         self.blocks: list[str | _Heading | TableBlock] = []
+        self.tags_by_block: dict[int, tuple] = {}  # {index of a block: tag of its first line, tag of its last line}
         self.block_lines: list[dict] = []  # the lines of the open block
         self.block_kind = ""  # "code", "heading" or "text"
         self.list_style = ""  # the marker of a list item with 1 for its number: "-", "1.", "(1)", "a."; or ""
@@ -334,12 +355,34 @@ class _BlockBuilder:
                 self.list_indents = []
                 self.blocks.append(item)
             elif any(char.isprintable() for char in item["text"]):
-                self._add_line(item)
+                if item.get("tag") is not None:
+                    self._add_tagged_line(item)
+                else:
+                    self._add_line(item)
         self._finish_block()
         return self.blocks
 
+    def _add_tagged_line(self, line):
+        """Add a line to the open block when the document says that they belong together, else start a new one."""
+        tag = line["tag"]
+        previous = self.block_lines[-1] if self.block_lines else None
+        if previous and previous.get("tag") is not None and previous["tag"].block == tag.block:
+            self.block_lines.append(line)
+            return
+        self._finish_block()
+        if tag.level:
+            self.block_kind = "heading"
+        else:
+            self.block_kind = self._line_kind(line, self.following_line_by_id.get(id(line)), 0, False, False)
+            if tag.is_list_item and self.block_kind == "heading":
+                self.block_kind = "text"
+        self.list_style = self._take_list_marker(line, None, False, False) if self.block_kind == "text" else ""
+        self.block_lines.append(line)
+
     def _add_line(self, line):
         """Add a line to the open block, or finish that and start a new one."""
+        if self.block_lines and self.block_lines[-1].get("tag") is not None:
+            self._finish_block()
         previous = self.block_lines[-1] if self.block_lines else None
         following = self.following_line_by_id.get(id(line))
         gap = line["top"] - previous["bottom"] if previous else 0
@@ -393,6 +436,8 @@ class _BlockBuilder:
             return "code"
         if is_division or self._is_division_title(line, gap):
             return "heading"
+        if line.get("is_listed"):
+            return "text"
         if line["wide_gap_count"] > 1:  # labels side by side: a figure or a form, not a heading
             return "text"
         if line["size"] >= self.body_size * _HEADING_SIZE_RATIO:
@@ -445,13 +490,26 @@ class _BlockBuilder:
             block = _render_code(lines)
         else:
             block = self._join_block_lines(lines)
-            if self.list_style in ("-", "1.", "1)"):
+            tag = lines[0].get("tag")
+            if self.list_style in ("-", "1.", "1)") or self.list_style and tag and tag.is_list_item:
                 self._add_list_item(block, lines[0]["x0"])
+                self._keep_tags(lines)
                 return
-            if self.block_kind == "heading" and self._is_heading_text(block, lines):
-                block = _Heading(block, lines[0]["size"])
+            if self.block_kind == "heading" and (tag and tag.level or self._is_heading_text(block, lines)):
+                if tag and not tag.level and self.has_heading_tags and not _SECTION_NUMBER_PATTERN.match(block):
+                    block = f"**{block}**"
+                else:
+                    block = _Heading(block, lines[0]["size"], tag.level if tag else 0)
         self.list_indents = []
         self.blocks.append(block)
+        if self.block_kind == "text":
+            self._keep_tags(lines)
+
+    def _keep_tags(self, lines):
+        """Remember the tags of the first and the last line of the newest block."""
+        index = len(self.blocks) - 1
+        first_tag, _last_tag = self.tags_by_block.get(index, (lines[0].get("tag"), None))
+        self.tags_by_block[index] = first_tag, lines[-1].get("tag")
 
     def _join_block_lines(self, lines):
         """The text of a block; deliberate line breaks stay."""
@@ -481,7 +539,7 @@ class _BlockBuilder:
         if not self.list_indents or x0 > self.list_indents[-1] + 4:
             self.list_indents.append(x0)
         indent = "    " * (len(self.list_indents) - 1)
-        item = indent + ("- " if self.list_style == "-" else "") + text.replace("\n", "\n" + indent + "    ")
+        item = indent + ("" if self.list_style in ("1.", "1)") else "- ") + text.replace("\n", "\n" + indent + "    ")
         if is_first:
             self.blocks.append(item)
         else:
@@ -508,7 +566,9 @@ def _heading_levels(headings, body_size):
 
 def _heading_markdown(heading, levels):
     number = _NUMBERED_HEADING_PATTERN.match(heading.text)
-    if number:
+    if heading.level:
+        level = heading.level
+    elif number:
         level = number.group(1).count(".") + 2
     else:  # bold text at body size sits below every larger heading
         level = levels.get(round(heading.size * 2), max(2, len(levels) + 1))
@@ -744,7 +804,7 @@ def _correct_chars(chars):
             char["text"] = "-"
         elif text in TEX_LIGATURES and TEX_TEXT_FONT_PATTERN.search(char.get("fontname", "")):
             char["text"] = TEX_LIGATURES[text]
-        elif text.startswith("(cid:") and re.search("wingding|dingbat", char.get("fontname", ""), re.I):
+        elif text.startswith("(cid:") and re.search("wingding|dingbat|sanssymbols", char.get("fontname", ""), re.I):
             char["text"] = "•"
         if char["matrix"][1] and is_slanted(char):
             char["upright"] = False
@@ -807,8 +867,11 @@ class _PageReader:
     is read a second time with ``is_turned_upright``.
     """
 
-    def __init__(self, page, number, pdfium_document, options, counts, media_slots, is_turned_upright=False):
+    def __init__(self, page, number, pdfium_document, options, counts, media_slots, tag_reader,
+                 is_turned_upright=False):
         self.page = page
+        self.tag_reader = tag_reader
+        self.tags = tag_reader.read_page(page)  # {number of a mark on the page: TextTag}
         self.number = number
         self.pdfium_document = pdfium_document
         self.options = options
@@ -831,10 +894,10 @@ class _PageReader:
         can_recognize = not self.is_turned_upright and self.pdfium_document is not None
         if can_recognize and is_scan(page, chars, self.pdfium_document):
             chars = self._recognize_text(chars)
-        if can_recognize and not self.is_scanned and not page_rotation(chars):
+        turn = 0 if self.is_turned_upright or self.is_scanned else page_rotation(chars)
+        if can_recognize and not self.is_scanned and not turn:
             self.counts["ocr_tables"] += add_tables_in_pictures(page, self.pdfium_document, self.number - 1)
             chars = [char for char in page.chars if char.get("text", "")]
-        turn = 0 if self.is_turned_upright or self.is_scanned else page_rotation(chars)
         if turn:
             return self._read_turned_page(turn)
         has_invisible_text = (not self.is_scanned and not is_covered_by_pictures(page)
@@ -845,6 +908,10 @@ class _PageReader:
         self.words = [word for word in text_words(page.chars, line_step) if word.get("upright", True)]
 
         self.tables, rule_tables = find_ruled_tables(page, self.number, self.words, self.counts, self.options)
+        if self.tags:
+            self.tables = apply_tagged_tables(page, self.number, self.words, self.tables, self.tags, self.tag_reader)
+            tagged_boxes = [table.bbox for table in self.tables if table.part]
+            rule_tables = [table for table in rule_tables if not any(boxes_overlap(table[0], box) for box in tagged_boxes)]
         self.taken_boxes = [table.bbox for table in self.tables]
         picture_items = []
         if self.options.pdf_mode == "images" and not self.is_scanned:
@@ -898,7 +965,7 @@ class _PageReader:
         page.page_obj.rotate = page.page_obj.attrs["Rotate"] = (page.rotation + turn) % 360
         upright_page = type(page)(page.pdf, page.page_obj, page.page_number, page.initial_doctop)
         result = _PageReader(upright_page, self.number, self.pdfium_document, self.options, self.counts,
-                             self.media_slots, is_turned_upright=True).read()
+                             self.media_slots, self.tag_reader, is_turned_upright=True).read()
         self.media_slots[slot_count:] = [
             replace(slot, bbox=rotate_box_back(slot.bbox, turn, page.width, page.height)) if slot.bbox else slot
             for slot in self.media_slots[slot_count:]]
@@ -910,6 +977,7 @@ class _PageReader:
         _correct_chars(chars)
         _rename_text_layer_fonts(chars)
         align_baselines(chars)
+        level_list_markers(chars)
         self.page._objects["char"] = chars = repair_word_spaces(chars)
         mark_superscripts(chars)
         return chars
@@ -969,8 +1037,26 @@ class _PageReader:
                         return cell
         return None
 
+    def _without_cut_paragraphs(self, tables):
+        """The tables, as (box, Markdown), without lists and those whose rows are only the lines of tagged paragraphs."""
+        tables = [table for table in tables if not is_bulleted_list(table[1])]
+        kept = []
+        for box, markdown in tables if self.tags else ():
+            x0, top, x1, bottom = box
+            rows_by_block: dict[int, set] = {}
+            for char in self.page.chars:
+                tag = self.tags.get(char.get("mcid"))
+                if (tag is not None and char["text"].strip() and x0 <= (char["x0"] + char["x1"]) / 2 <= x1
+                        and top <= (char["top"] + char["bottom"]) / 2 <= bottom):
+                    rows_by_block.setdefault(tag.block, set()).add(round(char["bottom"]))
+            row_count = len(set().union(*rows_by_block.values()))
+            if sum(len(rows) - 1 for rows in rows_by_block.values()) <= _MAX_CUT_ROWS * row_count:
+                kept.append((box, markdown))
+        return kept if self.tags else tables
+
     def _add_text_tables(self, tables):
         """Keep tables, as (box, Markdown), and take their words out of the free ones."""
+        tables = self._without_cut_paragraphs(tables)
         self.text_tables += tables
         self.taken_boxes += [bbox for bbox, _markdown in tables]
         self.words = _outside_boxes(self.words, self.taken_boxes)
@@ -1020,6 +1106,7 @@ class _PageReader:
         for line in text_lines(_outside_boxes(region_chars, self.taken_boxes), line_step):
             facts = _describe_line(line)
             facts["is_bold"] = facts["is_bold"] and not self.is_mostly_bold
+            facts["tag"] = main_tag(line["chars"], self.tags) if self.tags else None
             items.append((line["top"], line["x0"], facts))
         page_left, page_top, page_right, page_bottom = self.page.bbox
         for bbox, table in [(table.bbox, table) for table in self.tables] + self.text_tables:
@@ -1040,10 +1127,12 @@ class _PageReader:
             return [word for word in words if left <= (word["x0"] + word["x1"]) / 2 < right
                     and top <= (word["top"] + word["bottom"]) / 2 < bottom]
 
-        aligned_tables = find_aligned_tables(inside(self.words), self.bold_rows, self.monospaced_rows, 2, 6)
+        aligned_tables = self._without_cut_paragraphs(
+            find_aligned_tables(inside(self.words), self.bold_rows, self.monospaced_rows, 2, 6))
         self.taken_boxes += [bbox for bbox, _markdown in aligned_tables]
         free_words = _outside_boxes(self.words, self.taken_boxes)
-        two_column_lines = find_two_column_lines(inside(free_words), self.monospaced_rows)
+        two_column_lines = self._without_cut_paragraphs(
+            find_two_column_lines(inside(free_words), self.monospaced_rows))
         self.taken_boxes += [bbox for bbox, _markdown in two_column_lines]
         # Their first line can reach over the edge of this region; the region before it is already written.
         self.text_tables += [((max(bbox[0], left), max(bbox[1], top), *bbox[2:]), markdown)
@@ -1084,6 +1173,65 @@ def _median_size(count_by_size):
         if 2 * count >= total:
             break
     return size
+
+
+def _has_wrong_tags(pages):
+    """Whether the tags of a document contradict what its pages show: some programs tag every line as a paragraph."""
+    return any(wrong > 3 and wrong > _MAX_WRONG_TAGS * (right + wrong) for right, wrong in _compare_tags(pages))
+
+
+def _compare_tags(pages):
+    """((right, wrong) for lines that surely run on, (right, wrong) for lines that surely start something new)."""
+    counts = Counter()
+    for page in pages:
+        for region in page.regions:
+            lines = [item for _top, _x0, item in region if isinstance(item, dict)]
+            for line, following in zip(lines, lines[1:]):
+                tag, next_tag = line.get("tag"), following.get("tag")
+                if tag is None or next_tag is None or tag.cell != next_tag.cell or next_tag.is_list_item:
+                    continue
+                is_same = tag.block == next_tag.block
+                gap = (following["top"] - line["bottom"]) / (line["bottom"] - line["top"])
+                sizes = sorted((line["size"], following["size"]))
+                if gap > 2 or gap > 0 and sizes[1] > 1.3 * sizes[0]:
+                    counts["new", is_same] += 1
+                elif (gap < 1 and following["text"][:1].islower() and not _SENTENCE_END_PATTERN.search(line["text"])
+                        and line["x1"] - line["x0"] > 20 * line["size"]
+                        and abs(line["x0"] - following["x0"]) < line["size"]):
+                    counts["on", not is_same] += 1
+    return (counts["on", False], counts["on", True]), (counts["new", False], counts["new", True])
+
+
+def _has_heading_tags(pages, usual_gap):
+    """Whether the author of a tagged document marked its headings; many only make them bold or large."""
+    tagged_count = untagged_count = 0
+    for page in pages:
+        for region in page.regions:
+            if any(isinstance(item, dict) and item.get("tag") is not None for _top, _x0, item in region):
+                builder = _BlockBuilder(region, page.body_size, usual_gap)
+                for block in builder.build():
+                    if isinstance(block, _Heading):
+                        tagged_count += block.level > 0
+                        untagged_count += block.level == 0
+    return tagged_count > _MIN_HEADING_TAGS * untagged_count
+
+
+def _join_cut_paragraphs(regions):
+    """Join each paragraph that goes on in the next column or on the next page; the document tells which do.
+
+    ``regions`` are (blocks, tags_by_block of the _BlockBuilder) in reading order.
+    """
+    place_by_part = {}  # {number of a paragraph: (blocks, index) of its text so far}
+    for blocks, tags_by_block in regions:
+        for index, (first_tag, last_tag) in tags_by_block.items():
+            if first_tag is not None and first_tag.block in place_by_part:
+                earlier_blocks, earlier_index = place_by_part[first_tag.block]
+                earlier_blocks[earlier_index] = join_lines(earlier_blocks[earlier_index], blocks[index])
+                blocks[index] = ""
+                if last_tag is not None:
+                    place_by_part[last_tag.block] = earlier_blocks, earlier_index
+            elif last_tag is not None:
+                place_by_part[last_tag.block] = blocks, index
 
 
 def _usual_line_gap(pages):
@@ -1159,8 +1307,16 @@ class PdfConverter:
             page.body_size = max(page.body_size, median_size)
         counts["running_lines"] = _drop_running_lines(pages)
         usual_gap = _usual_line_gap(pages)
-        blocks_by_page = [[_BlockBuilder(region, page.body_size, usual_gap).build() for region in page.regions]
-                          for page in pages]
+        if _has_wrong_tags(pages):
+            for (_top, _x0, line), _region in (pair for page in pages for pair in _region_lines(page)):
+                line["tag"] = None
+        has_heading_tags = _has_heading_tags(pages, usual_gap)
+        blocks_by_page, tags_by_region = [], []
+        for page in pages:
+            builders = [_BlockBuilder(region, page.body_size, usual_gap, has_heading_tags) for region in page.regions]
+            blocks_by_page.append([builder.build() for builder in builders])
+            tags_by_region += [(builder.blocks, builder.tags_by_block) for builder in builders]
+        _join_cut_paragraphs(tags_by_region)
         headings = [block for regions in blocks_by_page for blocks in regions for block in blocks
                     if isinstance(block, _Heading)]
         levels = _heading_levels(headings, median_size)
@@ -1197,13 +1353,14 @@ class PdfConverter:
         except pdfium.PdfiumError:
             pdfium_document = None
         with pdfplumber.open(open_readable_pdf(source, pdfium_document)) as document:
+            tag_reader = TagReader(document)
             for number, page in enumerate(document.pages, 1):
                 if number > self.options.max_pdf_pages:
                     raise ValueError("PDF exceeds max_pdf_pages")
                 slot_count, damaged_stream_count = len(media_slots), fast_pdf_objects.damaged_stream_count[0]
                 try:
                     record, page_count_by_size = _PageReader(
-                        page, number, pdfium_document, self.options, counts, media_slots).read()
+                        page, number, pdfium_document, self.options, counts, media_slots, tag_reader).read()
                     count_by_size.update(page_count_by_size)
                     if fast_pdf_objects.damaged_stream_count[0] > damaged_stream_count:
                         damaged_pages.append(number)
@@ -1230,6 +1387,6 @@ class PdfConverter:
                     parts.append(render_table(block, self.options.metadata_mode))
             elif isinstance(block, _Heading):
                 parts.append(_heading_markdown(block, levels))
-            else:
+            elif block:
                 parts.append(block)
         return "\n\n".join(parts)

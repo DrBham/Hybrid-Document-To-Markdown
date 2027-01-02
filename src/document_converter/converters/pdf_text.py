@@ -25,7 +25,7 @@ _LINE_END_HYPHEN = "\ufdd0"  # behind a hyphen that may only be there because th
 _SUPERSCRIPT_START, _SUPERSCRIPT_END = "\ufdd1", "\ufdd2"
 _SUBSCRIPT_START, _SUBSCRIPT_END = "\ufdd3", "\ufdd4"
 PRIVATE_MARKS_PATTERN = re.compile("[\ufdd0-\ufdd4]")
-BULLET_CHARACTERS = "•∙▪◦●○■□‣⁃➢➤►✓✔\uf0b7\uf0a7\uf0d8\uf0fc\uf076\uf0a8"
+BULLET_CHARACTERS = "•∙▪◦●○■□◆◇❖❑❒▶▸⚫⬤‣⁃➢➤►✓✔\uf0b7\uf0a7\uf0d8\uf0fc\uf076\uf0a8"
 MEANINGFUL_SYMBOLS = "✕✖✗✘☐☑☒☎✆✉☞→➔"  # signs that mean something in front of a line
 # [n], (1) / 1. / 1) and a. / a); not initials ("A.") or abbreviations ("no.", "vol.").
 LIST_MARKER_PATTERN = re.compile(r"^(?:\[\d+\]|[·\-–*]|\(?\d{1,2}[.)]|\(?[a-z][.)])\s")
@@ -62,6 +62,26 @@ def align_baselines(chars):
             shift = (descent + 0.2) * char["size"]
             for key in ("top", "bottom", "doctop"):
                 char[key] += shift
+
+
+def level_list_markers(chars):
+    """Put each bullet or list number that is smaller than its text at the height of that text, in place.
+
+    Slides set them smaller; with a top of its own, such a marker would stand on a line of its own.
+    """
+    inked = [char for char in chars if char["text"].strip() and char.get("upright", True)]
+    start = 0  # of the characters drawn side by side in one size
+    for index, (char, following) in enumerate(zip(inked, inked[1:])):
+        gap = following["x0"] - char["x1"]
+        if following["size"] == char["size"] and -0.3 * char["size"] < gap < 0.3 * char["size"]:
+            continue
+        marker, start = inked[start:index + 1], index + 1
+        if (len(marker) <= 3 and -0.3 * char["size"] < gap < 4 * following["size"] and following["size"] > 1.1 * char["size"]
+                and abs(following["matrix"][5] - char["matrix"][5]) < 0.3 * following["size"]
+                and (marker[0]["text"] in BULLET_CHARACTERS
+                     or LIST_MARKER_PATTERN.match("".join(part["text"] for part in marker) + " "))):
+            for part in marker:
+                part.update({key: following[key] for key in ("top", "bottom", "doctop")})
 
 
 def repair_word_spaces(chars):

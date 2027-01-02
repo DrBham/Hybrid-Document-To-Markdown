@@ -439,9 +439,10 @@ class DocumentImageExtractor:
             path = _save_scanned_page(page, output_directory / f"page-{page_number:04d}", self.options.max_page_pixels)
             if path is not None:
                 return [ExtractedImage(path, f"Page {page_number}", page_number)]
-        descriptions = _read_figure_descriptions(page, raw)
+        pictures = list(page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE]))
+        descriptions = _read_figure_descriptions(page, raw) if pictures else {}
         extracted = []
-        for number, picture in enumerate(page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE]), 1):
+        for number, picture in enumerate(pictures, 1):
             label = f"PDF page {page_number}, image {number}"
             reason = self._reason_to_leave_out(picture)
             if reason:
