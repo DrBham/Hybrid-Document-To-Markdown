@@ -126,7 +126,7 @@ def test_embedded_files_convert_up_to_a_depth_and_name_what_is_missing(monkeypat
     assert "| a | b |" in markdown and not warnings
     assert embedded_files.convert_embedded_file(b"MZ", "setup.exe", options) == ("", ("setup.exe: files of this type are not converted.",))
     assert "damaged" in embedded_files.convert_embedded_file(b"no zip", "x.docx", options)[1][0]
-    monkeypatch.setattr(embedded_files, "nesting_depth", embedded_files.MAX_DEPTH)
+    monkeypatch.setattr(embedded_files, "nesting_depth", embedded_files.MAX_NESTING_DEPTH)
     assert "nested" in embedded_files.convert_embedded_file(b"a", "a.txt", options)[1][0]
     progress.listen(lambda done, total: steps.append((done, total)))
     try:

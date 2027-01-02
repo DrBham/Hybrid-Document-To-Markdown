@@ -16,7 +16,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
 from document_converter.converters.office_package import RIGHTS_MANAGED_MESSAGE, DAMAGED_MESSAGE, PASSWORD_NEEDED_MESSAGE, UNKNOWN_ENCRYPTION_MESSAGE
-from document_converter.converters.picture_converter import TOO_LARGE as LARGE_PICTURE
+from document_converter.converters.picture_converter import TOO_LARGE_MESSAGE as LARGE_PICTURE
 from document_converter.core.models import TOO_LARGE_MESSAGE, ConversionResult, FileConversionOutcome
 from document_converter.gui.app import collect_here
 from document_converter.gui import questions, result_panel, messages

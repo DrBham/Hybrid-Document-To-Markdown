@@ -9,7 +9,7 @@ from compound_file import compound_file
 from PIL import Image
 
 from document_converter.converters.excel_formulas import convert_r1c1_formula
-from document_converter.converters.legacy_excel import OldWorkbook, OldSheet, _write
+from document_converter.converters.legacy_excel import OldWorkbook, OldSheet, _write_workbook
 from document_converter.converters.office_package import DAMAGED_MESSAGE
 from document_converter.converters.cell_format import format_number
 from document_converter.core.models import UnsupportedSource
@@ -248,7 +248,7 @@ def test_one_picture_in_many_places_stays_below_the_size_limit(tmp_path):
     sheet = OldSheet("S")
     sheet.objects = [(row, 0, "picture", image.getvalue(), "Noise") for row in range(5)]
     book.sheets.append(sheet)
-    _write(book, tmp_path / "book.xlsx")
+    _write_workbook(book, tmp_path / "book.xlsx")
     with ZipFile(tmp_path / "book.xlsx") as archive:
         assert archive.read("xl/drawings/drawing1.xml").count(b"Picture not included") == 3
     assert book.notes[0].startswith("3 picture(s) are damaged, too large")

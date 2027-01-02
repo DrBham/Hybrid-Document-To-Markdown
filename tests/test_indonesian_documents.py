@@ -6,7 +6,7 @@ from pdfminer.fontmetrics import FONT_METRICS
 
 from test_legacy_word import word
 
-from document_converter.converters.pdf_converter import _line_facts
+from document_converter.converters.pdf_converter import _describe_line
 from document_converter.converters.pdf_tables import _repair_cell_text
 from document_converter.converters.pdf_text import resolve_private_marks, font_style, join_lines
 from document_converter.core.options import ConversionOptions
@@ -170,10 +170,10 @@ def test_repeated_words_keep_their_hyphen_at_a_line_end():
 
 def test_symbol_and_weight_in_font_names():
     chars = [{"text": c, "x0": x, "x1": x + 5, "size": 10, "fontname": "ABCDEF+SegoeUISymbol"} for x, c in ((0, ":"), (5, " "), (10, "x"))]
-    facts = _line_facts({"chars": chars, "text": ": x", "x0": 0, "x1": 15, "top": 0, "bottom": 10})
-    assert facts["text"] == ": x" and "bullet" not in facts
+    facts = _describe_line({"chars": chars, "text": ": x", "x0": 0, "x1": 15, "top": 0, "bottom": 10})
+    assert facts["text"] == ": x" and "has_bullet" not in facts
     chars = [{"text": c, "x0": 5 * x, "x1": 5 * x + 5, "size": 10, "fontname": "OCR"} for x, c in enumerate("1.Daerah")]
-    facts = _line_facts({"chars": chars, "text": "1.Daerah", "x0": 0, "x1": 40, "top": 0, "bottom": 10})
+    facts = _describe_line({"chars": chars, "text": "1.Daerah", "x0": 0, "x1": 40, "top": 0, "bottom": 10})
     assert facts["text"] == "1. Daerah"  # text recognition loses the small space
     assert font_style("QDBAAA+Arial-0-700")[0] and not font_style("QDBAAA+Arial-0-400")[0]
 

@@ -79,7 +79,7 @@ def test_unconvertible_equation_keeps_plain_text(tmp_path, monkeypatch):
     def fail(node):
         raise ValueError("unsupported")
 
-    monkeypatch.setattr(docx_structure, "_latex", fail)
+    monkeypatch.setattr(docx_structure, "_equation_to_latex", fail)
     document = Document()
     add_math(document.add_paragraph(), text("x+1"))
     result = convert(document, tmp_path / "fallback.docx")
@@ -629,7 +629,7 @@ def test_every_number_format_shows_what_word_shows(tmp_path):
     formats = {"upperLetter": "BB", "lowerRoman": "xxviii", "ordinal": "28th", "ordinalText": "Twenty-eighth",
                "cardinalText": "Twenty-eight", "decimalZero": "28", "chicago": "§" * 7, "hebrew1": "כח",
                "chineseCountingThousand": "二十八", "hindiNumbers": "२८", "unknownFormat": "28"}
-    from document_converter.converters.docx_structure import format_list_number
+    from document_converter.converters.docx_numbering import format_list_number
     assert {name: format_list_number(28, name) for name in formats} == formats
     assert [format_list_number(value, "lowerLetter") for value in (1, 26, 27, 781)] == ["a", "z", "aa", "781"]
     assert format_list_number(3, "decimalZero") == "03" and format_list_number(5, "%03d") == "005"

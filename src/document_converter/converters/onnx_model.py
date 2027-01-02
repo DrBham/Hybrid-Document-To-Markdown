@@ -1,4 +1,8 @@
-"""Run ONNX models with onnxruntime.dll alone: its Python package needs NumPy and is as large again."""
+"""Run ONNX models with onnxruntime.dll alone: its Python package needs NumPy and is as large again.
+
+The library is called with ctypes through its C interface, a table of functions. ocr.py uses OnnxModel for the two
+models that find and read text.
+"""
 from __future__ import annotations
 
 import ctypes
@@ -9,10 +13,15 @@ import math
 from pathlib import Path
 import sys
 
-_VERSION = 17  # of the function table; ONNX Runtime keeps the old ones
-# Places in the table OrtApi of onnxruntime_c_api.h, with the arguments after the ones named there.
-_ERROR_TEXT, _FREE_ENVIRONMENT, _FREE_ERROR, _FREE_MEMORY, _FREE_SESSION, _FREE_VALUE, _FREE_SHAPE, _FREE_OPTIONS = 2, 92, 93, 94, 95, 96, 99, 100
-_CALLS = {
+_API_VERSION = 17  # of the function table; ONNX Runtime keeps the old ones
+# Indexes in the table OrtApi of onnxruntime_c_api.h. These functions return no status:
+_GET_ERROR_MESSAGE = 2
+_RELEASE_STATUS = 93
+_RELEASE_VALUE = 96
+_RELEASE_SHAPE = 99
+_RELEASE_SESSION_OPTIONS = 100
+# {name: (index, types of the arguments)} of the functions that return a status, which is 0 for success.
+_API_FUNCTIONS = {
     "CreateEnv": (3, c_int, c_char_p, c_void_p),
     "CreateSession": (7, c_void_p, c_wchar_p, c_void_p, c_void_p),
     "Run": (9, c_void_p, c_void_p, c_void_p, c_void_p, c_size_t, c_void_p, c_size_t, c_void_p),
@@ -29,7 +38,11 @@ _CALLS = {
     "CreateCpuMemoryInfo": (69, c_int, c_int, c_void_p),
     "AddSessionConfigEntry": (130, c_void_p, c_char_p, c_char_p),
 }
-_BYTE = 2  # ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8
+_TENSOR_TYPE_UINT8 = 2  # ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8
+_LOG_ERRORS, _LOG_FATAL_ONLY = 3, 4  # OrtLoggingLevel
+_DEVICE_ALLOCATOR, _MEMORY_TYPE_DEFAULT = 0, 0  # OrtAllocatorType, OrtMemType
+_PROCESSOR_HAS_SSE4_1 = 37  # PF_SSE4_1_INSTRUCTIONS_AVAILABLE
+_WINDOWS_10_2004 = 19041  # build number
 
 
 class ModelError(Exception):
@@ -37,11 +50,15 @@ class ModelError(Exception):
 
 
 @lru_cache(maxsize=1)
-def _runtime():
-    """The functions of the library, its environment and its description of plain memory."""
+def _load_runtime():
+    """({name: function}, environment, description of plain memory, library).
+
+    The library is in the result only to keep it loaded.
+    """
     kernel = ctypes.WinDLL("kernel32")
     # Before Windows 10 2004 the system cannot tell, and says no.
-    if sys.getwindowsversion().build >= 19041 and not kernel.IsProcessorFeaturePresent(37):  # PF_SSE4_1_INSTRUCTIONS_AVAILABLE
+    can_tell = sys.getwindowsversion().build >= _WINDOWS_10_2004
+    if can_tell and not kernel.IsProcessorFeaturePresent(_PROCESSOR_HAS_SSE4_1):
         raise ModelError("the processor of this computer is too old for it")
     if hasattr(sys, "_MEIPASS"):
         folder = Path(sys._MEIPASS) / "PySide6"  # tools/build_release.py puts it there
@@ -52,34 +69,36 @@ def _runtime():
         folder = Path(package.origin).parent / "capi"
     try:
         library = ctypes.WinDLL(str(folder / "onnxruntime.dll"))
-    except OSError as exc:
-        raise ModelError("onnxruntime.dll is missing or will not load") from exc
+    except OSError as error:
+        raise ModelError("onnxruntime.dll is missing or will not load") from error
     library.OrtGetApiBase.restype = POINTER(c_void_p)
-    table = ctypes.WINFUNCTYPE(c_void_p, ctypes.c_uint32)(library.OrtGetApiBase()[0])(_VERSION)
+    table = ctypes.WINFUNCTYPE(c_void_p, ctypes.c_uint32)(library.OrtGetApiBase()[0])(_API_VERSION)
     if not table:
         raise ModelError("onnxruntime.dll has another version")
-    places = ctypes.cast(table, POINTER(c_void_p))
-    error_text = ctypes.WINFUNCTYPE(c_char_p, c_void_p)(places[_ERROR_TEXT])
+    addresses = ctypes.cast(table, POINTER(c_void_p))
+    get_error_message = ctypes.WINFUNCTYPE(c_char_p, c_void_p)(addresses[_GET_ERROR_MESSAGE])
 
-    def free(place):
-        return ctypes.WINFUNCTYPE(None, c_void_p)(places[place])
+    def release_function(index):
+        return ctypes.WINFUNCTYPE(None, c_void_p)(addresses[index])
 
-    free_error = free(_FREE_ERROR)
+    release_status = release_function(_RELEASE_STATUS)
 
-    def check(status, _function, _arguments):
+    def raise_on_error(status, _function, _arguments):
         if status:
-            text = (error_text(status) or b"").decode("utf-8", "replace")
-            free_error(status)
+            text = (get_error_message(status) or b"").decode("utf-8", "replace")
+            release_status(status)
             raise ModelError(text)
 
     api = {}
-    for name, (place, *arguments) in _CALLS.items():
-        api[name] = ctypes.WINFUNCTYPE(c_void_p, *arguments)(places[place])
-        api[name].errcheck = check
-    api.update(free_value=free(_FREE_VALUE), free_shape=free(_FREE_SHAPE), free_options=free(_FREE_OPTIONS))
+    for name, (index, *argument_types) in _API_FUNCTIONS.items():
+        api[name] = ctypes.WINFUNCTYPE(c_void_p, *argument_types)(addresses[index])
+        api[name].errcheck = raise_on_error
+    api["ReleaseValue"] = release_function(_RELEASE_VALUE)
+    api["ReleaseTensorTypeAndShapeInfo"] = release_function(_RELEASE_SHAPE)
+    api["ReleaseSessionOptions"] = release_function(_RELEASE_SESSION_OPTIONS)
     environment, memory = c_void_p(), c_void_p()
-    api["CreateEnv"](3, b"ocr", byref(environment))
-    api["CreateCpuMemoryInfo"](0, 0, byref(memory))
+    api["CreateEnv"](_LOG_ERRORS, b"ocr", byref(environment))
+    api["CreateCpuMemoryInfo"](_DEVICE_ALLOCATOR, _MEMORY_TYPE_DEFAULT, byref(memory))
     return api, environment, memory, library
 
 
@@ -87,49 +106,58 @@ class OnnxModel:
     """A model that takes one picture as bytes; it stays loaded until the process ends."""
 
     def __init__(self, path, threads, outputs):
-        """`outputs` holds the name and the ctypes type of every output."""
-        api, environment, self._memory, _library = _runtime()
-        self._api, self._types = api, [kind for _name, kind in outputs]
-        self._names = (c_char_p * len(outputs))(*(name for name, _kind in outputs))
+        """``outputs`` holds the name and the ctypes type of every output."""
+        api, environment, self._memory, _library = _load_runtime()
+        self._api = api
+        self._output_types = [output_type for _name, output_type in outputs]
+        self._output_names = (c_char_p * len(outputs))(*(name for name, _output_type in outputs))
         options, self._session = c_void_p(), c_void_p()
         api["CreateSessionOptions"](byref(options))
         try:
             api["SetIntraOpNumThreads"](options, threads)
             api["SetInterOpNumThreads"](options, 1)
             api["DisableCpuMemArena"](options)
-            api["SetSessionLogSeverityLevel"](options, 4)
+            api["SetSessionLogSeverityLevel"](options, _LOG_FATAL_ONLY)
             api["AddSessionConfigEntry"](options, b"session.intra_op.allow_spinning", b"0")
-            api["AddSessionConfigEntry"](options, b"session.set_denormal_as_zero", b"1")  # ten times faster on white paper
+            # Ten times faster on white paper:
+            api["AddSessionConfigEntry"](options, b"session.set_denormal_as_zero", b"1")
             api["CreateSession"](environment, str(path), options, byref(self._session))
         finally:
-            api["free_options"](options)
+            api["ReleaseSessionOptions"](options)
 
     def run(self, pixels, width, height):
         """The outputs for a picture of blue, green and red bytes, each as (values, last dimension)."""
-        api, value = self._api, c_void_p()
-        results = (c_void_p * len(self._types))()
+        api, picture = self._api, c_void_p()
+        results = (c_void_p * len(self._output_types))()
         shape = (c_int64 * 4)(1, height, width, 3)
         if len(pixels) != 3 * width * height:
             raise ValueError("picture and size do not fit")
-        api["CreateTensorWithDataAsOrtValue"](self._memory, pixels, len(pixels), shape, 4, _BYTE, byref(value))
+        api["CreateTensorWithDataAsOrtValue"](
+            self._memory, pixels, len(pixels), shape, len(shape), _TENSOR_TYPE_UINT8, byref(picture))
         try:
-            api["Run"](self._session, None, (c_char_p * 1)(b"picture"), byref(value), 1, self._names, len(results), results)
-            return [self._values(c_void_p(result), kind) for result, kind in zip(results, self._types)]
+            api["Run"](self._session, None, (c_char_p * 1)(b"picture"), byref(picture), 1,
+                       self._output_names, len(results), results)
+            return [self._read_output(c_void_p(result), output_type)
+                    for result, output_type in zip(results, self._output_types)]
         finally:
-            for result in (value, *map(c_void_p, results)):
-                if result:
-                    api["free_value"](result)
+            for tensor in (picture, *map(c_void_p, results)):
+                if tensor:
+                    api["ReleaseValue"](tensor)
 
-    def _values(self, result, kind):
-        api, shape, count, data = self._api, c_void_p(), c_size_t(), c_void_p()
-        api["GetTensorTypeAndShape"](result, byref(shape))
+    def _read_output(self, tensor, output_type):
+        """(all values of an output: bytes or a list, size of its last dimension)."""
+        api, shape, dimension_count, data = self._api, c_void_p(), c_size_t(), c_void_p()
+        api["GetTensorTypeAndShape"](tensor, byref(shape))
         try:
-            api["GetDimensionsCount"](shape, byref(count))
-            sizes = (c_int64 * count.value)()
-            api["GetDimensions"](shape, sizes, count)
+            api["GetDimensionsCount"](shape, byref(dimension_count))
+            sizes = (c_int64 * dimension_count.value)()
+            api["GetDimensions"](shape, sizes, dimension_count)
         finally:
-            api["free_shape"](shape)
-        api["GetTensorMutableData"](result, byref(data))
-        total = math.prod(sizes)
-        values = ctypes.string_at(data, total) if kind is ctypes.c_uint8 else (kind * total).from_address(data.value)[:]
-        return values, sizes[-1] if count.value else 1
+            api["ReleaseTensorTypeAndShapeInfo"](shape)
+        api["GetTensorMutableData"](tensor, byref(data))
+        value_count = math.prod(sizes)
+        if output_type is ctypes.c_uint8:
+            values = ctypes.string_at(data, value_count)
+        else:
+            values = (output_type * value_count).from_address(data.value)[:]
+        return values, sizes[-1] if dimension_count.value else 1

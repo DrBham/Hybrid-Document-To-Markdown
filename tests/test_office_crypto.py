@@ -148,10 +148,10 @@ def test_the_fixed_passwords_of_office_are_tried_without_asking(tmp_path, monkey
     document.write_bytes(agile(package(tmp_path).read_bytes(), "VelvetSweatshop"))
     assert refusal(document) == PASSWORD_NEEDED_MESSAGE  # Word has no such password, and each one costs time
     # Limits below the 1,000 rounds of this file: a file with more rounds than the real ones waits for the virus scanner.
-    monkeypatch.setattr(office_crypto, "_MAX_UNASKED", 999)
+    monkeypatch.setattr(office_crypto, "_MAX_FIXED_PASSWORD_ROUNDS", 999)
     assert refusal(path) == PASSWORD_NEEDED_MESSAGE
     assert WORDS in convert(path, "VelvetSweatshop").markdown
-    monkeypatch.setattr(office_crypto, "_MAX_ROUNDS", 999)
+    monkeypatch.setattr(office_crypto, "_MAX_HASH_ROUNDS", 999)
     assert refusal(path, "VelvetSweatshop") == UNKNOWN_ENCRYPTION_MESSAGE
 
 
@@ -170,7 +170,7 @@ def test_a_lock_that_makes_no_sense_is_refused(tmp_path, old_text, new_text, wor
 
 def test_a_windows_without_the_cipher_says_so():
     with pytest.raises(UnsupportedSource, match=UNKNOWN_ENCRYPTION_MESSAGE):
-        office_crypto._opened(bytes(16), b"", "RC5")
+        office_crypto._decrypt(bytes(16), b"", "RC5")
 
 
 def test_what_no_password_opens_says_so(tmp_path):
@@ -262,7 +262,7 @@ def test_locked_files_inside_others_ask_nothing(tmp_path):
 
 def test_the_passwords_that_nobody_typed_share_a_limit(tmp_path, monkeypatch):
     from email.message import EmailMessage
-    monkeypatch.setattr(office_crypto, "_ALL_UNASKED", 1500)  # each of these files has 1,000 rounds
+    monkeypatch.setattr(office_crypto, "_MAX_FIXED_PASSWORD_ROUNDS_IN_ALL", 1500)  # each of these files has 1,000 rounds
     mail = EmailMessage()
     mail.set_content("Isi")
     for name in ("a.xlsx", "b.xlsx"):

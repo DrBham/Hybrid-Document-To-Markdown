@@ -300,9 +300,9 @@ def test_a_grid_of_sideways_text_is_not_a_table():
 
 
 def test_hyphen_vocabulary_ignores_random_page_tokens():
-    from document_converter.converters.pdf_text import _HYPHEN, resolve_private_marks
+    from document_converter.converters.pdf_text import _LINE_END_HYPHEN, resolve_private_marks
     # The hexadecimal token holds the word "deed", which would make "in-deed" look like a compound.
-    assert resolve_private_marks(f"in-{_HYPHEN}deed, in time\n\nHYBRIDPAGE00DEED00") == "indeed, in time\n\nHYBRIDPAGE00DEED00"
+    assert resolve_private_marks(f"in-{_LINE_END_HYPHEN}deed, in time\n\nHYBRIDPAGE00DEED00") == "indeed, in time\n\nHYBRIDPAGE00DEED00"
 
 
 WORDS = ("Lorem ipsum dolor", "sit amet elit sed", "do eiusmod temp", "ut labore et mag", "aliqua enim ad", "veniam quis nos")
@@ -612,7 +612,7 @@ def test_only_columns_that_run_on_reject_a_table_found_by_alignment():
     box = (39, 220, 571, 275)
     assert crosses_text_columns(right + prose_left, box) and not crosses_text_columns(right + names_left, box)
     alone = [w for w in right + prose_left if box[1] < w["top"] < box[3]]
-    assert crosses_text_columns(right + prose_left, box, prose=False) and not crosses_text_columns(alone, box, prose=False)
+    assert crosses_text_columns(right + prose_left, box, needs_prose=False) and not crosses_text_columns(alone, box, needs_prose=False)
 
 
 def test_a_table_at_the_very_top_of_its_part_of_the_page_is_not_lost(tmp_path, monkeypatch):

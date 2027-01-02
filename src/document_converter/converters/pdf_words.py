@@ -2,206 +2,228 @@
 
 pdfplumber goes through general text maps and compares every rule, crossing and character
 with every other one. The results are the same; see tests/test_fast_pdf_objects.py.
+``chars`` are always the character dicts of pdfplumber. The loops over them run for every character
+of a PDF: a call more in them is noticed.
 """
 from bisect import bisect_left, bisect_right
 from itertools import groupby
 from operator import itemgetter
 
-from . import fast_pdf_objects  # noqa: F401 - first: the package has no cipher library, and pdfplumber needs its stand-in
+# First: the package has no cipher library, and pdfplumber needs its stand-in.
+from . import fast_pdf_objects  # noqa: F401
 from pdfplumber import table as _table
 from pdfplumber.utils.text import LIGATURES, chars_to_textmap
 
 from pdfminer.glyphlist import glyphname2unicode
 
 from .pdf_text import WORD_GAP_OPTIONS
+
 # Signs of the fonts Mathematical Pi and Universal, which only have numbers as names.
 glyphname2unicode.update({
-    "H11001": "+", "H11002": "−", "H11003": "×", "H11004": "÷", "H11005": "=", "H11006": "±", "H11011": "~", "H11008": "≈",
-    "H11021": "<", "H11022": ">", "H11032": "′", "H11034": "°", "H11349": "≤", "H11350": "≥", "H20849": "(", "H20850": ")",
-    "H20851": "[", "H20852": "]", "H20853": "{", "H20854": "}", "H20841": "|", "H9004": "Δ", "H9251": "α", "H9252": "β",
-    "H9253": "γ", "H9254": "δ", "H9255": "ε", "H9258": "θ", "H9260": "κ", "H9261": "λ", "H9262": "μ", "H9263": "ν",
-    "H9264": "ξ", "H9266": "π", "H9267": "ρ", "H9268": "σ", "H9270": "τ", "H9273": "χ", "H9274": "ψ", "H9275": "ω",
-    "H9278": "φ",
+    "H11001": "+", "H11002": "−", "H11003": "×", "H11004": "÷", "H11005": "=", "H11006": "±", "H11011": "~",
+    "H11008": "≈", "H11021": "<", "H11022": ">", "H11032": "′", "H11034": "°", "H11349": "≤", "H11350": "≥",
+    "H20849": "(", "H20850": ")", "H20851": "[", "H20852": "]", "H20853": "{", "H20854": "}", "H20841": "|",
+    "H9004": "Δ", "H9251": "α", "H9252": "β", "H9253": "γ", "H9254": "δ", "H9255": "ε", "H9258": "θ", "H9260": "κ",
+    "H9261": "λ", "H9262": "μ", "H9263": "ν", "H9264": "ξ", "H9266": "π", "H9267": "ρ", "H9268": "σ", "H9270": "τ",
+    "H9273": "χ", "H9274": "ψ", "H9275": "ω", "H9278": "φ",
 })
-# The pieces of tall brackets have a place of their own in Unicode since; the old one shows as a box.
-glyphname2unicode.update(zip((
-    "parenlefttp parenleftex parenleftbt parenrighttp parenrightex parenrightbt bracketlefttp bracketleftex bracketleftbt bracketrighttp "
-    "bracketrightex bracketrightbt bracelefttp braceleftmid braceleftbt braceex bracerighttp bracerightmid bracerightbt integralex "
-    "registerserif copyrightserif trademarkserif registersans copyrightsans trademarksans").split(), "⎛⎜⎝⎞⎟⎠⎡⎢⎣⎤⎥⎦⎧⎨⎩⎪⎫⎬⎭⎮®©™®©™"))
-_GAP = WORD_GAP_OPTIONS["x_tolerance_ratio"]
-_UPRIGHT, _X0, _DOWN = itemgetter("upright"), itemgetter("x0"), itemgetter("top", "bottom")
+# pdfminer gives the pieces of tall brackets code points for private use, which show as a box; Unicode has real ones.
+_BRACKET_PIECE_NAMES = (
+    "parenlefttp parenleftex parenleftbt parenrighttp parenrightex parenrightbt "
+    "bracketlefttp bracketleftex bracketleftbt bracketrighttp bracketrightex bracketrightbt "
+    "bracelefttp braceleftmid braceleftbt braceex bracerighttp bracerightmid bracerightbt integralex "
+    "registerserif copyrightserif trademarkserif registersans copyrightsans trademarksans").split()
+glyphname2unicode.update(zip(_BRACKET_PIECE_NAMES, "⎛⎜⎝⎞⎟⎠⎡⎢⎣⎤⎥⎦⎧⎨⎩⎪⎫⎬⎭⎮®©™®©™"))
+
+_WORD_GAP_RATIO = WORD_GAP_OPTIONS["x_tolerance_ratio"]
+_get_upright, _get_x0, _get_top_and_bottom = itemgetter("upright"), itemgetter("x0"), itemgetter("top", "bottom")
 
 
-def _levels(values, step=3):
-    """The number of the line each position is on; a larger step than this many points starts a new line."""
-    numbers, number, last = {}, 0, None
+def _number_lines(values, max_step=3):
+    """{position: number of the line it is on}; a step of more than ``max_step`` points starts a new line."""
+    line_by_position, line_number, previous = {}, 0, None
     for value in sorted(set(values)):
-        if last is not None and value > last + step:
-            number += 1
-        numbers[value] = number
-        last = value
-    return numbers
+        if previous is not None and value > previous + max_step:
+            line_number += 1
+        line_by_position[value] = line_number
+        previous = value
+    return line_by_position
 
 
-def _group(chars, line_step=3):
-    """The characters of each word."""
-    found = []
-    for upright, group in groupby(chars, _UPRIGHT):
+def _group_into_words(chars, line_step=3):
+    """The characters of each word; lines stand more than ``line_step`` points apart."""
+    words = []
+    for upright, group in groupby(chars, _get_upright):
         group = list(group)
-        across, start, end = ("top", "x0", "x1") if upright else ("x0", "top", "bottom")
-        levels = _levels([c[across] for c in group], line_step)
-        rows = {}
-        for c in group:
-            rows.setdefault(levels.get(c[across], 0), []).append(c)
-        for level in sorted(rows):
+        line_key, start_key, end_key = ("top", "x0", "x1") if upright else ("x0", "top", "bottom")
+        line_by_position = _number_lines([char[line_key] for char in group], line_step)
+        chars_by_line = {}
+        for char in group:
+            chars_by_line.setdefault(line_by_position.get(char[line_key], 0), []).append(char)
+        for line_number in sorted(chars_by_line):
             word = []
-            for c in sorted(rows[level], key=_X0 if upright else _DOWN):
-                text = c["text"]
+            for char in sorted(chars_by_line[line_number], key=_get_x0 if upright else _get_top_and_bottom):
+                text = char["text"]
                 if not text or text.isspace():
                     if word:
-                        found.append(word)
+                        words.append(word)
                         word = []
                     if not text:
-                        found.append([c])
+                        words.append([char])
                     continue
-                first, position = c[start], c[across]
+                start, line_position = char[start_key], char[line_key]
                 if word:
-                    gap, step = (_GAP * size, line_step) if upright else (3, _GAP * size)
-                    if first < before or first > last + gap or abs(position - line) > step:
-                        found.append(word)
+                    if upright:
+                        max_gap, max_line_step = _WORD_GAP_RATIO * previous_size, line_step
+                    else:
+                        max_gap, max_line_step = 3, _WORD_GAP_RATIO * previous_size
+                    if (start < previous_start or start > previous_end + max_gap
+                            or abs(line_position - previous_line_position) > max_line_step):
+                        words.append(word)
                         word = []
-                word.append(c)
-                before, last, line, size = first, c[end], position, c["size"]
+                word.append(char)
+                previous_start, previous_end = start, char[end_key]
+                previous_line_position, previous_size = line_position, char["size"]
             if word:
-                found.append(word)
-    return found
+                words.append(word)
+    return words
 
 
 def _word_text(word):
-    return "".join([LIGATURES.get(c["text"], c["text"]) for c in word])
+    return "".join([LIGATURES.get(char["text"], char["text"]) for char in word])
 
 
 def text_words(chars, line_step=3):
     """``extract_words(**WORD_GAP_OPTIONS)`` of these characters."""
-    found = []
-    for word in _group(chars, line_step):
-        first = word[0]
-        x0, x1 = min([c["x0"] for c in word]), max([c["x1"] for c in word])
-        top, bottom = min([c["top"] for c in word]), max([c["bottom"] for c in word])
-        found.append({"text": _word_text(word), "x0": x0, "x1": x1, "top": top,
-                      "doctop": top + (first["doctop"] - first["top"]), "bottom": bottom,
-                      "upright": first["upright"], "height": bottom - top, "width": x1 - x0,
-                      "direction": "ltr" if first["upright"] else "ttb"})
-    return found
+    words = []
+    for word in _group_into_words(chars, line_step):
+        first_char = word[0]
+        x0, x1 = min([char["x0"] for char in word]), max([char["x1"] for char in word])
+        top, bottom = min([char["top"] for char in word]), max([char["bottom"] for char in word])
+        words.append({"text": _word_text(word), "x0": x0, "x1": x1, "top": top,
+                      "doctop": top + (first_char["doctop"] - first_char["top"]), "bottom": bottom,
+                      "upright": first_char["upright"], "height": bottom - top, "width": x1 - x0,
+                      "direction": "ltr" if first_char["upright"] else "ttb"})
+    return words
 
 
 def text_lines(chars, line_step=3):
     """``extract_text_lines(layout=False, strip=False, **WORD_GAP_OPTIONS)`` of a page with these characters."""
-    if any("\n" in c["text"] and not c["text"].isspace() for c in chars):
+    if any("\n" in char["text"] and not char["text"].isspace() for char in chars):
         return chars_to_textmap(chars, layout_bbox=(0, 0, 0, 0), **WORD_GAP_OPTIONS).extract_text_lines(strip=False)
-    words = [(min([c["top"] for c in word]), word) for word in _group(chars, line_step)]
-    levels = _levels([top for top, _word in words], line_step)
-    found = []
-    for _level, line in groupby(words, key=lambda entry: levels.get(entry[0], 0)):
-        text, held = "", []
-        for _top, word in line:
+    words = [(min([char["top"] for char in word]), word) for word in _group_into_words(chars, line_step)]
+    line_by_top = _number_lines([top for top, _word in words], line_step)
+    lines = []
+    for _line_number, entries in groupby(words, key=lambda entry: line_by_top.get(entry[0], 0)):
+        text, line_chars = "", []
+        for _top, word in entries:
             if text:
                 text += " "
-            for c in word:
-                letters = LIGATURES.get(c["text"], c["text"])
+            for char in word:
+                letters = LIGATURES.get(char["text"], char["text"])
                 text += letters
                 if len(letters) == 1:
-                    held.append(c)
+                    line_chars.append(char)
                 else:  # once for every letter, as in pdfplumber's text map
-                    held += [c] * len(letters)
+                    line_chars += [char] * len(letters)
         if text.strip():
-            found.append({"text": text, "x0": min([c["x0"] for c in held]), "top": min([c["top"] for c in held]),
-                          "x1": max([c["x1"] for c in held]), "bottom": max([c["bottom"] for c in held]), "chars": held})
-    return found
+            lines.append({"text": text, "x0": min([char["x0"] for char in line_chars]),
+                          "top": min([char["top"] for char in line_chars]),
+                          "x1": max([char["x1"] for char in line_chars]),
+                          "bottom": max([char["bottom"] for char in line_chars]), "chars": line_chars})
+    return lines
 
 
 def _cell_text(chars):
     """``extract_text(**WORD_GAP_OPTIONS)`` of the characters in a cell."""
-    turned = [c for c in chars if not c.get("upright", True)]
-    if turned:
+    rotated_chars = [char for char in chars if not char.get("upright", True)]
+    if rotated_chars:
         from .pdf_regions import read_rotated_text
-        chars = [c for c in chars if c.get("upright", True)]
-        lines = read_rotated_text(turned, max(c["x1"] for c in turned) + 1, max(c["bottom"] for c in turned) + 1, raw=True)
-        return "\n".join(filter(None, [_cell_text(chars) if chars else "", *lines]))
-    words = [(min([c["top"] for c in word]), _word_text(word)) for word in _group(chars)]
-    levels = _levels([top for top, _text in words])
-    lines = {}
+        chars = [char for char in chars if char.get("upright", True)]
+        width, height = max(char["x1"] for char in rotated_chars) + 1, max(char["bottom"] for char in rotated_chars) + 1
+        rotated_lines = read_rotated_text(rotated_chars, width, height, raw=True)
+        return "\n".join(filter(None, [_cell_text(chars) if chars else "", *rotated_lines]))
+    words = [(min([char["top"] for char in word]), _word_text(word)) for word in _group_into_words(chars)]
+    line_by_top = _number_lines([top for top, _text in words])
+    words_by_line = {}
     for top, text in words:
-        lines.setdefault(levels.get(top, 0), []).append(text)
-    return "\n".join([" ".join(lines[level]) for level in sorted(lines)])
+        words_by_line.setdefault(line_by_top.get(top, 0), []).append(text)
+    return "\n".join([" ".join(words_by_line[line_number]) for line_number in sorted(words_by_line)])
 
 
 def cell_texts(chars, rows):
     """``Table.extract(**WORD_GAP_OPTIONS)`` for the rows of a table on a page with these characters."""
-    placed = sorted([((c["top"] + c["bottom"]) / 2, number) for number, c in enumerate(chars)])
-    heights = [y for y, _number in placed]
-    found = []
+    indexes_by_height = sorted([((char["top"] + char["bottom"]) / 2, index) for index, char in enumerate(chars)])
+    middles = [y for y, _index in indexes_by_height]
+    texts_by_row = []
     for row in rows:
         _x0, top, _x1, bottom = row.bbox
-        numbers = sorted([n for _y, n in placed[bisect_left(heights, top):bisect_left(heights, bottom)]])
-        held = [((chars[n]["x0"] + chars[n]["x1"]) / 2, (chars[n]["top"] + chars[n]["bottom"]) / 2, chars[n]) for n in numbers]
+        in_row = slice(bisect_left(middles, top), bisect_left(middles, bottom))
+        row_indexes = sorted([index for _y, index in indexes_by_height[in_row]])  # in the order of the page
+        row_chars = [((chars[index]["x0"] + chars[index]["x1"]) / 2, (chars[index]["top"] + chars[index]["bottom"]) / 2,
+                      chars[index]) for index in row_indexes]
         texts = []
         for cell in row.cells:
             if cell is None:
                 texts.append(None)
                 continue
             x0, top, x1, bottom = cell
-            inside = [c for x, y, c in held if x0 <= x < x1 and top <= y < bottom]
-            texts.append(_cell_text(inside) if inside else "")
-        found.append(texts)
-    return found
+            cell_chars = [char for x, y, char in row_chars if x0 <= x < x1 and top <= y < bottom]
+            texts.append(_cell_text(cell_chars) if cell_chars else "")
+        texts_by_row.append(texts)
+    return texts_by_row
 
 
-def _crossings(edges, x_tolerance=1, y_tolerance=1):
+def _find_crossings(edges, x_tolerance=1, y_tolerance=1):
     """pdfplumber's edges_to_intersections: only the horizontal rules beside a vertical one are compared."""
-    across = sorted([e for e in edges if e["orientation"] == "h"], key=itemgetter("top", "x0"))
-    tops = [e["top"] for e in across]
-    found = {}
-    for v in sorted([e for e in edges if e["orientation"] == "v"], key=itemgetter("x0", "top")):
-        x, top, bottom = v["x0"], v["top"], v["bottom"]
-        near = slice(bisect_left(tops, top - y_tolerance - 0.1), bisect_right(tops, bottom + y_tolerance + 0.1))
-        for h in across[near]:
-            y = h["top"]
+    horizontal_edges = sorted([edge for edge in edges if edge["orientation"] == "h"], key=itemgetter("top", "x0"))
+    tops = [edge["top"] for edge in horizontal_edges]
+    crossings = {}
+    for vertical_edge in sorted([edge for edge in edges if edge["orientation"] == "v"], key=itemgetter("x0", "top")):
+        x, top, bottom = vertical_edge["x0"], vertical_edge["top"], vertical_edge["bottom"]
+        nearby = slice(bisect_left(tops, top - y_tolerance - 0.1), bisect_right(tops, bottom + y_tolerance + 0.1))
+        for horizontal_edge in horizontal_edges[nearby]:
+            y = horizontal_edge["top"]
             if (top <= y + y_tolerance and bottom >= y - y_tolerance
-                    and x >= h["x0"] - x_tolerance and x <= h["x1"] + x_tolerance):
-                sides = found.setdefault((x, y), {"v": [], "h": []})
-                sides["v"].append(v)
-                sides["h"].append(h)
-    return found
+                    and x >= horizontal_edge["x0"] - x_tolerance and x <= horizontal_edge["x1"] + x_tolerance):
+                edges_there = crossings.setdefault((x, y), {"v": [], "h": []})
+                edges_there["v"].append(vertical_edge)
+                edges_there["h"].append(horizontal_edge)
+    return crossings
 
 
-def _cells(crossings):
+def _find_cells(crossings):
     """pdfplumber's intersections_to_cells: the crossings are looked up by row and column."""
-    box = itemgetter("x0", "top", "x1", "bottom")
-    rules = {point: ({box(e) for e in sides["v"]}, {box(e) for e in sides["h"]}) for point, sides in crossings.items()}
+    get_box = itemgetter("x0", "top", "x1", "bottom")
+    # {(x, y): (boxes of the vertical edges, boxes of the horizontal edges) that cross there}
+    edges_by_point = {point: ({get_box(edge) for edge in edges["v"]}, {get_box(edge) for edge in edges["h"]})
+                      for point, edges in crossings.items()}
     columns, rows = {}, {}
-    for point in sorted(rules):
+    for point in sorted(edges_by_point):
         columns.setdefault(point[0], []).append(point)
         rows.setdefault(point[1], []).append(point)
-    found = []
+    cells = []
     for x, column in columns.items():
-        for number, (_x, y) in enumerate(column):
-            down, along = rules[x, y]
-            row = rows[y]
-            right = None
-            for below in column[number + 1:]:
-                if down.isdisjoint(rules[below][0]):
+        for index, (_x, y) in enumerate(column):
+            vertical_edges, horizontal_edges = edges_by_point[x, y]
+            row_points = rows[y]
+            points_to_right = None
+            for below in column[index + 1:]:
+                if vertical_edges.isdisjoint(edges_by_point[below][0]):
                     continue
-                if right is None:
-                    right = [p for p in row[bisect_right(row, (x, y)):] if not along.isdisjoint(rules[p][1])]
-                corner = next((
-                    p[0] for p in right
-                    if (sides := rules.get((p[0], below[1]))) is not None
-                    and not sides[0].isdisjoint(rules[p][0]) and not sides[1].isdisjoint(rules[below][1])), None)
-                if corner is not None:
-                    found.append((x, y, corner, below[1]))
+                if points_to_right is None:
+                    points_to_right = [point for point in row_points[bisect_right(row_points, (x, y)):]
+                                       if not horizontal_edges.isdisjoint(edges_by_point[point][1])]
+                # The nearest point on the right whose corner with the one below is joined to both by an edge.
+                right_x = next((
+                    point[0] for point in points_to_right
+                    if (corner := edges_by_point.get((point[0], below[1]))) is not None
+                    and not corner[0].isdisjoint(edges_by_point[point][0])
+                    and not corner[1].isdisjoint(edges_by_point[below][1])), None)
+                if right_x is not None:
+                    cells.append((x, y, right_x, below[1]))
                     break
-    return found
+    return cells
 
 
-_table.edges_to_intersections, _table.intersections_to_cells = _crossings, _cells
+_table.edges_to_intersections, _table.intersections_to_cells = _find_crossings, _find_cells

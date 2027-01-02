@@ -66,7 +66,7 @@ def pdf(path, contents):
 def test_page_objects_are_those_of_pdfplumber(tmp_path, monkeypatch, contents):
     source = pdf(tmp_path / "x.pdf", contents)
     with monkeypatch.context() as patch, pdfplumber.open(source) as document:
-        patch.setattr(PSBaseParser, "nexttoken", fast_pdf_objects._nexttoken)
+        patch.setattr(PSBaseParser, "nexttoken", fast_pdf_objects._original_next_token)
         expected = Page.objects.fget(document.pages[0])
     with pdfplumber.open(source) as document:
         page = document.pages[0]
@@ -129,9 +129,9 @@ def test_table_cells_are_those_of_pdfplumber(seed):
               for y in ys for a, b in zip(xs, xs[1:]) if draw.random() < 0.85]
     edges += [{"orientation": "h", "x0": xs[0], "x1": xs[-1], "top": ys[-1], "bottom": ys[-1]}]
     expected = ORIGINAL_TABLE.edges_to_intersections(edges)
-    crossings = pdf_words._crossings(edges)
+    crossings = pdf_words._find_crossings(edges)
     assert crossings == expected
-    cells = pdf_words._cells(crossings)
+    cells = pdf_words._find_cells(crossings)
     assert cells == ORIGINAL_TABLE.intersections_to_cells(expected)
     if not cells:
         return
@@ -142,7 +142,7 @@ def test_table_cells_are_those_of_pdfplumber(seed):
     table = ORIGINAL_TABLE.Table(Sheet, cells)
     assert pdf_words.cell_texts(Sheet.chars, table.rows) == table.extract(**WORD_GAP_OPTIONS)
     cells += [(a, b, c - 2, d) for a, b, c, d in cells if draw.random() < 0.05]
-    assert pdf_tables._nested(cells) == any(
+    assert pdf_tables._has_nested_cells(cells) == any(
         a != b and b[0] - 1 < a[0] and a[2] < b[2] + 1 and b[1] - 1 < a[1] and a[3] < b[3] + 1 for a in cells for b in cells)
 
 
@@ -176,7 +176,7 @@ def test_packed_character_maps_are_those_of_pdfminer(tmp_path, monkeypatch):
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     names = "90ms-RKSJ-H", "to-unicode-Adobe-Japan1", "UniGB-UTF16-V"
     expected = [vars(CMapDB._load_data(name)) for name in names]
-    monkeypatch.setattr(fast_pdf_objects, "CMAPS", build_release.write_character_maps())
+    monkeypatch.setattr(fast_pdf_objects, "PACKED_CMAPS_PATH", build_release.write_character_maps())
     monkeypatch.setenv("CMAP_PATH", "")
     for name, facts in zip(names, expected):
         packed = vars(CMapDB._load_data(name))

@@ -56,11 +56,11 @@ def _save_scanned_page(page, path_without_ending: Path, max_pixels: int) -> Path
     """
     import pypdfium2 as pdfium
     import pypdfium2.raw as raw
-    from ..converters.pdf_scans import replace_dangerous_pictures
+    from ..converters.pdf_scans import are_pictures_safe
 
     jpeg_path, png_path = path_without_ending.with_suffix(".jpg"), path_without_ending.with_suffix(".png")
     try:
-        if not replace_dangerous_pictures(page):
+        if not are_pictures_safe(page):
             return None
         pictures = list(page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE]))
         is_one_jpeg = (len(pictures) == 1 and pictures[0].get_filters() == ["DCTDecode"] and not page.get_rotation()

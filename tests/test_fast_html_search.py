@@ -30,13 +30,13 @@ def test_searches_equal_the_originals(seed):
     for node in nodes:
         for name in QUERIES:
             for options in OPTIONS:
-                expected = list(map(id, fast_html_search._find_all(node, name, **options)))
+                expected = list(map(id, fast_html_search._original_find_all(node, name, **options)))
                 assert list(map(id, node.find_all(name, **options))) == list(map(id, node(name, **options))) == expected
                 once = {key: value for key, value in options.items() if key != "limit"}
-                assert node.find(name, **once) is fast_html_search._find(node, name, **once)
+                assert node.find(name, **once) is fast_html_search._original_find(node, name, **once)
             for options in ({}, {"limit": 1}, {"attrs": {"class": "x"}}, {"id": True}):
-                assert list(map(id, node.find_parents(name, **options))) == list(map(id, fast_html_search._find_parents(node, name, **options)))
+                assert list(map(id, node.find_parents(name, **options))) == list(map(id, fast_html_search._original_find_parents(node, name, **options)))
                 if "limit" not in options:
-                    assert node.find_parent(name, **options) is fast_html_search._find_parent(node, name, **options)
+                    assert node.find_parent(name, **options) is fast_html_search._original_find_parent(node, name, **options)
         for text in node.find_all(string=True)[:5]:
-            assert text.find_parent("p") is fast_html_search._find_parent(text, "p")
+            assert text.find_parent("p") is fast_html_search._original_find_parent(text, "p")

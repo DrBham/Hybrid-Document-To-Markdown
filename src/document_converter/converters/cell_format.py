@@ -1,6 +1,8 @@
-"""What a cell shows: a stored number in the notation of its Excel format code.
+"""Show a stored cell value in the notation of its Excel number format, such as 0.00 or yyyy-mm-dd.
 
-A typed number is never rounded: decimals its format hides are shown all the same. The result of a
+``format_number`` is for numbers and dates, ``format_text`` for texts. The readers of .xlsx, .xls and .ppt files
+use them.
+A typed number is never rounded: decimals that its format hides are shown all the same. The result of a
 formula is shown as Excel displays it.
 """
 from collections import namedtuple
@@ -11,7 +13,8 @@ from functools import lru_cache
 import re
 
 SHORT_DATE = "yyyy-mm-dd"
-# The codes Excel does not write into a file. 14 and 22 follow the settings of the computer, so they are shown the ISO way.
+# The codes Excel does not write into a file. 14 and 22 follow the settings of the computer, so they are shown as
+# ISO dates.
 BUILTIN_NUMBER_FORMATS = {
     1: "0", 2: "0.00", 3: "#,##0", 4: "#,##0.00", 5: '"$"#,##0_);("$"#,##0)', 6: '"$"#,##0_);[Red]("$"#,##0)',
     7: '"$"#,##0.00_);("$"#,##0.00)', 8: '"$"#,##0.00_);[Red]("$"#,##0.00)', 9: "0%", 10: "0.00%", 11: "0.00E+00",
@@ -19,140 +22,175 @@ BUILTIN_NUMBER_FORMATS = {
     19: "h:mm:ss AM/PM", 20: "h:mm", 21: "h:mm:ss", 22: SHORT_DATE + " h:mm", 37: "#,##0_);(#,##0)",
     38: "#,##0_);[Red](#,##0)", 39: "#,##0.00_);(#,##0.00)", 40: "#,##0.00_);[Red](#,##0.00)",
     41: '_(* #,##0_);_(* (#,##0);_(* "-"_);_(@_)', 42: '_("$"* #,##0_);_("$"* (#,##0);_("$"* "-"_);_(@_)',
-    43: '_(* #,##0.00_);_(* (#,##0.00);_(* "-"??_);_(@_)', 44: '_("$"* #,##0.00_);_("$"* (#,##0.00);_("$"* "-"??_);_(@_)',
+    43: '_(* #,##0.00_);_(* (#,##0.00);_(* "-"??_);_(@_)',
+    44: '_("$"* #,##0.00_);_("$"* (#,##0.00);_("$"* "-"??_);_(@_)',
     45: "mm:ss", 46: "[h]:mm:ss", 47: "mm:ss.0", 48: "##0.0E+0", 49: "@",
     **dict.fromkeys((*range(27, 32), 36, *range(50, 59)), SHORT_DATE), **dict.fromkeys(range(32, 36), "h:mm:ss"),
 }
 # How libraries spell 14 and 22 when they write the code out.
-_SYSTEM = {"mm-dd-yy": SHORT_DATE, "m/d/yy": SHORT_DATE, "m/d/yy h:mm": SHORT_DATE + " h:mm"}
-_ENGLISH = (("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"),
-            ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"))
-_INDONESIAN = (("Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember"),
-               ("Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"))
-_TOKEN = re.compile(r'"([^"]*)"?|\\(.)|\[([^\]]*)\]|_(.)|\*(.)|(General)|(AM/PM|A/P|上午/下午)|(E[+-])'
+_SYSTEM_DATE_FORMATS = {"mm-dd-yy": SHORT_DATE, "m/d/yy": SHORT_DATE, "m/d/yy h:mm": SHORT_DATE + " h:mm"}
+_ENGLISH_NAMES = (
+    ("January", "February", "March", "April", "May", "June",
+     "July", "August", "September", "October", "November", "December"),
+    ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"))
+_INDONESIAN_NAMES = (
+    ("Januari", "Februari", "Maret", "April", "Mei", "Juni",
+     "Juli", "Agustus", "September", "Oktober", "November", "Desember"),
+    ("Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"))
+# The parts of a format code, in the order of the groups: "quoted text", \escaped character, [condition, colour or
+# locale], _ (a space as wide as the next character), * (fills the cell with the next character), General, AM/PM,
+# exponent, date letters, semicolon, any other character.
+_FORMAT_TOKEN_PATTERN = re.compile(r'"([^"]*)"?|\\(.)|\[([^\]]*)\]|_(.)|\*(.)|(General)|(AM/PM|A/P|上午/下午)|(E[+-])'
                     r"|(y+|m+|d+|h+|s+(?:\.0+)?|b+|e+|g+)|(;)|(.)", re.I | re.S)
-_CONDITION = re.compile(r"(<=|>=|<>|<|>|=)\s*(-?\d+(?:\.\d+)?)$")
-_LAST_DAY = 2958466  # Excel knows no date after 9999-12-31
-_Section = namedtuple("_Section", "kind tokens condition names colour")
+_CONDITION_PATTERN = re.compile(r"(<=|>=|<>|<|>|=)\s*(-?\d+(?:\.\d+)?)$")
+DATE_SERIAL_LIMIT = 2958466  # the first day number without a date: Excel knows no date after 9999-12-31
+# One part of a format code. kind: "date", "number", "general", "text", "literal" or "empty"; tokens: (kind, text)
+# pairs; condition: (comparison, Decimal) or None; calendar_names: the names of the months and of the weekdays.
+_Section = namedtuple("_Section", "kind tokens condition calendar_names colour")
 
 
 @lru_cache(4096)
-def _sections(code):
-    """The parts between the semicolons as (kind, tokens, condition, names of months and days)."""
-    code = _SYSTEM.get(code.lower(), code)[:1000]
-    sections, tokens, condition, names, colour = [], [], None, _ENGLISH, ""
-
-    def close():
-        kinds = {kind for kind, _ in tokens}
-        kind = ("date" if kinds & {"date", "elapsed"} else "number" if "digit" in kinds else
-                "general" if "general" in kinds else "text" if "@" in kinds else "literal" if tokens else "empty")
-        if kind != "date":  # outside dates these letters stand for themselves
-            tokens[:] = [("literal", text) if kind == "half" else (kind, text) for kind, text in tokens]
-        sections.append(_Section(kind, _minutes(tokens) if kind == "date" else tuple(tokens), condition, names, colour))
-
-    for match in _TOKEN.finditer(code):
-        quoted, escaped, bracket, space, fill, general, half, exponent, moment, end, char = match.groups()
-        if end:
-            close()
-            tokens, condition, names, colour = [], None, _ENGLISH, ""
+def _parse_sections(code):
+    """The sections of a format code, which are separated by semicolons: four at most."""
+    code = _SYSTEM_DATE_FORMATS.get(code.lower(), code)[:1000]
+    sections, tokens, condition, calendar_names, colour = [], [], None, _ENGLISH_NAMES, ""
+    for match in _FORMAT_TOKEN_PATTERN.finditer(code):
+        quoted, escaped, bracket, space, fill, general, am_pm, exponent, date_part, separator, char = match.groups()
+        if separator:
+            sections.append(_build_section(tokens, condition, calendar_names, colour))
+            tokens, condition, calendar_names, colour = [], None, _ENGLISH_NAMES, ""
         elif bracket is not None:
-            found = _CONDITION.match(bracket)
-            if bracket.startswith("$"):
+            condition_match = _CONDITION_PATTERN.match(bracket)
+            if bracket.startswith("$"):  # [$currency-locale]
                 symbol, _, locale = bracket[1:].partition("-")
-                tokens += [("literal", symbol)] if symbol else []
+                if symbol:
+                    tokens.append(("literal", symbol))
                 if re.fullmatch(r"(?:\w*0)?421|id(?:-ID)?", locale, re.I):
-                    names = _INDONESIAN
-            elif found:
-                condition = found[1], Decimal(found[2])
+                    calendar_names = _INDONESIAN_NAMES
+            elif condition_match:
+                condition = condition_match[1], Decimal(condition_match[2])
             elif re.fullmatch("h+|m+|s+", bracket, re.I):
                 tokens.append(("elapsed", bracket.lower()))
             else:
                 colour = bracket.lower()
         elif general:
             tokens.append(("general", ""))
-        elif half:
-            tokens.append(("half", half))
+        elif am_pm:
+            tokens.append(("am_pm", am_pm))
         elif exponent:
             tokens.append(("exponent", exponent[1]))
-        elif moment:
-            tokens.append(("date", moment.lower()))
+        elif date_part:
+            tokens.append(("date", date_part.lower()))
         elif char and char in "0#?":
             tokens.append(("digit", char))
         elif char and char in ".,%/@":
             tokens.append((char, char))
         else:
             literal = next((text for text in (quoted, escaped, char) if text is not None), None)
-            tokens.append(("literal", literal if literal is not None else " " if space or fill == " " else ""))
-    close()
+            if literal is None:
+                literal = " " if space or fill == " " else ""
+            tokens.append(("literal", literal))
+    sections.append(_build_section(tokens, condition, calendar_names, colour))
     return sections[:4]
 
 
-def _minutes(tokens):
-    """In a date "m" means minutes after hours and before seconds."""
-    tokens = [("literal", text) if kind in {"digit", ".", ",", "%", "/", "exponent"} else (kind, text) for kind, text in tokens]
-    parts = [index for index, (kind, _) in enumerate(tokens) if kind in {"date", "elapsed"}]
-    for place, index in enumerate(parts):
+def _build_section(tokens, condition, calendar_names, colour):
+    """A finished section; the kinds of its tokens decide what it can show."""
+    token_kinds = {kind for kind, _ in tokens}
+    if token_kinds & {"date", "elapsed"}:
+        section_kind = "date"
+    elif "digit" in token_kinds:
+        section_kind = "number"
+    elif "general" in token_kinds:
+        section_kind = "general"
+    elif "@" in token_kinds:
+        section_kind = "text"
+    else:
+        section_kind = "literal" if tokens else "empty"
+    if section_kind == "date":
+        tokens = _mark_minutes(tokens)
+    else:  # outside dates the letters of AM/PM stand for themselves
+        tokens = tuple(("literal", text) if kind == "am_pm" else (kind, text) for kind, text in tokens)
+    return _Section(section_kind, tokens, condition, calendar_names, colour)
+
+
+def _mark_minutes(tokens):
+    """The tokens of a date with "n" for minutes: "m" means minutes after hours and before seconds, else the month."""
+    tokens = [("literal", text) if kind in {"digit", ".", ",", "%", "/", "exponent"} else (kind, text)
+              for kind, text in tokens]
+    date_indexes = [index for index, (kind, _) in enumerate(tokens) if kind in {"date", "elapsed"}]
+    for position, index in enumerate(date_indexes):
         kind, text = tokens[index]
-        if kind == "date" and text in {"m", "mm"} and (
-                place and tokens[parts[place - 1]][1][0] == "h"
-                or place + 1 < len(parts) and tokens[parts[place + 1]][1][0] == "s"):
+        if kind != "date" or text not in {"m", "mm"}:
+            continue
+        follows_hours = position and tokens[date_indexes[position - 1]][1][0] == "h"
+        if follows_hours or position + 1 < len(date_indexes) and tokens[date_indexes[position + 1]][1][0] == "s":
             tokens[index] = "date", "n" * len(text)
     return tuple(tokens)
 
 
-def _choose(sections, value):
-    """The section for this number, and whether it says itself that the number is negative."""
-    tests = {"<": value.__lt__, ">": value.__gt__, "<=": value.__le__, ">=": value.__ge__, "=": value.__eq__, "<>": value.__ne__}
-    numeric = [section for section in sections if section.kind != "text"] or sections
-    numeric = numeric[:3]
-    if any(section.condition for section in numeric):
-        for section in numeric:
-            if section.condition is None or tests[section.condition[0]](section.condition[1]):
-                only_negative = section.condition is not None and section.condition[0] in {"<", "<="} and section.condition[1] <= 0
-                return section, only_negative
-        return numeric[-1], False
-    if value < 0 and len(numeric) > 1:
-        return numeric[1], True
-    return numeric[2 if value == 0 and len(numeric) > 2 else 0], False
+def _choose_section(sections, value):
+    """(section for this number, whether the section itself says that the number is negative)."""
+    comparisons = {"<": value.__lt__, ">": value.__gt__, "<=": value.__le__, ">=": value.__ge__,
+                   "=": value.__eq__, "<>": value.__ne__}
+    number_sections = [section for section in sections if section.kind != "text"] or sections
+    number_sections = number_sections[:3]
+    if any(section.condition for section in number_sections):
+        for section in number_sections:
+            if section.condition is None:
+                return section, False
+            comparison, limit = section.condition
+            if comparisons[comparison](limit):
+                return section, comparison in {"<", "<="} and limit <= 0
+        return number_sections[-1], False
+    if value < 0 and len(number_sections) > 1:
+        return number_sections[1], True
+    return number_sections[2 if value == 0 and len(number_sections) > 2 else 0], False
 
 
-def _only_coloured(sections, section):
+def _differs_only_in_colour(sections, section):
     """Whether nothing but its colour tells a negative number from a positive one, as in 0.00;[Red]0.00."""
     if len(sections) < 2:
         return False
-    other = sections[section is sections[0]]
-    own, common = ({text.strip() for kind, text in part.tokens if kind == "literal"} for part in (section, other))
-    return section.colour != other.colour and own <= common | {""}
+    other_section = sections[section is sections[0]]
+    own_literals, other_literals = ({text.strip() for kind, text in each.tokens if kind == "literal"}
+                                    for each in (section, other_section))
+    return section.colour != other_section.colour and own_literals <= other_literals | {""}
 
 
-def _plain(value):
+def _format_plain(value):
     """A decimal without an exponent or trailing zeros."""
     text = format(value, "f")
     return text.rstrip("0").rstrip(".") if "." in text else text
 
 
-def _general(value, typed_text):
+def _format_general(value, typed_text):
     """General: what was typed, or a result in the eleven characters Excel has for it."""
     if typed_text is not None:
         return typed_text
     if value == value.to_integral_value() and abs(value) < 10 ** 15:
-        return _plain(value)  # Excel would write 1.23457E+11 and lose digits
-    size = value.adjusted()
-    if -5 < size < 11:
-        return _plain(value.quantize(Decimal(1).scaleb(-max(0, 9 - max(size, 0))), ROUND_HALF_UP))
+        return _format_plain(value)  # Excel would write 1.23457E+11 and lose digits
+    magnitude = value.adjusted()
+    if -5 < magnitude < 11:
+        return _format_plain(value.quantize(Decimal(1).scaleb(-max(0, 9 - max(magnitude, 0))), ROUND_HALF_UP))
     mantissa, _, exponent = format(value, ".5E").partition("E")
-    return f"{_plain(Decimal(mantissa))}E{exponent[0]}{exponent[1:].zfill(2)}"
+    return f"{_format_plain(Decimal(mantissa))}E{exponent[0]}{exponent[1:].zfill(2)}"
 
 
-def _decimals(value):
+def _count_decimals(value):
+    """How many digits a decimal has behind its point, without trailing zeros."""
     return max(0, -value.normalize().as_tuple().exponent)
 
 
 @lru_cache(4096)
-def _common(tokens):
-    """(text before, spelling, decimals, text after, percent signs) of codes such as #,##0.00, which most cells have; else None."""
-    codes = "".join({"digit": text, "literal": "L"}.get(kind, kind if len(kind) == 1 else "X") for kind, text in tokens)
-    match = re.fullmatch(r"(L*)(#,##0|#*0)((?:\.0+)?)([L%]*)", codes)
+def _parse_simple_format(tokens):
+    """The parts of a code such as #,##0.00, which most cells have; None for any other code.
+
+    (text before, format specification of Python, count of decimals, text after, count of percent signs)
+    """
+    kind_codes = "".join({"digit": text, "literal": "L"}.get(kind, kind if len(kind) == 1 else "X")
+                         for kind, text in tokens)
+    match = re.fullmatch(r"(L*)(#,##0|#*0)((?:\.0+)?)([L%]*)", kind_codes)
     if match is None:
         return None
     texts = [text for _, text in tokens]
@@ -160,176 +198,228 @@ def _common(tokens):
             "".join(texts[match.start(4):]), match[4].count("%"))
 
 
-def _number(tokens, value, typed):
-    """Lay the digits of a positive number out over the placeholders."""
-    if (common := _common(tokens)) is not None:
-        before, spelling, places, after, percent = common
-        value = value.scaleb(2 * percent) if percent else value
-        count = max(places, _decimals(value)) if typed else places
-        return before + format(value.quantize(Decimal(1).scaleb(-count), ROUND_HALF_UP), spelling) + after
+def _format_digits(tokens, value, typed):
+    """The digits of a positive number laid out over the placeholders of its format."""
+    if (simple_format := _parse_simple_format(tokens)) is not None:
+        before, specification, decimal_count, after, percent_count = simple_format
+        value = value.scaleb(2 * percent_count) if percent_count else value
+        decimal_count = max(decimal_count, _count_decimals(value)) if typed else decimal_count
+        return before + format(value.quantize(Decimal(1).scaleb(-decimal_count), ROUND_HALF_UP), specification) + after
     kinds = [kind for kind, _ in tokens]
     if "/" in kinds and "digit" in kinds[:kinds.index("/")]:
-        return _fraction(tokens, kinds.index("/"), value, typed)
+        return _format_fraction(tokens, kinds.index("/"), value, typed)
     value = value.scaleb(2 * kinds.count("%"))
-    end = kinds.index("exponent") if "exponent" in kinds else len(kinds)
-    point = kinds.index(".") if "." in kinds[:end] else end
-    whole = [index for index in range(point) if kinds[index] == "digit"]
-    places = [index for index in range(point, end) if kinds[index] == "digit"]
-    commas = [index for index in range(end) if kinds[index] == ","]
-    last = max(whole + places, default=0)
-    grouped = bool(whole) and any(whole[0] < index < whole[-1] for index in commas)
-    value = value.scaleb(-3 * sum(index > (whole[-1] if whole and index < point else last) for index in commas))
+
+    exponent_index = kinds.index("exponent") if "exponent" in kinds else len(kinds)
+    point_index = kinds.index(".") if "." in kinds[:exponent_index] else exponent_index
+    whole_places = [index for index in range(point_index) if kinds[index] == "digit"]
+    decimal_places = [index for index in range(point_index, exponent_index) if kinds[index] == "digit"]
+    comma_indexes = [index for index in range(exponent_index) if kinds[index] == ","]
+    last_place = max(whole_places + decimal_places, default=0)
+    is_grouped = bool(whole_places) and any(whole_places[0] < index < whole_places[-1] for index in comma_indexes)
+    # Each comma behind the digits divides the number by a thousand.
+    value = value.scaleb(-3 * sum(index > (whole_places[-1] if whole_places and index < point_index else last_place)
+                                  for index in comma_indexes))
     exponent = 0
-    if end < len(kinds):
-        step = max(1, len(whole))
-        exponent = value.adjusted() - (step - 1) if value else 0
-        if step > 1 and value:
-            exponent = value.adjusted() // step * step
-        rounded = value.scaleb(-exponent).quantize(Decimal(1).scaleb(-len(places)), ROUND_HALF_UP)
-        if step == 1 and rounded >= 10:
-            exponent += 1
+    if exponent_index < len(kinds):
+        exponent = _find_exponent(value, len(whole_places), len(decimal_places))
         value = value.scaleb(-exponent)
-    count = max(len(places), _decimals(value)) if typed else len(places)
-    digits, _, decimals = format(value.quantize(Decimal(1).scaleb(-count), ROUND_HALF_UP), "f").partition(".")
+
+    decimal_count = max(len(decimal_places), _count_decimals(value)) if typed else len(decimal_places)
+    rounded = value.quantize(Decimal(1).scaleb(-decimal_count), ROUND_HALF_UP)
+    digits, _, decimals = format(rounded, "f").partition(".")
     digits = "" if digits == "0" else digits
-    output = {}
-    for position, index in enumerate(reversed(whole)):
-        take = digits[:len(digits) - position] if position == len(whole) - 1 else digits[len(digits) - position - 1:len(digits) - position or None]
+    text_by_token = _fill_whole_places(tokens, whole_places, digits, is_grouped)
+    if not whole_places and digits:
+        text_by_token[point_index] = digits + "."
+    decimal_texts, more_decimals = _fill_decimal_places(tokens, decimal_places, decimals)
+    text_by_token.update(decimal_texts)
+    if more_decimals and decimal_places:
+        text_by_token[decimal_places[-1]] += more_decimals
+    elif more_decimals and point_index < exponent_index:
+        text_by_token[point_index] = text_by_token.get(point_index, ".") + more_decimals
+    elif more_decimals:
+        last_whole_place = max(whole_places, default=0)
+        text_by_token[last_whole_place] = text_by_token.get(last_whole_place, "") + "." + more_decimals
+
+    parts = []
+    for index, (kind, literal) in enumerate(tokens):
+        if index in text_by_token:
+            parts.append(text_by_token[index])
+        elif kind == "exponent":
+            sign = "-" if exponent < 0 else "+" if literal == "+" else ""
+            parts.append("E" + sign + str(abs(exponent)).zfill(kinds[index:].count("digit")))
+        elif kind not in {",", "digit"}:
+            parts.append(literal)
+    return "".join(parts)
+
+
+def _find_exponent(value, whole_count, decimal_count):
+    """The power of ten behind the "E"; with several places before the point it is a multiple of their count."""
+    if not value:
+        return 0
+    step = max(1, whole_count)
+    exponent = value.adjusted() // step * step
+    if step == 1 and value.scaleb(-exponent).quantize(Decimal(1).scaleb(-decimal_count), ROUND_HALF_UP) >= 10:
+        exponent += 1  # 9.99 is rounded to 10.0
+    return exponent
+
+
+def _fill_whole_places(tokens, places, digits, is_grouped):
+    """{token index: text} for the placeholders before the point; the first one takes all digits that are left."""
+    text_by_token = {}
+    for position, index in enumerate(reversed(places)):
         if position >= len(digits):
-            take = {"0": "0", "?": " "}.get(tokens[index][1], "")
-        if grouped:
-            total = position + len(take)
-            take = "".join(digit + ("," if (total - offset - 1) % 3 == 0 and total - offset - 1 else "")
-                           for offset, digit in enumerate(take)) if take.strip() else take
-        output[index] = take
-    if not whole and digits:
-        output[point] = digits + "."
+            text = {"0": "0", "?": " "}.get(tokens[index][1], "")
+        elif position == len(places) - 1:
+            text = digits[:len(digits) - position]
+        else:
+            text = digits[len(digits) - position - 1]
+        if is_grouped and text.strip():
+            grouped = ""
+            for offset, digit in enumerate(text):
+                digits_after = position + len(text) - offset - 1
+                grouped += digit + ("," if digits_after and digits_after % 3 == 0 else "")
+            text = grouped
+        text_by_token[index] = text
+    return text_by_token
+
+
+def _fill_decimal_places(tokens, places, decimals):
+    """({token index: text} for the placeholders behind the point, the decimals that have no placeholder)."""
     kept = len(decimals)
     while kept and decimals[kept - 1] == "0" and (kept > len(places) or tokens[places[kept - 1]][1] != "0"):
         kept -= 1
+    text_by_token = {}
     for position, index in enumerate(places):
-        output[index] = decimals[position:position + 1] if position < kept else {"?": " "}.get(tokens[index][1], "")
-    extra = decimals[len(places):kept]
-    if extra and places:
-        output[places[-1]] += extra
-    elif extra and point < end:
-        output[point] = output.get(point, ".") + extra
-    elif extra:
-        output[max(whole, default=0)] = output.get(max(whole, default=0), "") + "." + extra
-    text = []
-    for index, (kind, literal) in enumerate(tokens):
-        if index in output:
-            text.append(output[index])
-        elif kind == "exponent":
-            size = str(abs(exponent)).zfill(kinds[index:].count("digit"))
-            text.append("E" + ("-" if exponent < 0 else "+" if literal == "+" else "") + size)
-        elif kind not in {",", "digit"}:
-            text.append(literal)
-    return "".join(text)
+        if position < kept:
+            text_by_token[index] = decimals[position]
+        else:
+            text_by_token[index] = " " if tokens[index][1] == "?" else ""
+    return text_by_token, decimals[len(places):kept]
 
 
-def _fraction(tokens, slash, value, typed):
-    first = slash
-    while first and tokens[first - 1][0] == "digit":
-        first -= 1
-    last = slash + 1
-    while last < len(tokens) and (tokens[last][0] == "digit" or tokens[last][0] == "literal" and tokens[last][1].isdigit()):
-        last += 1
-    below = "".join(text for _, text in tokens[slash + 1:last])
-    mixed = any(kind == "digit" for kind, _ in tokens[:first])
-    exact = Fraction(value)
-    if re.search("[1-9]", below):
-        bottom = min(int(re.sub("[#?]", "0", below)), 10 ** 6) or 1
-        top = int(exact * bottom + Fraction(1, 2))
-        found = Fraction(top, bottom)
+def _format_fraction(tokens, slash_index, value, typed):
+    """A positive number as a fraction such as 1 1/2; a typed one in decimals when the fraction is not exact."""
+    start = slash_index
+    while start and tokens[start - 1][0] == "digit":
+        start -= 1
+    end = slash_index + 1
+    while end < len(tokens) and (tokens[end][0] == "digit"
+                                 or tokens[end][0] == "literal" and tokens[end][1].isdigit()):
+        end += 1
+    denominator_code = "".join(text for _, text in tokens[slash_index + 1:end])
+    has_whole_part = any(kind == "digit" for kind, _ in tokens[:start])
+    exact_value = Fraction(value)
+    if re.search("[1-9]", denominator_code):  # a fixed denominator, as in # ?/8
+        denominator = min(int(re.sub("[#?]", "0", denominator_code)), 10 ** 6) or 1
+        numerator = int(exact_value * denominator + Fraction(1, 2))
+        fraction = Fraction(numerator, denominator)
     else:
-        found = exact.limit_denominator(10 ** min(max(len(below), 1), 6) - 1)
-        top, bottom = found.numerator, found.denominator
-    if typed and abs(found - exact) > Fraction(1, 10 ** 12):
-        return _plain(value)
-    whole = 0
-    if mixed:
-        whole, top = divmod(top, bottom)
-    shown = " ".join(([str(whole)] if whole or mixed and not top else []) + ([f"{top}/{bottom}"] if top or not mixed else []))
-    before = next((index for index, (kind, _) in enumerate(tokens) if kind == "digit"), first)
-    return "".join(text for _, text in tokens[:before]) + shown + "".join(text for kind, text in tokens[last:] if kind != "digit")
+        fraction = exact_value.limit_denominator(10 ** min(max(len(denominator_code), 1), 6) - 1)
+        numerator, denominator = fraction.numerator, fraction.denominator
+    if typed and abs(fraction - exact_value) > Fraction(1, 10 ** 12):
+        return _format_plain(value)
+    whole_number = 0
+    if has_whole_part:
+        whole_number, numerator = divmod(numerator, denominator)
+    shown = []
+    if whole_number or has_whole_part and not numerator:
+        shown.append(str(whole_number))
+    if numerator or not has_whole_part:
+        shown.append(f"{numerator}/{denominator}")
+    first_digit_index = next((index for index, (kind, _) in enumerate(tokens) if kind == "digit"), start)
+    text_before = "".join(text for _, text in tokens[:first_digit_index])
+    text_after = "".join(text for kind, text in tokens[end:] if kind != "digit")
+    return text_before + " ".join(shown) + text_after
 
 
-def _day(serial, date1904):
-    """(year, month, day, weekday), with the two days Excel's calendar has and the real one lacks."""
+def _find_calendar_day(serial, date1904):
+    """(year, month, day, weekday) of a day number, with the two days that only the calendar of Excel has."""
     if date1904:
-        found = date(1904, 1, 1) + timedelta(serial)
+        day = date(1904, 1, 1) + timedelta(serial)
     elif serial == 0:
         return 1900, 1, 0, 5
     elif serial == 60:
         return 1900, 2, 29, 2
     else:
-        found = date(1899, 12, 31 if serial < 60 else 30) + timedelta(serial)
-    return found.year, found.month, found.day, found.weekday() if serial > 60 or date1904 else (found.weekday() - 1) % 7
+        day = date(1899, 12, 31 if serial < 60 else 30) + timedelta(serial)
+    return day.year, day.month, day.day, day.weekday() if serial > 60 or date1904 else (day.weekday() - 1) % 7
 
 
-def _moment(section, value, typed, date1904):
-    """A serial number as a date or time; None when it is none."""
-    if value < 0 or value >= _LAST_DAY - (1462 if date1904 else 0):
+def _format_date(section, value, typed, date1904):
+    """A number of days as a date or time; None when the calendar of Excel does not have it."""
+    if value < 0 or value >= DATE_SERIAL_LIMIT - (1462 if date1904 else 0):
         return None
-    fine = max((len(text) - text.index(".") - 1 for kind, text in section.tokens if kind == "date" and "." in text), default=0)
-    unit = 10 ** min(fine, 6)
-    ticks = int((value * 86400 * unit).to_integral_value(ROUND_HALF_UP))
-    seconds, rest = divmod(ticks, unit)
-    year, month, day, weekday = _day(seconds // 86400, date1904)
-    clock = seconds % 86400
-    hour, minute, second = clock // 3600, clock // 60 % 60, clock % 60
-    months, days = section.names
-    half = any(kind == "half" for kind, _ in section.tokens)
-    text, shown = [], set()
+    second_decimals = min(6, max((len(text) - text.index(".") - 1 for kind, text in section.tokens
+                                  if kind == "date" and "." in text), default=0))
+    ticks_per_second = 10 ** second_decimals
+    ticks = int((value * 86400 * ticks_per_second).to_integral_value(ROUND_HALF_UP))
+    total_seconds, second_fraction = divmod(ticks, ticks_per_second)
+    year, month, day, weekday = _find_calendar_day(total_seconds // 86400, date1904)
+    second_of_day = total_seconds % 86400
+    hour, minute, second = second_of_day // 3600, second_of_day // 60 % 60, second_of_day % 60
+    month_names, day_names = section.calendar_names
+    has_am_pm = any(kind == "am_pm" for kind, _ in section.tokens)
+    parts, shown_letters = [], set()  # the letters of d, m, y, h, n (minutes), s and e that the text tells
     for kind, code in section.tokens:
-        size = len(code)
+        letter, width = code[:1], len(code)
         if kind == "elapsed":
-            shown.update({"h": "dh", "m": "dhn", "s": "dhns"}[code[0]])
-            text.append(str(seconds // {"h": 3600, "m": 60, "s": 1}[code[0]]).zfill(size))
-        elif kind == "half":
-            text.append((code.upper() if len(code) > 3 else code).split("/")[hour >= 12])
-        elif kind == "date":
-            shown.add(code[0])
-            first = code[0]
-            if first == "m":
-                name = months[month - 1]
-                text.append(str(month).zfill(size) if size < 3 else name[:3] if size == 3 else name[:1] if size == 5 else name)
-            elif first == "d":
-                text.append(str(day).zfill(size) if size < 3 else days[weekday][:3] if size == 3 else days[weekday])
-                if size > 2:
-                    shown.discard("d")
-            elif first in "ye":
-                text.append(str(year % 100).zfill(2) if size < 3 and first == "y" else str(year))
-            elif first == "b":
-                text.append(str(year + 543))
-            elif first == "h":
-                text.append(str((hour % 12 or 12) if half else hour).zfill(size))
-            elif first == "n":
-                text.append(str(minute).zfill(size))
-            elif first == "s":
-                whole = code.partition(".")[0]
-                text.append(str(second).zfill(len(whole)) + ("." + str(rest).zfill(min(fine, 6)) if "." in code else ""))
+            shown_letters.update({"h": "dh", "m": "dhn", "s": "dhns"}[letter])
+            parts.append(str(total_seconds // {"h": 3600, "m": 60, "s": 1}[letter]).zfill(width))
+        elif kind == "am_pm":
+            parts.append((code.upper() if width > 3 else code).split("/")[hour >= 12])
+        elif kind != "date":
+            parts.append(code)
         else:
-            text.append(code)
-    text = " ".join("".join(text).split())
+            shown_letters.add(letter)
+            if letter == "m":
+                name = month_names[month - 1]
+                parts.append(str(month).zfill(width) if width < 3 else
+                             name[:3] if width == 3 else name[:1] if width == 5 else name)
+            elif letter == "d":
+                name = day_names[weekday]
+                parts.append(str(day).zfill(width) if width < 3 else name[:3] if width == 3 else name)
+                if width > 2:
+                    shown_letters.discard("d")
+            elif letter in "ye":
+                parts.append(str(year % 100).zfill(2) if width < 3 and letter == "y" else str(year))
+            elif letter == "b":  # the Buddhist calendar
+                parts.append(str(year + 543))
+            elif letter == "h":
+                parts.append(str((hour % 12 or 12) if has_am_pm else hour).zfill(width))
+            elif letter == "n":
+                parts.append(str(minute).zfill(width))
+            elif letter == "s":
+                parts.append(str(second).zfill(len(code.partition(".")[0])))
+                if "." in code:
+                    parts.append("." + str(second_fraction).zfill(second_decimals))
+    text = " ".join("".join(parts).split())
     if not typed:
         return text
-    # What the format hides of a typed moment; nobody hides the first of a month or midnight on purpose.
-    time = f"{hour:02}:{minute:02}" + (f":{second:02}" if second else "")
-    if not shown & set("hns"):
-        if "d" not in shown and day > 1 and shown & set("mye"):
-            return f"{text} ({year}-{month:02}-{day:02}{' ' + time if clock else ''})"
-        return f"{text} {time}" if clock else text
-    if seconds >= 86400 and not shown & set("dmye"):
-        return f"{text} ({year}-{month:02}-{day:02})"
-    if second and "s" not in shown or minute and "n" not in shown and "s" not in shown:
-        return f"{text} ({time})"
+    return _add_hidden_parts(text, shown_letters, (year, month, day), (hour, minute, second), total_seconds)
+
+
+def _add_hidden_parts(text, shown_letters, year_month_day, hour_minute_second, total_seconds):
+    """A typed date or time with what its format hides; nobody hides the first of a month or midnight on purpose."""
+    year, month, day = year_month_day
+    hour, minute, second = hour_minute_second
+    has_time = total_seconds % 86400 != 0
+    date_text = f"{year}-{month:02}-{day:02}"
+    time_text = f"{hour:02}:{minute:02}" + (f":{second:02}" if second else "")
+    if not shown_letters & set("hns"):
+        if "d" not in shown_letters and day > 1 and shown_letters & set("mye"):
+            return f"{text} ({date_text}{' ' + time_text if has_time else ''})"
+        return f"{text} {time_text}" if has_time else text
+    if total_seconds >= 86400 and not shown_letters & set("dmye"):
+        return f"{text} ({date_text})"
+    if second and "s" not in shown_letters or minute and "n" not in shown_letters and "s" not in shown_letters:
+        return f"{text} ({time_text})"
     return text
 
 
 def format_number(raw, number_format, typed=True, date1904=False):
-    """What Excel shows for a stored number (its text in the file); other texts come back as they are."""
+    """What Excel shows for a stored number, which comes as its text in the file; other texts come back as they are."""
     raw = str(raw).strip()
     try:
         value = float(raw)
@@ -341,47 +431,51 @@ def format_number(raw, number_format, typed=True, date1904=False):
         raw = format(value, ".15G")
     # Excel keeps 15 significant digits. Digits 16 and 17 of a fraction are binary noise such as
     # 0.23019999999999999; any other length was written on purpose and stays as it is.
-    fraction = re.fullmatch(r"-?0*\.?0*(\d+\.?\d*)", raw)
-    noisy = fraction is None or "." in raw and len(fraction[1].replace(".", "")) in (16, 17)
-    text = format(value, ".15G") if noisy or raw.endswith(".0") or not typed else raw
+    digits_match = re.fullmatch(r"-?0*\.?0*(\d+\.?\d*)", raw)
+    has_binary_noise = digits_match is None or "." in raw and len(digits_match[1].replace(".", "")) in (16, 17)
+    text = format(value, ".15G") if has_binary_noise or raw.endswith(".0") or not typed else raw
     # A calculation pasted as a value leaves 0.0090000000000000097, which nobody typed; Excel shows 0.009.
-    if len(re.sub("E.*|[-.]", "", raw).strip("0")) > 15 and len(short := format(value, ".13G")) < 12 and "E" not in short:
-        text = short
+    has_more_than_15_digits = len(re.sub("E.*|[-.]", "", raw).strip("0")) > 15
+    if has_more_than_15_digits and len(shortened := format(value, ".13G")) < 12 and "E" not in shortened:
+        text = shortened
     code = str(number_format or "General")
     with localcontext() as context:
         context.prec = 400  # a double has at most 309 digits before the point
         value = Decimal(text)
-        general = text if typed else None
+        typed_text = text if typed else None
         if code == "General":
-            return _general(value, general)
-        section, signed = _choose(sections := _sections(code), value)
-        sign = "-" if value < 0 and (not signed or _only_coloured(sections, section)) else ""  # colours are not shown here
-        size = abs(value)
+            return _format_general(value, typed_text)
+        sections = _parse_sections(code)
+        section, shows_negative = _choose_section(sections, value)
+        # A minus sign takes the place of the colour, which Markdown does not show.
+        needs_minus = value < 0 and (not shows_negative or _differs_only_in_colour(sections, section))
+        absolute_value = abs(value)
         if section.kind == "date":
-            shown = _moment(section, value, typed, date1904)
-            return _general(value, general) if shown is None else shown
+            shown = _format_date(section, value, typed, date1904)
+            return _format_general(value, typed_text) if shown is None else shown
         if section.kind == "empty":
             return ""
         if section.kind == "literal":
             shown = " ".join("".join(literal for _, literal in section.tokens).split())
             return f"{shown} ({text})" if typed and value and shown else shown
         if section.kind in {"general", "text"}:
-            inner = _general(size, text.lstrip("-") if typed else None)
-            shown = "".join(inner if kind in {"general", "@"} else literal for kind, literal in section.tokens)
+            number_text = _format_general(absolute_value, text.lstrip("-") if typed else None)
+            shown = "".join(number_text if kind in {"general", "@"} else literal for kind, literal in section.tokens)
         else:
             try:
-                shown = _number(section.tokens, size, typed)
+                shown = _format_digits(section.tokens, absolute_value, typed)
             except (InvalidOperation, OverflowError):
-                shown = _general(size, text.lstrip("-") if typed else None)
-    return sign + " ".join(shown.split())
+                shown = _format_general(absolute_value, text.lstrip("-") if typed else None)
+    return ("-" if needs_minus else "") + " ".join(shown.split())
 
 
 def format_text(value, number_format):
-    """A text in the text part of its format: "No. "@ puts words around it, ;;; hides it."""
+    """A text as the text section of its format shows it: "No. "@ puts words around it, ;;; hides it."""
     if number_format in {"General", "@"} or ";" not in number_format and "@" not in number_format:
         return value
-    sections = _sections(number_format)
-    section = next((section for section in sections if section.kind == "text"), sections[3] if len(sections) == 4 else None)
+    sections = _parse_sections(number_format)
+    fourth_section = sections[3] if len(sections) == 4 else None
+    section = next((section for section in sections if section.kind == "text"), fourth_section)
     if section is None:
         return value
-    return "".join(value if kind == "@" else literal for kind, literal in section.tokens).strip(" ") if section.tokens else ""
+    return "".join(value if kind == "@" else literal for kind, literal in section.tokens).strip(" ")

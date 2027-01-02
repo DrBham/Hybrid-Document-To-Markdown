@@ -10,7 +10,7 @@ from hashlib import sha256
 import pytest
 from PIL import Image
 
-from document_converter.converters.html_converter import BrowserLikeSoup, tidy_text, with_pictures
+from document_converter.converters.html_converter import BrowserLikeSoup, tidy_text, insert_pictures
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
 from document_converter.services.picture_export import export_with_pictures
@@ -215,7 +215,7 @@ def test_many_different_pictures_are_put_in_quickly():
         address = "data:image/png;base64," + base64.b64encode(random.Random(number).randbytes(9000)).decode()
         addresses["HYBRIDPICTURE" + sha256(address.encode()).hexdigest()] = address
     start = time.perf_counter()
-    markdown = with_pictures("\n\n".join(f"![]({token})" for token in addresses), "HYBRIDPICTURE", addresses, 1 << 30)
+    markdown = insert_pictures("\n\n".join(f"![]({token})" for token in addresses), "HYBRIDPICTURE", addresses, 1 << 30)
     assert time.perf_counter() - start < 2
     assert markdown == "\n\n".join(f"![]({address})" for address in addresses.values())
 

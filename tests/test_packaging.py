@@ -101,9 +101,9 @@ def test_notices_name_every_library_of_the_package(monkeypatch):
 def test_the_package_brings_the_licence_of_every_library(tmp_path, monkeypatch):
     pytest.importorskip("PyInstaller")
     monkeypatch.syspath_prepend(ROOT / "tools")
-    from build_release import NOT_SHIPPED, licenses
+    from build_release import NOT_SHIPPED, copy_licenses
 
-    licenses(tmp_path / "licenses")
+    copy_licenses(tmp_path / "licenses")
     pins = {line.partition("==")[0].lower() for line in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines() if "==" in line}
     elsewhere = {"cobble", "pyside6_essentials", "shiboken6"}  # see THIRD_PARTY_NOTICES.md
     folders = {path.name.lower() for path in (tmp_path / "licenses").iterdir() if path.is_dir() and any(path.iterdir())}
@@ -133,10 +133,11 @@ def test_sha256sum_can_check_the_zip(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(ROOT / "tools")
     import build_release
 
-    monkeypatch.setattr(build_release, "RELEASE", tmp_path / "release")
+    monkeypatch.setattr(build_release, "RELEASE_FOLDER", tmp_path / "release")
+    monkeypatch.setattr(build_release, "PROGRAM_FOLDER", tmp_path / "app")
     (tmp_path / "app").mkdir()
     (tmp_path / "app" / "a.txt").write_text("x")
-    archive, _digest = build_release.package(tmp_path / "app")
+    archive, _digest = build_release.write_zip()
     line = f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n"
     assert archive.with_name(archive.name + ".sha256").read_bytes() == line.encode()  # "\r" would be part of the file name
 

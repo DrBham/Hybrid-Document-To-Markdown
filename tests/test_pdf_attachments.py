@@ -131,7 +131,7 @@ def test_damage_costs_only_the_file_itself(convert):
 
 
 def test_a_virus_scanner_can_take_an_attached_file_away(convert, monkeypatch):
-    monkeypatch.setattr(pdf_attachments, "_saved", lambda *given, saved=pdf_attachments._saved: [file[2].unlink() or file if "bad" in file[0] else file for file in saved(*given)])
+    monkeypatch.setattr(pdf_attachments, "_save_attached_files", lambda *given, saved=pdf_attachments._save_attached_files: [file[2].unlink() or file if "bad" in file[0] else file for file in saved(*given)])
     _, files, notes = convert(attached((b"bad.txt", stream(b"Words")), (b"bad.png", stream(b"Words")), (b"good.txt", stream(b"All words"))))
     assert files == "### bad.txt\n\n[Not converted]\n\n### bad.png\n\n[Not converted]\n\n### good.txt\n\nAll words" and len(notes) == 2
 
@@ -157,7 +157,7 @@ def test_attached_files_have_limits(convert, monkeypatch):
     monkeypatch.setattr(pdf_attachments, "MAX_FILE_SIZE_BYTES", 1_000_000)
     _, files, notes = convert(attached((b"bomb.txt", stream(b"\0" * 50_000_000)), *((b"%d.txt" % number, stream(b"Words")) for number in range(60))))
     assert files.count("Words") == MAX_EMBEDDED_FILES - 1 and files.count("[Not converted]") == 12 and "### 59.txt" in files
-    assert notes == [pdf_attachments._FULL, "Files attached to this PDF were not converted: bomb.txt, 49.txt, 50.txt, 51.txt, 52.txt, 53.txt, 54.txt, "
+    assert notes == [pdf_attachments._TOO_LARGE_MESSAGE, "Files attached to this PDF were not converted: bomb.txt, 49.txt, 50.txt, 51.txt, 52.txt, 53.txt, 54.txt, "
                                       "55.txt, 56.txt, 57.txt and 2 more."]
     data = pdf({}, text=b"Level 0")
     for level in range(1, 6):
@@ -169,12 +169,12 @@ def test_attached_files_have_limits(convert, monkeypatch):
 def test_the_work_on_files_that_are_too_large_counts(tmp_path):
     (tmp_path / "b.pdf").write_bytes(attached((b"a.txt", stream(b"Words")), (b"b.txt", stream(b"\0" * 3_000_000)), (b"c.txt", stream(b"Words"))))
     def notes():
-        return [note for *_, note in pdf_attachments._saved(tmp_path / "b.pdf", tmp_path, ConversionOptions(max_uncompressed_bytes=1_000_000))]
+        return [note for *_, note in pdf_attachments._save_attached_files(tmp_path / "b.pdf", tmp_path, ConversionOptions(max_uncompressed_bytes=1_000_000))]
     progress.start_document()
-    assert notes() == ["", pdf_attachments._FULL, pdf_attachments._FULL]
+    assert notes() == ["", pdf_attachments._TOO_LARGE_MESSAGE, pdf_attachments._TOO_LARGE_MESSAGE]
     with progress.inside_embedded_file():
         progress.start_document()
-        assert notes() == [pdf_attachments._FULL] * 3  # as a PDF inside that one: ten of them do not unpack ten times as much
+        assert notes() == [pdf_attachments._TOO_LARGE_MESSAGE] * 3  # as a PDF inside that one: ten of them do not unpack ten times as much
 
 
 def test_a_long_description_is_cut(convert):
@@ -199,7 +199,7 @@ def test_long_names_and_lists_of_notes_cost_little(convert, monkeypatch):
     assert 0 < max(lengths) <= 4002
     note = b"<< /Type /Annot /Subtype /FileAttachment /Rect [9 9 20 20] /FS 13 0 R >>"
     objects = {12: note, 13: spec(b"a.txt", 14), 14: stream(b"Words"), 15: b"<< /Type /Annot /Subtype /Square /Rect [9 9 20 20] >>"}
-    monkeypatch.setattr(pdf_attachments, "MAX_NOTES", 3)
+    monkeypatch.setattr(pdf_attachments, "MAX_ANNOTATIONS", 3)
     assert [convert(pdf(objects, page=b"/Annots [%s 12 0 R]" % (b"15 0 R " * count)))[1] for count in (2, 3)] == ["### a.txt\n\nWords", ""]
 
 
@@ -209,7 +209,7 @@ def test_a_damaged_picture_costs_only_itself(convert):
 
 
 def test_files_that_only_pdfium_finds_are_named(convert, monkeypatch):
-    monkeypatch.setattr(pdf_attachments, "_on_list", lambda document: iter(()))
+    monkeypatch.setattr(pdf_attachments, "_find_listed_files", lambda document: iter(()))
     assert convert(attached((b"C:/x/a.txt", stream(b"Words"))))[1:] == ("### a.txt\n\n[Not converted]", ["Files attached to this PDF were not converted: a.txt."])
 
 
@@ -241,7 +241,7 @@ def test_an_attached_file_is_not_held_in_memory_and_keeps_the_page_count(convert
     told = []
     tracemalloc.start()
     try:
-        (_, _, path, note), = pdf_attachments._saved(tmp_path / "b.pdf", tmp_path, ConversionOptions())
+        (_, _, path, note), = pdf_attachments._save_attached_files(tmp_path / "b.pdf", tmp_path, ConversionOptions())
         peak = tracemalloc.get_traced_memory()[1]
         tracemalloc.stop()
         progress.listen(lambda *step: told.append(step))

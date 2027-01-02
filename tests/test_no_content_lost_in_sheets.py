@@ -293,9 +293,9 @@ def test_choices_whose_cells_were_deleted_are_not_listed(tmp_path, source):
 
 
 def test_one_chart_in_many_places_is_read_once(tmp_path, monkeypatch):
-    from document_converter.converters import docx_structure
-    read, rows = [], docx_structure.chart_rows
-    monkeypatch.setattr(docx_structure, "chart_rows", lambda root: read.append(1) or rows(root))
+    from document_converter.converters import office_charts
+    read, rows = [], office_charts.chart_rows
+    monkeypatch.setattr(office_charts, "chart_rows", lambda root: read.append(1) or rows(root))
     parts = chart(f'<c:barChart>{series(cells="H!A1")}</c:barChart>')
     parts["parts"]["xl/drawings/drawing1.xml"] = f"<xdr:wsDr {SPACES}>{frame('<c:chart r:id=%sc1%s/>' % (chr(34), chr(34))) * 30}</xdr:wsDr>"
     markdown, _ = book(tmp_path, **parts)

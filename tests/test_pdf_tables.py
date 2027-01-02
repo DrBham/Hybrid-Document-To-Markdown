@@ -3,7 +3,9 @@ import time
 
 from test_pdf_layout import cells, markdown_of, rule, text
 
-from document_converter.converters.pdf_tables import _Cell, _cut_around, render_table, TableBlock, _without_halves
+from document_converter.converters.pdf_table_parts import TableCell
+from document_converter.converters.pdf_tables import (TableBlock, _merge_split_rows, _split_enclosing_cells,
+                                                      render_table)
 
 
 def line(x, top, bottom):
@@ -215,26 +217,26 @@ def test_headings_of_many_lines_in_the_middle_of_each_other_are_one_row(tmp_path
 
 def test_no_line_end_closes_the_html_of_a_table():
     """A font can turn one letter into an empty line with Markdown behind it, which a viewer would read as such."""
-    row = [_Cell("A\r\r![r](http://t.example/r.png)\x85\u2028B\nC", 2, 1, (0, 0, 9, 9))]
+    row = [TableCell("A\r\r![r](http://t.example/r.png)\x85\u2028B\nC", 2, 1, (0, 0, 9, 9))]
     table = render_table(TableBlock(page=1, page_height=800, bbox=(0, 0, 9, 9), columns=(0, 9), rows=[row], geometry={}), "omit")
     assert ">A<br><br>![r](http://t.example/r.png)<br><br>B<br>C</t" in table and len(table.splitlines()) == 3
 
 
 def test_a_row_in_two_halves_joins_and_thousands_of_rows_take_no_time():
     def rows(count):
-        return [[_Cell("", 1, 1, (x, 10 * n, x + 9, 10 * n + 9)) for x in range(0, 40, 10)] for n in range(count)]
+        return [[TableCell("", 1, 1, (x, 10 * n, x + 9, 10 * n + 9)) for x in range(0, 40, 10)] for n in range(count)]
     halves = rows(4)
-    halves[0] = [_Cell("a", 1, 1, (0, 0, 9, 9)), _Cell("b", 1, 3, (10, 0, 19, 29)), _Cell("c", 1, 1, (20, 0, 29, 9)), _Cell("d", 1, 1, (30, 0, 39, 9))]
+    halves[0] = [TableCell("a", 1, 1, (0, 0, 9, 9)), TableCell("b", 1, 3, (10, 0, 19, 29)), TableCell("c", 1, 1, (20, 0, 29, 9)), TableCell("d", 1, 1, (30, 0, 39, 9))]
     for number in (1, 2):
         del halves[number][1]
-    assert [[cell.rowspan for cell in row] for row in _without_halves(halves)] == [[1, 1, 1, 1], [1, 1, 1, 1]]
+    assert [[cell.rowspan for cell in row] for row in _merge_split_rows(halves)] == [[1, 1, 1, 1], [1, 1, 1, 1]]
     start = time.perf_counter()
-    assert len(_without_halves(rows(20_000))) == 20_000 and time.perf_counter() - start < 3
+    assert len(_merge_split_rows(rows(20_000))) == 20_000 and time.perf_counter() - start < 3
 
 
 def test_boxes_in_front_of_each_other_are_no_grid():
     boxes = [(140, 100, 340, 200), (40, 150, 240, 260), (140, 150, 240, 200)]  # the last is the part that both cover
-    assert _cut_around(boxes, [{"text": "Filter", "x0": 280, "x1": 310, "top": 130, "bottom": 142}]) == boxes
+    assert _split_enclosing_cells(boxes, [{"text": "Filter", "x0": 280, "x1": 310, "top": 130, "bottom": 142}]) == boxes
 
 
 def test_a_title_over_a_border_that_begins_below_it_spans_both_columns(tmp_path):

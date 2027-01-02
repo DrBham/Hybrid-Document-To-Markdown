@@ -8,7 +8,7 @@ import pytest
 from PIL import Image, ImageDraw, ImageFont
 
 from document_converter.converters import fast_pdf_objects
-from document_converter.converters.ocr import _look_alikes
+from document_converter.converters.ocr import _correct_look_alikes
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
 
@@ -236,14 +236,14 @@ def test_the_release_installs_only_packages_whose_hash_is_known():
 
 
 def test_letters_that_look_alike_are_only_changed_where_no_word_has_them():
-    assert _look_alikes("JI. MiIik lbu di lndonesia") == "Jl. Milik Ibu di Indonesia"
+    assert _correct_look_alikes("JI. MiIik lbu di lndonesia") == "Jl. Milik Ibu di Indonesia"
     for word in ("LinkedIn", "McIlroy", "MacIver", "clientId", "byIbn", "lbs", "ltr", "lhe", "ljudi", "l10n", "1o", "S2 2024", "o.k.", "3O2", "25o"):
-        assert _look_alikes(word) == word
-    assert _look_alikes("2oo6 20O 6o.ooo 92l26 l662. Page l of 3 S250,000") == "2006 200 60.000 92126 1662. Page 1 of 3 $250,000"
+        assert _correct_look_alikes(word) == word
+    assert _correct_look_alikes("2oo6 20O 6o.ooo 92l26 l662. Page l of 3 S250,000") == "2006 200 60.000 92126 1662. Page 1 of 3 $250,000"
     # A digit is a letter only where the reader was not sure of it.
     for text, meant in (("CHICAG0 0UT L0g", "CHICAGO OUT Log"), ("wil1 12 1bs", "will 12 lbs"), ("SPEC1F1CATION C0NTR0L", "SPECIFICATION CONTROL"),
                         ("1st 20 LD50 A1 x1", "1st 20 LD50 A1 x1")):
-        assert _look_alikes(text, [0.6] * len(text)) == meant and _look_alikes(text, [0.99] * len(text)) == text
+        assert _correct_look_alikes(text, [0.6] * len(text)) == meant and _correct_look_alikes(text, [0.99] * len(text)) == text
 
 
 def test_a_layer_that_is_off_is_noticed_over_a_picture_too(tmp_path):
@@ -255,4 +255,4 @@ def test_a_layer_that_is_off_is_noticed_over_a_picture_too(tmp_path):
 
 def test_a_blank_page_with_an_empty_stream_is_not_damaged():
     before = fast_pdf_objects.damaged_stream_count[0]
-    assert fast_pdf_objects._count_lost(b"\n") == b"" and fast_pdf_objects.damaged_stream_count[0] == before
+    assert fast_pdf_objects._decompress_damaged(b"\n") == b"" and fast_pdf_objects.damaged_stream_count[0] == before

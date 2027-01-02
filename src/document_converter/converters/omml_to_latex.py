@@ -1,21 +1,19 @@
-"""Office Math Markup Language (OMML) to LaTeX.
+"""Writes the equations of Word as LaTeX. Word stores them as OMML (Office Math Markup Language).
 
 Taken from Microsoft MarkItDown 0.1.9 (MIT, Copyright (c) Microsoft Corporation), which adapted it
 from dwml (Apache-2.0, https://github.com/xiilei/dwml). Importing MarkItDown itself would load its
 file-type model and ONNX Runtime for every converted file. Changes here: both files joined, the
 unused loaders left out, and nothing dropped any more from scripts before a letter, boxes, phantoms,
 brackets with several parts, runs with several texts, accents and group characters without a LaTeX
-name, and limits under any word. See THIRD_PARTY_NOTICES.md.
+name, and limits under any word; the classes became functions. See THIRD_PARTY_NOTICES.md.
 """
 
-CHARS = ("{", "}", "_", "^", "#", "&", "$", "%", "~")
+_MATH = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+_SPECIAL_CHARACTERS = frozenset("{}_^#&$%~")
+_LINE_BREAK = "\\\\"
 
-BLANK = ""
-BACKSLASH = "\\"
-ALN = "&"
-
-CHR = {
-    # Unicode : Latex Math Symbols
+# {the sign of Word: the LaTeX that puts it over or under the letters}
+_ACCENTS = {
     # Top accents
     "\u0300": "\\grave{{{0}}}",
     "\u0301": "\\acute{{{0}}}",
@@ -64,8 +62,7 @@ CHR = {
     "\u23df": "\\underbrace{{{0}}}",
 }
 
-CHR_BO = {
-    # Big operators,
+_BIG_OPERATORS = {
     "\u2140": "\\Bbbsum",
     "\u220f": "\\prod",
     "\u2210": "\\coprod",
@@ -80,7 +77,8 @@ CHR_BO = {
     "\u2a02": "\\bigotimes",
 }
 
-TEXT_TAG = {
+# {character: LaTeX command}
+SYMBOL_COMMANDS = {
     # Greek letters
     "\U0001d6fc": "\\alpha ",
     "\U0001d6fd": "\\beta ",
@@ -204,482 +202,296 @@ TEXT_TAG = {
     "\U0001d467": "z",
 }
 
-FUNC = {
-    "sin": "\\sin({fe})",
-    "cos": "\\cos({fe})",
-    "tan": "\\tan({fe})",
-    "arcsin": "\\arcsin({fe})",
-    "arccos": "\\arccos({fe})",
-    "arctan": "\\arctan({fe})",
-    "arccot": "\\operatorname{arccot}({fe})",
-    "sinh": "\\sinh({fe})",
-    "cosh": "\\cosh({fe})",
-    "tanh": "\\tanh({fe})",
-    "coth": "\\coth({fe})",
-    "sec": "\\sec({fe})",
-    "csc": "\\csc({fe})",
-    "log": "\\log({fe})",
-    "ln": "\\ln({fe})",
-    "exp": "\\exp({fe})",
-    "det": "\\det({fe})",
-    "gcd": "\\gcd({fe})",
-    "lcm": "\\operatorname{lcm}({fe})",
-    "lim": "\\lim({fe})",
-    "max": "\\max({fe})",
-    "min": "\\min({fe})",
-    "sup": "\\sup({fe})",
-    "inf": "\\inf({fe})",
-    "dim": "\\dim({fe})",
-    "ker": "\\ker({fe})",
-    "hom": "\\hom({fe})",
-    "deg": "\\deg({fe})",
-    "arg": "\\arg({fe})",
+# {name of a function: its LaTeX, with the place of what it is applied to}
+_FUNCTIONS = {
+    "sin": "\\sin({argument})",
+    "cos": "\\cos({argument})",
+    "tan": "\\tan({argument})",
+    "arcsin": "\\arcsin({argument})",
+    "arccos": "\\arccos({argument})",
+    "arctan": "\\arctan({argument})",
+    "arccot": "\\operatorname{arccot}({argument})",
+    "sinh": "\\sinh({argument})",
+    "cosh": "\\cosh({argument})",
+    "tanh": "\\tanh({argument})",
+    "coth": "\\coth({argument})",
+    "sec": "\\sec({argument})",
+    "csc": "\\csc({argument})",
+    "log": "\\log({argument})",
+    "ln": "\\ln({argument})",
+    "exp": "\\exp({argument})",
+    "det": "\\det({argument})",
+    "gcd": "\\gcd({argument})",
+    "lcm": "\\operatorname{lcm}({argument})",
+    "lim": "\\lim({argument})",
+    "max": "\\max({argument})",
+    "min": "\\min({argument})",
+    "sup": "\\sup({argument})",
+    "inf": "\\inf({argument})",
+    "dim": "\\dim({argument})",
+    "ker": "\\ker({argument})",
+    "hom": "\\hom({argument})",
+    "deg": "\\deg({argument})",
+    "arg": "\\arg({argument})",
 }
 
-FUNC_PLACE = "{fe}"
+_ARGUMENT = "{argument}"
 
-BRK = "\\\\"
+_BARS = {"top": "\\overline{{{0}}}", "bot": "\\underline{{{0}}}"}
 
-CHR_DEFAULT = {
-    "ACC_VAL": "\\hat{{{0}}}",
-    "GROUP_CHR_VAL": "\\underbrace{{{0}}}",
+_FRACTIONS = {
+    "bar": "\\frac{{{numerator}}}{{{denominator}}}",
+    "skw": r"^{{{numerator}}}/_{{{denominator}}}",
+    "noBar": "\\genfrac{{}}{{}}{{0pt}}{{}}{{{numerator}}}{{{denominator}}}",
+    "lin": "{{{numerator}}}/{{{denominator}}}",
 }
 
-POS = {
-    "top": "\\overline{{{0}}}",  # not sure
-    "bot": "\\underline{{{0}}}",
+_LIMITS_BELOW = {
+    "lim": "\\lim_{{{limit}}}",
+    "max": "\\max_{{{limit}}}",
+    "min": "\\min_{{{limit}}}",
 }
 
-POS_DEFAULT = {
-    "BAR_VAL": "\\overline{{{0}}}",
-}
 
-SUB = "_{{{0}}}"
-
-SUP = "^{{{0}}}"
-
-F = {
-    "bar": "\\frac{{{num}}}{{{den}}}",
-    "skw": r"^{{{num}}}/_{{{den}}}",
-    "noBar": "\\genfrac{{}}{{}}{{0pt}}{{}}{{{num}}}{{{den}}}",
-    "lin": "{{{num}}}/{{{den}}}",
-}
-F_DEFAULT = "\\frac{{{num}}}{{{den}}}"
-
-D = "\\left{left}{text}\\right{right}"
-
-D_DEFAULT = {
-    "left": "(",
-    "right": ")",
-    "null": ".",
-}
-
-RAD = "\\sqrt[{deg}]{{{text}}}"
-
-RAD_DEFAULT = "\\sqrt{{{text}}}"
-
-ARR = "\\begin{{array}}{{c}}{text}\\end{{array}}"
-
-LIM_FUNC = {
-    "lim": "\\lim_{{{lim}}}",
-    "max": "\\max_{{{lim}}}",
-    "min": "\\min_{{{lim}}}",
-}
-
-LIM_TO = ("\\rightarrow", "\\to")
-
-LIM_LOW = "\\underset{{{lim}}}{{{text}}}"
-
-LIM_UPP = "\\overset{{{lim}}}{{{text}}}"
-
-M = "\\begin{{matrix}}{text}\\end{{matrix}}"
-
-OMML_NS = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+def equation_to_latex(element) -> str:
+    """The LaTeX of an oMath element, which needs the properties ("fPr", "naryPr"...) of each of its objects."""
+    return _children_to_latex(element)
 
 
-def escape_latex(strs):
-    last = None
-    new_chr = []
-    strs = strs.replace(r"\\", "\\")
-    for c in strs:
-        if (c in CHARS) and (last != BACKSLASH):
-            new_chr.append(BACKSLASH + c)
-        else:
-            new_chr.append(c)
-        last = c
-    return BLANK.join(new_chr)
+def escape_latex(text):
+    """Put a backslash before the signs that are commands in LaTeX, unless there is one."""
+    output, previous = [], ""
+    for char in text.replace("\\\\", "\\"):
+        if char in _SPECIAL_CHARACTERS and previous != "\\":
+            output.append("\\")
+        output.append(char)
+        previous = char
+    return "".join(output)
 
 
-def get_val(key, default=None, store=CHR):
-    if key is None or not store:
-        return default
-    return store.get(key, default)
+def _tag_name(element):
+    return element.tag.removeprefix(_MATH)
 
 
-def get_char(key, default=None, store=CHR):
-    if key is None:
-        return default
-    return store.get(key, key) if store else key
-
-
-class Tag2Method(object):
-    def call_method(self, elm, stag=None):
-        getmethod = self.tag2meth.get
-        if stag is None:
-            stag = elm.tag.replace(OMML_NS, "")
-        method = getmethod(stag)
-        if method:
-            return method(self, elm)
-        else:
-            return None
-
-    def process_children_list(self, elm, include=None):
-        """
-        process children of the elm,return iterable
-        """
-        for _e in list(elm):
-            if OMML_NS not in _e.tag:
-                continue
-            stag = _e.tag.replace(OMML_NS, "")
-            if include and (stag not in include):
-                continue
-            t = self.call_method(_e, stag=stag)
-            if t is None:
-                t = self.process_unknow(_e, stag)
-                if t is None:
-                    continue
-            yield (stag, t, _e)
-
-    def process_children_dict(self, elm, include=None):
-        """
-        process children of the elm,return dict
-        """
-        latex_chars = dict()
-        for stag, t, e in self.process_children_list(elm, include):
-            latex_chars[stag] = t
-        return latex_chars
-
-    def process_children(self, elm, include=None):
-        """
-        process children of the elm,return string
-        """
-        return BLANK.join(
-            (
-                t if not isinstance(t, Tag2Method) else str(t)
-                for stag, t, e in self.process_children_list(elm, include)
-            )
-        )
-
-    def process_unknow(self, elm, stag):
-        return None
-
-
-class Pr(Tag2Method):
-    text = ""
-
-    __val_tags = ("chr", "pos", "begChr", "sepChr", "endChr", "type", "show")
-
-    __innerdict = None  # can't use the __dict__
-
-    """ common properties of element"""
-
-    def __init__(self, elm):
-        self.__innerdict = {}
-        self.text = self.process_children(elm)
-
-    def __str__(self):
-        return self.text
-
-    def __unicode__(self):
-        return self.__str__(self)
-
-    def __getattr__(self, name):
-        return self.__innerdict.get(name, None)
-
-    def do_brk(self, elm):
-        self.__innerdict["brk"] = BRK
-        return BRK
-
-    def do_common(self, elm):
-        stag = elm.tag.replace(OMML_NS, "")
-        if stag in self.__val_tags:
-            t = elm.get("{0}val".format(OMML_NS))
-            self.__innerdict[stag] = t
-        return None
-
-    tag2meth = {
-        "brk": do_brk,
-        "chr": do_common,
-        "pos": do_common,
-        "begChr": do_common,
-        "sepChr": do_common,
-        "endChr": do_common,
-        "type": do_common,
-        "show": do_common,
-    }
-
-
-class MathToLatex(Tag2Method):
-    """
-    Convert oMath element of omml to latex
-    """
-
-    _t_dict = TEXT_TAG
-
-    __direct_tags = frozenset(
-        ("box", "sSub", "sSup", "sSubSup", "num", "den", "deg", "e")
-    )
+class _Properties:
+    """The properties of an object, such as its sign: {name: value}, and line breaks as LaTeX."""
 
     def __init__(self, element):
-        self._latex = self.process_children(element)
+        children = [child for child in element if child.tag.startswith(_MATH)]
+        self.values = {_tag_name(child): child.get(_MATH + "val") for child in children}
+        self.line_breaks = _LINE_BREAK * sum(_tag_name(child) == "brk" for child in children)
 
-    def __str__(self):
-        return self.latex
+    def get(self, name):
+        return self.values.get(name)
 
-    def __unicode__(self):
-        return self.__str__(self)
 
-    def process_unknow(self, elm, stag):
-        if stag in self.__direct_tags:
-            return self.process_children(elm)
-        elif stag[-2:] == "Pr":
-            return Pr(elm)
+def _convert_children(element, only=()):
+    """[(tag name, LaTeX or _Properties)] of the children that are part of an equation."""
+    converted = []
+    for child in element:
+        name = _tag_name(child)
+        if not child.tag.startswith(_MATH) or only and name not in only:
+            continue
+        if name in _CONVERTERS:
+            converted.append((name, _CONVERTERS[name](child)))
+        elif name in _PLAIN_CONTAINERS:
+            converted.append((name, _children_to_latex(child)))
+        elif name.endswith("Pr"):
+            converted.append((name, _Properties(child)))
+    return converted
+
+
+def _children_to_latex(element, only=()):
+    return "".join(content.line_breaks if isinstance(content, _Properties) else content
+                   for _, content in _convert_children(element, only))
+
+
+def _run_to_latex(element):
+    """The characters of an r element; those with a LaTeX command become that command."""
+    text = "".join(node.text or "" for node in element.findall(_MATH + "t"))
+    return escape_latex("".join(SYMBOL_COMMANDS.get(char, char) for char in text))
+
+
+def _accent_to_latex(element):
+    parts = dict(_convert_children(element))
+    sign, base = parts["accPr"].get("chr"), parts["e"]
+    if sign is None:
+        return f"\\hat{{{base}}}"
+    if sign in _ACCENTS:
+        return _ACCENTS[sign].format(base)
+    return f"\\overset{{{escape_latex(sign)}}}{{{base}}}" if sign else base
+
+
+def _bar_to_latex(element):
+    parts = dict(_convert_children(element))
+    properties = parts["barPr"]
+    return properties.line_breaks + _BARS.get(properties.get("pos"), _BARS["top"]).format(parts["e"])
+
+
+def _brackets_to_latex(element):
+    """Brackets around one or more parts."""
+    parts = _convert_children(element)
+    properties = next(content for name, content in parts if name == "dPr")
+
+    def read_sign(name, default):
+        sign = properties.get(name)
+        return default if sign is None else SYMBOL_COMMANDS.get(sign, sign)
+
+    separator = escape_latex(read_sign("sepChr", "|"))
+    left, right = (escape_latex(read_sign(name, default)) or "."  # "." is no bracket at all
+                   for name, default in (("begChr", "("), ("endChr", ")")))
+    content = separator.join(content for name, content in parts if name == "e")
+    return f"{properties.line_breaks}\\left{left}{content}\\right{right}"
+
+
+def _scripts_before_to_latex(element):
+    """A letter with small signs before it, as in the symbol of an isotope."""
+    parts = dict(_convert_children(element))
+    return "{}" + parts.get("sub", "") + parts.get("sup", "") + parts["e"]
+
+
+def _framed_box_to_latex(element):
+    return f"\\boxed{{{_children_to_latex(element, only=('e',))}}}"
+
+
+def _phantom_to_latex(element):
+    """A part that takes the room of its content, and shows it unless "show" is off."""
+    parts = dict(_convert_children(element))
+    is_hidden = "phantPr" in parts and parts["phantPr"].get("show") in ("0", "off", "false")
+    return f"\\phantom{{{parts['e']}}}" if is_hidden else parts["e"]
+
+
+def _subscript_to_latex(element):
+    return f"_{{{_children_to_latex(element)}}}"
+
+
+def _superscript_to_latex(element):
+    return f"^{{{_children_to_latex(element)}}}"
+
+
+def _fraction_to_latex(element):
+    parts = dict(_convert_children(element))
+    properties = parts["fPr"]
+    template = _FRACTIONS.get(properties.get("type"), _FRACTIONS["bar"])
+    return properties.line_breaks + template.format(numerator=parts.get("num", ""), denominator=parts.get("den", ""))
+
+
+def _function_to_latex(element):
+    """A function and what it is applied to, such as sin x."""
+    parts = dict(_convert_children(element))
+    return parts["fName"].replace(_ARGUMENT, parts["e"])
+
+
+def _function_name_to_latex(element):
+    """The name of a function, with ``_ARGUMENT`` where its argument belongs."""
+    output = []
+    name = ""  # Word may split it over several runs, for example where the format changes
+
+    def add_name():
+        if name:
+            output.append(_FUNCTIONS.get(name) or rf"\operatorname{{{name}}}({_ARGUMENT})")
+
+    for tag_name, content in _convert_children(element):
+        if tag_name == "r":
+            name += content
         else:
-            return None
+            add_name()
+            name = ""
+            output.append(content.line_breaks if isinstance(content, _Properties) else content)
+    add_name()
+    latex = "".join(output)
+    return latex if _ARGUMENT in latex else latex + _ARGUMENT
 
-    @property
-    def latex(self):
-        return self._latex
 
-    def do_acc(self, elm):
-        """
-        the accent function
-        """
-        c_dict = self.process_children_dict(elm)
-        sign = c_dict["accPr"].chr
-        latex_s = CHR_DEFAULT["ACC_VAL"] if sign is None else CHR.get(sign)
-        if latex_s:
-            return latex_s.format(c_dict["e"])
-        return "\\overset{{{0}}}{{{1}}}".format(escape_latex(sign), c_dict["e"]) if sign else c_dict["e"]
+def _group_sign_to_latex(element):
+    """A sign over or under a group, such as a brace or an arrow."""
+    parts = dict(_convert_children(element))
+    properties, base = parts["groupChrPr"], parts["e"]
+    sign = properties.get("chr")
+    if sign is None:
+        return f"{properties.line_breaks}\\underbrace{{{base}}}"
+    if sign in _ACCENTS:
+        return properties.line_breaks + _ACCENTS[sign].format(base)
+    if not sign:
+        return base
+    # The arrow of a reaction with words above or below it.
+    command = "\\underset" if properties.get("pos") == "top" else "\\overset"
+    return f"{command}{{{base}}}{{{SYMBOL_COMMANDS.get(sign, escape_latex(sign)).strip()}}}"
 
-    def do_bar(self, elm):
-        """
-        the bar function
-        """
-        c_dict = self.process_children_dict(elm)
-        pr = c_dict["barPr"]
-        latex_s = get_val(pr.pos, default=POS_DEFAULT.get("BAR_VAL"), store=POS)
-        return pr.text + latex_s.format(c_dict["e"])
 
-    def do_d(self, elm):
-        """
-        the delimiter object
-        """
-        children = list(self.process_children_list(elm))
-        pr = next(t for stag, t, _ in children if stag == "dPr")
-        null = D_DEFAULT.get("null")
-        between = escape_latex(get_char(pr.sepChr, default="|", store=TEXT_TAG))
-        s_val = get_char(pr.begChr, default=D_DEFAULT.get("left"), store=TEXT_TAG)
-        e_val = get_char(pr.endChr, default=D_DEFAULT.get("right"), store=TEXT_TAG)
-        return pr.text + D.format(
-            left=null if not s_val else escape_latex(s_val),
-            text=between.join(t for stag, t, _ in children if stag == "e"),
-            right=null if not e_val else escape_latex(e_val),
-        )
+def _root_to_latex(element):
+    parts = dict(_convert_children(element))
+    degree = f"[{parts['deg']}]" if parts.get("deg") else ""
+    return f"\\sqrt{degree}{{{parts.get('e', '')}}}"
 
-    def do_spre(self, elm):
-        """
-        the Pre-Sub-Superscript object
-        """
-        c_dict = self.process_children_dict(elm)
-        return "{}" + c_dict.get("sub", "") + c_dict.get("sup", "") + c_dict["e"]
 
-    def do_borderbox(self, elm):
-        return "\\boxed{{{0}}}".format(self.process_children(elm, include=("e",)))
+def _equation_array_to_latex(element):
+    # An ampersand only lines the rows up; Word never shows it.
+    rows = [content.replace("\\&", "") for _, content in _convert_children(element, only=("e",))]
+    return f"\\begin{{array}}{{c}}{_LINE_BREAK.join(rows)}\\end{{array}}"
 
-    def do_phant(self, elm):
-        """
-        the phantom object: it takes the room of its content, and shows it unless "show" is off
-        """
-        c_dict = self.process_children_dict(elm)
-        hidden = "phantPr" in c_dict and c_dict["phantPr"].show in ("0", "off", "false")
-        return "\\phantom{{{0}}}".format(c_dict["e"]) if hidden else c_dict["e"]
 
-    def do_sub(self, elm):
-        text = self.process_children(elm)
-        return SUB.format(text)
+def _limit_below_to_latex(element):
+    parts = dict(_convert_children(element, only=("e", "lim")))
+    base, limit = parts["e"], parts.get("lim", "")
+    if base in _LIMITS_BELOW:
+        return _LIMITS_BELOW[base].format(limit=limit)
+    return f"\\underset{{{limit}}}{{{base}}}"
 
-    def do_sup(self, elm):
-        text = self.process_children(elm)
-        return SUP.format(text)
 
-    def do_f(self, elm):
-        """
-        the fraction object
-        """
-        c_dict = self.process_children_dict(elm)
-        pr = c_dict["fPr"]
-        latex_s = get_val(pr.type, default=F_DEFAULT, store=F)
-        return pr.text + latex_s.format(num=c_dict.get("num"), den=c_dict.get("den"))
+def _limit_above_to_latex(element):
+    parts = dict(_convert_children(element, only=("e", "lim")))
+    return f"\\overset{{{parts.get('lim', '')}}}{{{parts.get('e', '')}}}"
 
-    def do_func(self, elm):
-        """
-        the Function-Apply object (Examples:sin cos)
-        """
-        c_dict = self.process_children_dict(elm)
-        func_name = c_dict.get("fName")
-        return func_name.replace(FUNC_PLACE, c_dict.get("e"))
 
-    def do_fname(self, elm):
-        """
-        the func name
-        """
-        latex_chars = []
-        # Word may split a single function name over several runs (e.g. on a
-        # formatting boundary), so join adjacent runs before looking it up.
-        name_parts = []
+def _limit_to_latex(element):
+    return _children_to_latex(element).replace("\\rightarrow", "\\to")
 
-        def flush_name():
-            if not name_parts:
-                return
-            name = BLANK.join(name_parts)
-            del name_parts[:]
-            latex_chars.append(FUNC.get(name) or r"\operatorname{%s}({fe})" % name)
 
-        for stag, t, e in self.process_children_list(elm):
-            if stag == "r":
-                name_parts.append(t)
-            else:
-                flush_name()
-                latex_chars.append(t)
-        flush_name()
-        t = BLANK.join(latex_chars)
-        return t if FUNC_PLACE in t else t + FUNC_PLACE  # do_func will replace this
+def _matrix_to_latex(element):
+    rows = [content for name, content in _convert_children(element) if name == "mr"]
+    return f"\\begin{{matrix}}{_LINE_BREAK.join(rows)}\\end{{matrix}}"
 
-    def do_groupchr(self, elm):
-        """
-        the Group-Character object
-        """
-        c_dict = self.process_children_dict(elm)
-        pr = c_dict["groupChrPr"]
-        latex_s = CHR_DEFAULT["GROUP_CHR_VAL"] if pr.chr is None else CHR.get(pr.chr)
-        if latex_s:
-            return pr.text + latex_s.format(c_dict["e"])
-        if not pr.chr:
-            return c_dict["e"]
-        # The arrow of a reaction with words above or below it.
-        return ("\\underset{{{0}}}{{{1}}}" if pr.pos == "top" else "\\overset{{{0}}}{{{1}}}").format(
-            c_dict["e"], TEXT_TAG.get(pr.chr, escape_latex(pr.chr)).strip())
 
-    def do_rad(self, elm):
-        """
-        the radical object
-        """
-        c_dict = self.process_children_dict(elm)
-        text = c_dict.get("e")
-        deg_text = c_dict.get("deg")
-        if deg_text:
-            return RAD.format(deg=deg_text, text=text)
+def _matrix_row_to_latex(element):
+    return "&".join(content for _, content in _convert_children(element, only=("e",)))
+
+
+def _big_operator_to_latex(element):
+    """A sum, product or integral with its limits."""
+    output = []
+    operator = ""
+    for _, content in _convert_children(element):
+        if isinstance(content, _Properties):
+            sign = content.get("chr")
+            operator = _BIG_OPERATORS.get(sign, sign)
         else:
-            return RAD_DEFAULT.format(text=text)
+            output.append(content)
+    return operator + "".join(output)
 
-    def do_eqarr(self, elm):
-        """
-        the Array object
-        """
-        return ARR.format(
-            text=BRK.join(
-                # An ampersand only lines the rows up; Word never shows it.
-                [t.replace("\\&", "") for stag, t, e in self.process_children_list(elm, include=("e",))]
-            )
-        )
 
-    def do_limlow(self, elm):
-        """
-        the Lower-Limit object
-        """
-        t_dict = self.process_children_dict(elm, include=("e", "lim"))
-        latex_s = LIM_FUNC.get(t_dict["e"], LIM_LOW)
-        return latex_s.format(lim=t_dict.get("lim"), text=t_dict["e"])
-
-    def do_limupp(self, elm):
-        """
-        the Upper-Limit object
-        """
-        t_dict = self.process_children_dict(elm, include=("e", "lim"))
-        return LIM_UPP.format(lim=t_dict.get("lim"), text=t_dict.get("e"))
-
-    def do_lim(self, elm):
-        """
-        the lower limit of the limLow object and the upper limit of the limUpp function
-        """
-        return self.process_children(elm).replace(LIM_TO[0], LIM_TO[1])
-
-    def do_m(self, elm):
-        """
-        the Matrix object
-        """
-        rows = []
-        for stag, t, e in self.process_children_list(elm):
-            if stag == "mPr":
-                pass
-            elif stag == "mr":
-                rows.append(t)
-        return M.format(text=BRK.join(rows))
-
-    def do_mr(self, elm):
-        """
-        a single row of the matrix m
-        """
-        return ALN.join(
-            [t for stag, t, e in self.process_children_list(elm, include=("e",))]
-        )
-
-    def do_nary(self, elm):
-        """
-        the n-ary object
-        """
-        res = []
-        bo = ""
-        for stag, t, e in self.process_children_list(elm):
-            if stag == "naryPr":
-                bo = get_char(t.chr, store=CHR_BO)
-            else:
-                res.append(t)
-        return bo + BLANK.join(res)
-
-    def do_r(self, elm):
-        """
-        Get text from 'r' element,And try convert them to latex symbols
-        @todo text style support , (sty)
-        @todo \text (latex pure text support)
-        """
-        _str = []
-        for s in BLANK.join(t.text or BLANK for t in elm.findall("./{0}t".format(OMML_NS))):
-            # s = s if isinstance(s,unicode) else unicode(s,'utf-8')
-            _str.append(self._t_dict.get(s, s))
-        return escape_latex(BLANK.join(_str))
-
-    tag2meth = {
-        "acc": do_acc,
-        "r": do_r,
-        "bar": do_bar,
-        "sub": do_sub,
-        "sup": do_sup,
-        "f": do_f,
-        "func": do_func,
-        "fName": do_fname,
-        "groupChr": do_groupchr,
-        "d": do_d,
-        "rad": do_rad,
-        "eqArr": do_eqarr,
-        "limLow": do_limlow,
-        "limUpp": do_limupp,
-        "lim": do_lim,
-        "m": do_m,
-        "mr": do_mr,
-        "nary": do_nary,
-        "sPre": do_spre,
-        "borderBox": do_borderbox,
-        "phant": do_phant,
-    }
+# Elements whose content is written as it is.
+_PLAIN_CONTAINERS = frozenset(("box", "sSub", "sSup", "sSubSup", "num", "den", "deg", "e"))
+_CONVERTERS = {
+    "acc": _accent_to_latex,
+    "bar": _bar_to_latex,
+    "borderBox": _framed_box_to_latex,
+    "d": _brackets_to_latex,
+    "eqArr": _equation_array_to_latex,
+    "f": _fraction_to_latex,
+    "fName": _function_name_to_latex,
+    "func": _function_to_latex,
+    "groupChr": _group_sign_to_latex,
+    "lim": _limit_to_latex,
+    "limLow": _limit_below_to_latex,
+    "limUpp": _limit_above_to_latex,
+    "m": _matrix_to_latex,
+    "mr": _matrix_row_to_latex,
+    "nary": _big_operator_to_latex,
+    "phant": _phantom_to_latex,
+    "r": _run_to_latex,
+    "rad": _root_to_latex,
+    "sPre": _scripts_before_to_latex,
+    "sub": _subscript_to_latex,
+    "sup": _superscript_to_latex,
+}

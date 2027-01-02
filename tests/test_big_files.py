@@ -108,8 +108,8 @@ def test_a_child_is_found_from_the_place_of_the_last_one():
 
 def test_end_tags_do_not_search_the_void_tags_before_them(monkeypatch):
     searched = []
-    original = fast_html_search._end_tag
-    monkeypatch.setattr(fast_html_search, "_end_tag", lambda *args: (searched.append(args[1]), original(*args)))
+    original = fast_html_search._original_handle_endtag
+    monkeypatch.setattr(fast_html_search, "_original_handle_endtag", lambda *args: (searched.append(args[1]), original(*args)))
     soup = BeautifulSoup("<p>a<br>b</br><img src='x'><b>c</b></p>" * 3, "html.parser")
     assert len(soup("p")) == 3 and set(searched) == {"br", "img"}
 

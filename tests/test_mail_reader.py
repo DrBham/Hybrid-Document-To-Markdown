@@ -7,7 +7,7 @@ import time
 import pytest
 
 from compound_file import compound_file
-from document_converter.converters.outlook_reader import rtf
+from document_converter.converters.outlook_reader import decompress_rtf
 from document_converter.core.models import UnsupportedSource
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
@@ -191,8 +191,8 @@ def test_outlook_message(convert):
 def test_compressed_rich_text():
     """The example of MS-OXRTFCP 3.1."""
     packed = bytes.fromhex("2d0000002b0000004c5a4675f1c5c7a703000a007263706731323542320af32068656c090020627705b06c647d0a800fa0")
-    assert rtf(packed) == rb"{\rtf1\ansi\ansicpg1252\pard hello world}" + b"\r\n"
-    assert rtf(packed[:30]).startswith(rb"{\rtf1") and rtf(b"") == b""
+    assert decompress_rtf(packed) == rb"{\rtf1\ansi\ansicpg1252\pard hello world}" + b"\r\n"
+    assert decompress_rtf(packed[:30]).startswith(rb"{\rtf1") and decompress_rtf(b"") == b""
 
 
 def test_winmail_dat(convert):
