@@ -25,11 +25,11 @@ from document_converter.core.models import (
     ConversionResult,
     FileConversionOutcome,
 )
-from document_converter.gui.app import collect_here
+from document_converter.gui.app import collect_garbage_in_this_thread
 from document_converter.gui import main_window
 from document_converter.gui.batch import choose_output_paths
-from document_converter.gui.file_intake import FILE_KINDS, PICTURES, find_documents, file_filters
-from document_converter.gui.main_window import LATER, MainWindow
+from document_converter.gui.file_intake import FILE_KINDS, PICTURE_FOLDER, find_documents, file_filters
+from document_converter.gui.main_window import BUSY_HINT, MainWindow
 from document_converter.gui.file_list import DONE_ROLE, REASON_ROLE, TOTAL_ROLE, STATUS_WORD_ROLE
 from document_converter.gui.messages import tooltip_html
 from document_converter.services.batch_converter import BatchConverter
@@ -39,7 +39,7 @@ from document_converter.services.machine import long_path
 @pytest.fixture(scope="module")
 def app():
     app = QApplication.instance() or QApplication([])
-    collect_here(app)
+    collect_garbage_in_this_thread(app)
     yield app
     gc.collect()
     gc.enable()
@@ -63,9 +63,9 @@ def asked(monkeypatch):
     questions, safe = _Questions(), []
     questions.on_enter = safe
 
-    def answer(_self, title, _text, *answers, enter=0):
+    def answer(_self, title, _text, *answers, default_answer=0):
         questions.append(title)
-        safe.append(answers[enter])
+        safe.append(answers[default_answer])
         return next(i for i, text in enumerate(answers)
                     if text in ("Clear the list", "Close without saving", "Stop and close", "Replace"))
 
@@ -163,9 +163,9 @@ def test_drag_events_accept_supported_local_file_and_show_feedback(window, tmp_p
     window.dragMoveEvent(move)
 
     assert enter.isAccepted() and move.isAccepted()
-    assert window.log.invitation.dragging and not window.log.invitation.isHidden()
+    assert window.list_panel.invitation.is_dragging and not window.list_panel.invitation.isHidden()
     window.dragLeaveEvent(None)
-    assert not window.log.invitation.dragging
+    assert not window.list_panel.invitation.is_dragging
 
 
 @pytest.mark.filterwarnings("ignore:Function.*QDrag.*deprecated:DeprecationWarning")
@@ -201,8 +201,8 @@ def test_drop_accepts_same_type_batch_and_reports_skipped_files(window, tmp_path
     window.dropEvent(drop_event(file_mime(first, second, unsupported)))
 
     assert window.list.topLevelItemCount() == 2
-    assert window.log.count.text() == "2 files, 14 B"
-    assert window.said == ("2 files to convert", "Added 2 files. Left out 1: 1 of other types (.exe).")
+    assert window.list_panel.count_label.text() == "2 files, 14 B"
+    assert window.shown_message == ("2 files to convert", "Added 2 files. Left out 1: 1 of other types (.exe).")
 
 
 def test_folders_and_mixed_files_go_into_one_list(window, tmp_path):
@@ -219,7 +219,7 @@ def test_folders_and_mixed_files_go_into_one_list(window, tmp_path):
 
     names = [window.list.topLevelItem(row).text(0) for row in range(window.list.topLevelItemCount())]
     assert names == ["A.docx", "b.pdf", "scan.rtf", "sheet.xlsx", "loose.csv"]
-    assert window.said[1] == (
+    assert window.shown_message[1] == (
         "Added 5 files. Left out 4: 1 of other types (.exe), 1 already in the list, "
         "1 temporary Office file, 1 hidden folder."
     )
@@ -233,7 +233,7 @@ def test_a_large_folder_comes_in_pieces_and_clear_stops_it(window, app, tmp_path
     monkeypatch.setattr(main_window, "monotonic", lambda: next(clock))  # time is up after every file
     window.add_files([tmp_path])
     assert window.list.topLevelItemCount() < 6
-    while window._incoming is not None:
+    while window._document_search is not None:
         app.processEvents()
     assert window.list.topLevelItemCount() == 6
 
@@ -241,19 +241,19 @@ def test_a_large_folder_comes_in_pieces_and_clear_stops_it(window, app, tmp_path
     window.add_files([tmp_path])
     window._clear_files()
     app.processEvents()
-    assert window.list.topLevelItemCount() == 0 and window._incoming is None
+    assert window.list.topLevelItemCount() == 0 and window._document_search is None
 
-    monkeypatch.setattr(main_window, "MOST_FILES", 4)
+    monkeypatch.setattr(main_window, "MAX_FILES", 4)
     window.add_files([tmp_path])
-    while window._incoming is not None:
+    while window._document_search is not None:
         app.processEvents()
     assert window.list.topLevelItemCount() == 4
-    assert "The list is full" in window.said[1]
+    assert "The list is full" in window.shown_message[1]
 
 
 def test_a_drop_without_documents_says_why(window, tmp_path):
     window.add_files(create_files(tmp_path, "tool.exe") + [tmp_path / "gone.pdf"])
-    assert "Left out 2: 1 of other types (.exe), 1 not found." in window.said[1]
+    assert "Left out 2: 1 of other types (.exe), 1 not found." in window.shown_message[1]
 
 
 def test_the_name_of_a_folder_leaves_room_for_what_was_left_out(window, tmp_path):
@@ -261,7 +261,7 @@ def test_the_name_of_a_folder_leaves_room_for_what_was_left_out(window, tmp_path
     folder.mkdir()
     create_files(folder, "a.pdf", "b.exe")
     window.add_files([folder])
-    assert window.said[1] == "Added 1 file from Laporan Keuan…agian Umum. Left out 1: 1 of other types (.exe)."
+    assert window.shown_message[1] == "Added 1 file from Laporan Keuan…agian Umum. Left out 1: 1 of other types (.exe)."
 
 
 def test_names_that_windows_tells_apart_stay_apart(window, tmp_path):
@@ -277,7 +277,7 @@ def test_add_files_accepts_same_extension_case_insensitively(
     window.add_files(files)
 
     assert window.list.topLevelItemCount() == 2
-    assert window.footer.next.text() == "Convert 2 files" and window.footer.next.isEnabled()
+    assert window.footer.next_button.text() == "Convert 2 files" and window.footer.next_button.isEnabled()
 
 
 def test_adding_files_prepares_their_parser_once_per_drop(window, tmp_path, prepared):
@@ -293,7 +293,7 @@ def test_conversion_worker_and_export_complete_real_txt_workflow(
 ):
     source = create_files(tmp_path, "notes.txt")[0]
     output_directory = tmp_path / "markdown-output"
-    window._output = output_directory
+    window._output_folder = output_directory
     window.add_files([source])
 
     window._start_conversion()
@@ -304,7 +304,7 @@ def test_conversion_worker_and_export_complete_real_txt_workflow(
 
     assert window._thread is None
     assert _statuses(window)[0] == "Converted"
-    assert window.result.text.toPlainText()
+    assert window.result.text_view.toPlainText()
 
     window._save_all()
 
@@ -348,16 +348,16 @@ def test_gui_remains_responsive_and_cancels_active_parser(window, app, tmp_path,
             app.processEvents()
             time.sleep(.01)
         assert ready.exists() and len(ticks) >= 3
-        assert window.footer.second.isEnabled()
-        window._started -= 1  # later than a double click
-        window.footer.second.click()
+        assert window.footer.second_button.isEnabled()
+        window._batch_start_time -= 1  # later than a double click
+        window.footer.second_button.click()
         deadline = time.monotonic() + 60
         while window._thread is not None and time.monotonic() < deadline:
             app.processEvents()
             time.sleep(.01)
         assert window._thread is None
-        assert window._step == "convert" and window.footer.next.isEnabled()
-        assert window.said == ("Stopped", "1 still waits and can be converted later.")
+        assert window._main_action == "convert" and window.footer.next_button.isEnabled()
+        assert window.shown_message == ("Stopped", "1 still waits and can be converted later.")
     finally:
         timer.stop()
         window._batch_converter.cancel()
@@ -388,7 +388,7 @@ def test_each_finished_file_updates_its_row_before_the_batch_ends(window, tmp_pa
 
     assert _statuses(window)[0] == "Converted"
     assert _statuses(window)[1] == "Converting"
-    assert window._unsaved() == 1
+    assert window._unsaved_count() == 1
 
 
 class _FailingExporter:
@@ -402,12 +402,12 @@ def test_failed_save_still_counts_as_converted(app, tmp_path):
         source = create_files(tmp_path, "report.txt")[0]
         window.add_files([source])
         window._conversion_finished(_converted_batch(source))
-        window._output = tmp_path / "out"
+        window._output_folder = tmp_path / "out"
 
         window._save_all()
 
         assert _statuses(window)[0] == "Not saved"
-        assert window.footer.next.text() == "Save 1 file"
+        assert window.footer.next_button.text() == "Save 1 file"
     finally:
         window.close()
         window.deleteLater()
@@ -428,11 +428,11 @@ def test_copy_turns_on_when_a_converted_row_is_selected_mid_batch(window, tmp_pa
     first, second = create_files(tmp_path, "one.txt", "two.txt")
     window.add_files([first, second])
     window._file_converted(_converted_batch(first).outcomes[0])
-    assert not window.result.copy_key.isEnabled()
+    assert not window.result.copy_button.isEnabled()
 
     window.list.setCurrentItem(window.list.topLevelItem(0))
 
-    assert window.result.copy_key.isEnabled()
+    assert window.result.copy_button.isEnabled()
 
 
 class _Service:
@@ -478,7 +478,7 @@ def served(app):
     widget = MainWindow(batch_converter=service)
 
     def convert():
-        widget.footer.next.click()
+        widget.footer.next_button.click()
         finish(widget, app)
 
     yield widget, service, convert
@@ -504,7 +504,7 @@ def test_a_stopped_batch_goes_on_with_the_rest(served, tmp_path):
     service.stop_after = 1
     convert()
     assert _statuses(window) == ["Converted", "Waiting", "Waiting"]
-    assert window.footer.next.text() == "Convert 2 files" and window.footer.second.text() == "Save 1"
+    assert window.footer.next_button.text() == "Convert 2 files" and window.footer.second_button.text() == "Save 1"
     service.stop_after = None
     convert()
     assert service.batches[-1] == ["two.txt", "three.txt"]
@@ -514,13 +514,13 @@ def test_a_stopped_batch_goes_on_with_the_rest(served, tmp_path):
 def test_what_is_left_out_while_files_convert_is_said_after_them(served, app, tmp_path):
     window, _service, convert = served
     window.add_files(create_files(tmp_path, "one.txt"))
-    window.footer.next.click()
+    window.footer.next_button.click()
     window.add_files(create_files(tmp_path, "two.txt", "tool.exe"))
     window.add_files([tmp_path / "two.txt"][:0])  # a later drop with nothing to say takes no news away
     finish(window, app)
-    assert window.said == ("1 file to convert", "Left out 1: 1 of other types (.exe).")
+    assert window.shown_message == ("1 file to convert", "Left out 1: 1 of other types (.exe).")
     convert()
-    assert window.said[0] == "2 files converted" and "Left out" not in window.said[1]
+    assert window.shown_message[0] == "2 files converted" and "Left out" not in window.shown_message[1]
 
 
 def test_a_batch_is_over_only_when_its_thread_has_ended(served, tmp_path, monkeypatch):
@@ -541,11 +541,11 @@ def test_a_batch_is_over_only_when_its_thread_has_ended(served, tmp_path, monkey
 def test_saving_again_writes_only_new_files_and_never_over_another_one(served, tmp_path, asked):
     window, _service, convert = served
     out = tmp_path / "out"
-    window._output = out
+    window._output_folder = out
     window.add_files(create_files(tmp_path, "report.txt"))
     convert()
     window._save_all()
-    assert window.footer.next.text() == "Open folder" and window.said[0] == "Quest complete"
+    assert window.footer.next_button.text() == "Open folder" and window.shown_message[0] == "Quest complete"
 
     window.add_files(create_files(tmp_path, "report.pdf"))
     convert()
@@ -555,7 +555,7 @@ def test_saving_again_writes_only_new_files_and_never_over_another_one(served, t
     assert (out / "report (pdf).md").read_text() == "# report.pdf"
 
     window._save_all()  # a double click on Save asks nothing
-    assert asked == [] and "Already saved" in window.said[1]
+    assert asked == [] and "Already saved" in window.shown_message[1]
     (out / "report.md").unlink()
     window._save_all()
     assert asked == [] and (out / "report.md").exists()
@@ -572,7 +572,7 @@ def test_unsaved_results_are_not_lost_without_a_question(served, tmp_path, asked
     assert asked == ["Clear the list?", "Save before closing?"]
     assert window.list.topLevelItemCount() == 1
 
-    window._output = tmp_path / "out"
+    window._output_folder = tmp_path / "out"
     window.show()
     monkeypatch.setattr(MainWindow, "_ask", lambda *_args, **_: 0)
     window.close()
@@ -591,7 +591,7 @@ def test_closing_while_files_convert_stops_them_and_closes(app, tmp_path, monkey
     window.add_files(create_files(tmp_path, "slow.txt", "slow too.txt"))
     window._start_conversion()
     assert not window.close()
-    assert window.isVisible() and window.footer.second.text() == "Stopping…" and window.said[0] == "Stopping"
+    assert window.isVisible() and window.footer.second_button.text() == "Stopping…" and window.shown_message[0] == "Stopping"
     finish(window, app)
     assert not window.isVisible()
     assert asked == ["Files are still converting"]
@@ -603,7 +603,7 @@ def test_a_second_click_on_x_while_results_are_saved_loses_nothing(served, tmp_p
     window.show()
     window.add_files(create_files(tmp_path, "one.txt", "two.txt"))
     convert()
-    window._output = tmp_path / "out"
+    window._output_folder = tmp_path / "out"
     answers, export = [2, 0], window._exporter.export
     monkeypatch.setattr(MainWindow, "_ask", lambda *_args, **_: answers.pop())
 
@@ -614,7 +614,7 @@ def test_a_second_click_on_x_while_results_are_saved_loses_nothing(served, tmp_p
     monkeypatch.setattr(window._exporter, "export", slow)
     window.close()
     QApplication.processEvents()
-    assert window.isVisible() and window._unsaved() == 1 and not answers
+    assert window.isVisible() and window._unsaved_count() == 1 and not answers
     monkeypatch.setattr(MainWindow, "_ask", lambda *_args, **_: 1)
 
 
@@ -628,7 +628,7 @@ def test_removing_asks_like_clearing_and_the_panel_removes_its_own_file(served, 
     window.list.selectAll()
     window._remove_selected()
     assert asked == ["Remove these files?"] and window.list.topLevelItemCount() == 3
-    window.result.remove.emit(str(paths[1].resolve()))
+    window.result.remove_requested.emit(str(paths[1].resolve()))
     assert [path.name for path in window._files] == ["one.txt", "three.txt"] and len(asked) == 1
 
 
@@ -640,20 +640,20 @@ def test_a_failed_second_conversion_keeps_the_first_result(served, tmp_path):
     key = window._path_key(source.resolve())
     first = window._outcomes[key]
     for error in ("The file is not there any more.", None):
-        window._earlier[key] = [(window._outcomes, first)]
+        window._previous_results[key] = [(window._outcomes, first)]
         window._outcomes.pop(key)
         outcome = FileConversionOutcome(source.resolve(), error=error or "Conversion cancelled")
         for _ in range(2):  # the row first, the batch again at its end
-            window._take_outcome(key, outcome)
+            window._store_outcome(key, outcome)
         assert window._outcomes[key] is first and _statuses(window) == ["Converted"]
 
 
 def test_a_locked_file_keeps_its_password_field_when_another_one_goes(window, tmp_path):
     locked, other = create_files(tmp_path, "locked.pdf", "other.txt")
     window.add_files([locked, other])
-    window._take_outcome(window._path_key(locked.resolve()), FileConversionOutcome(locked.resolve(), error="This PDF is password-protected."))
+    window._store_outcome(window._path_key(locked.resolve()), FileConversionOutcome(locked.resolve(), error="This PDF is password-protected."))
     item = window._items[window._path_key(locked.resolve())]
-    window.result.remove.emit(str(other.resolve()))
+    window.result.remove_requested.emit(str(other.resolve()))
     assert window.list.itemWidget(item, 0) is not None
 
 
@@ -662,7 +662,7 @@ def test_the_question_names_a_picture_folder_that_would_be_overwritten(window, t
     window.add_files([source])
     window._conversion_finished(_converted_batch(source))
     (tmp_path / "out" / "report_files").mkdir(parents=True)
-    window._output, window._beside, texts = tmp_path / "out", True, []
+    window._output_folder, window._pictures_beside, texts = tmp_path / "out", True, []
     monkeypatch.setattr(MainWindow, "_ask", lambda _self, _title, text, *answers, **_: texts.append(text) or len(answers) - 1)
     window._save_all()
     assert "report_files" in texts[0] and "report.md" not in texts[0]
@@ -670,12 +670,12 @@ def test_the_question_names_a_picture_folder_that_would_be_overwritten(window, t
 
 
 def test_the_counter_of_the_update_leaves_other_news_alone(window):
-    window._updater_said("Downloading", "1 of 48 MB", False)
-    window._updater_said("Downloading", "2 of 48 MB", False)
-    assert window.said[1] == "2 of 48 MB"
-    window._say(("1 file not saved", "The disk is full."), bad=True)
-    window._updater_said("Downloading", "3 of 48 MB", False)
-    assert window.said[0] == "1 file not saved"
+    window._show_updater_message("Downloading", "1 of 48 MB", False)
+    window._show_updater_message("Downloading", "2 of 48 MB", False)
+    assert window.shown_message[1] == "2 of 48 MB"
+    window.show_message(("1 file not saved", "The disk is full."), is_bad=True)
+    window._show_updater_message("Downloading", "3 of 48 MB", False)
+    assert window.shown_message[0] == "1 file not saved"
 
 
 def test_the_window_does_not_close_for_an_update_while_the_user_chooses_files(window, monkeypatch):
@@ -690,7 +690,7 @@ def test_the_window_does_not_close_for_an_update_while_the_user_chooses_files(wi
 def test_open_folder_does_not_start_a_program_with_the_name_of_the_folder(window, tmp_path, monkeypatch):
     opened = []
     monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()) or True)
-    window._saved["a"] = tmp_path / "a.md"
+    window._saved_paths["a"] = tmp_path / "a.md"
     window._open_output_folder()
     assert opened[0].endswith("/")
 
@@ -706,7 +706,7 @@ def test_folders_that_lead_back_and_pictures_of_results_are_left_out(tmp_path):
         _winapi.CreateJunction(str(tmp_path), str(tmp_path / name))
     left = Counter()
     found = [path.name for path in find_documents([tmp_path], left) if path]
-    assert found.count("a.txt") == 1 and "image1.png" not in found and left[PICTURES] == 1
+    assert found.count("a.txt") == 1 and "image1.png" not in found and left[PICTURE_FOLDER] == 1
 
 
 def test_a_document_behind_a_long_path_is_added(window, tmp_path):
@@ -746,7 +746,7 @@ def test_a_result_that_left_the_disk_can_be_made_again(window, tmp_path):
     window._conversion_finished(BatchConversionResult(
         ".txt", (FileConversionOutcome(source.resolve(), result=Gone(source.resolve(), "txt", "")),)))
     assert _statuses(window) == ["Failed"] and window.result.tabs.current == "happened"
-    assert window.footer.next.text() == "Try 1 again"
+    assert window.footer.next_button.text() == "Try 1 again"
 
 
 def test_a_busy_clipboard_is_not_reported_as_copied(window, tmp_path, monkeypatch):
@@ -757,8 +757,8 @@ def test_a_busy_clipboard_is_not_reported_as_copied(window, tmp_path, monkeypatc
     window._conversion_finished(_converted_batch(source))
     monkeypatch.setattr(QApplication, "clipboard", lambda: SimpleNamespace(
         setText=lambda _text: None, ownsClipboard=lambda: False, text=lambda: "something else"))
-    window.result.copy_key.click()
-    assert window.said[0] == "1 file converted" and "nothing was copied" in window.said[1]
+    window.result.copy_button.click()
+    assert window.shown_message[0] == "1 file converted" and "nothing was copied" in window.shown_message[1]
 
 
 def test_a_window_smaller_than_its_content_scrolls(window, app):
@@ -820,11 +820,11 @@ def test_a_double_click_on_convert_does_not_reach_cancel(window, app, tmp_path):
     go_on, stopped = Event(), []
     window._batch_converter.convert = lambda paths, **_: go_on.wait(10) and BatchConversionResult(".docx", ())
     window._batch_converter.cancel = lambda: stopped.append(True)
-    window.footer.next.click()
-    window.footer.second.click()  # it may be where Convert was
+    window.footer.next_button.click()
+    window.footer.second_button.click()  # it may be where Convert was
     assert not stopped
-    window._started -= 1
-    window.footer.second.click()
+    window._batch_start_time -= 1
+    window.footer.second_button.click()
     go_on.set()
     finish(window, app)
     assert stopped == [True]
@@ -836,11 +836,11 @@ def test_open_folder_shows_where_the_files_are_after_another_folder_was_chosen(w
                         lambda url: opened.append(Path(url.toLocalFile())) or True)
     window.add_files(create_files(tmp_path, "report.docx"))
     window._conversion_finished(_converted_batch(window._files[0]))
-    window._output = tmp_path / "first"
+    window._output_folder = tmp_path / "first"
     window._save_all()
-    window._output = tmp_path / "second"
+    window._output_folder = tmp_path / "second"
     window._open_output_folder()
-    assert opened == [tmp_path / "first"] and window.said[0] == "Quest complete"
+    assert opened == [tmp_path / "first"] and window.shown_message[0] == "Quest complete"
 
 
 def test_removing_the_failed_files_removes_their_message(window, tmp_path):
@@ -849,7 +849,7 @@ def test_removing_the_failed_files_removes_their_message(window, tmp_path):
     window._conversion_finished(BatchConversionResult(".docx", (_failed(bad), *_converted_batch(good).outcomes)))
     window.list.setCurrentItem(window.list.topLevelItem(0))
     window._remove_selected()
-    assert window.said[0] == "1 file converted" and window.log.failed_key.isHidden()
+    assert window.shown_message[0] == "1 file converted" and window.list_panel.show_failed_button.isHidden()
     assert [window.list.topLevelItem(0).text(0), window.list.topLevelItemCount()] == ["good.docx", 1]
 
 
@@ -857,7 +857,7 @@ def test_removing_half_of_a_large_list_does_not_freeze_the_window(window):
     for number in range(6_000):  # files on a disk would take longer than the test
         path = Path(f"C:/none/{number}.docx")
         item = QTreeWidgetItem([path.name])
-        window._set_state(item, "waiting", "Waiting")
+        window._set_item_state(item, "waiting", "Waiting")
         item.setData(0, Qt.ItemDataRole.UserRole, str(path))
         window._files.append(path)
         window._items[os.path.normcase(path)] = item
@@ -874,16 +874,16 @@ def test_removing_half_of_a_large_list_does_not_freeze_the_window(window):
 def test_a_failed_save_gives_one_piece_of_advice(window, tmp_path, monkeypatch):
     window.add_files(create_files(tmp_path, "report.docx"))
     window._conversion_finished(_converted_batch(window._files[0]))
-    window._output = tmp_path
+    window._output_folder = tmp_path
 
     def refuse(*_args, **_kwargs):
         raise PermissionError(13, "Permission denied")
     monkeypatch.setattr(window._exporter, "export", refuse)
     window._save_all()
-    assert window.said == ("1 file not saved", "Windows does not allow writing there. Choose another folder, then save again.")
+    assert window.shown_message == ("1 file not saved", "Windows does not allow writing there. Choose another folder, then save again.")
     assert window.list.topLevelItem(0).data(0, REASON_ROLE) == "Writing there is not allowed. Choose another folder."
-    assert window.strip._numbers == (1, 0, 1, 0, 0, 0)  # converted, and not failed as well
-    assert window.result._facts[-1] == ("Not saved", window.list.topLevelItem(0).data(0, REASON_ROLE))
+    assert window.strip._counts == (1, 0, 1, 0, 0, 0)  # converted, and not failed as well
+    assert window.result._details[-1] == ("Not saved", window.list.topLevelItem(0).data(0, REASON_ROLE))
 
 
 def test_an_old_file_that_another_program_holds_is_named_as_the_reason(served, tmp_path):
@@ -891,26 +891,26 @@ def test_an_old_file_that_another_program_holds_is_named_as_the_reason(served, t
     out = tmp_path / "out"
     out.mkdir()
     (out / "report.md").write_text("old", encoding="utf-8")
-    window._show_output_folder(out)
+    window._set_output_folder(out)
     window.add_files(create_files(tmp_path, "report.txt"))
     convert()
     with open(out / "report.md", encoding="utf-8") as held:
         window._save_all()
         assert held.read() == "old"
-    assert window.said == ("1 file not saved", "Windows blocks the old file. Close it in other programs, or choose another folder.")
+    assert window.shown_message == ("1 file not saved", "Windows blocks the old file. Close it in other programs, or choose another folder.")
     window._save_all()
-    assert window.said[0] == "Quest complete"
+    assert window.shown_message[0] == "Quest complete"
 
 
 def test_a_failed_save_holds_no_result_after_the_list_is_cleared(served, tmp_path, monkeypatch):
     window, _service, convert = served
-    window._show_output_folder(tmp_path / "out")
+    window._set_output_folder(tmp_path / "out")
     window.add_files(create_files(tmp_path, "report.txt"))
     convert()
     result = weakref.ref(next(iter(window._outcomes.values())).result)
     monkeypatch.setattr(os, "rename", lambda *_: os.replace(tmp_path / "gone", tmp_path / "x"))
     window._save_all()
-    assert window.said[0] == "1 file not saved"
+    assert window.shown_message[0] == "1 file not saved"
     # a large result is a file in TEMP that goes with the last use of it
     window._clear_files()
     assert result() is None
@@ -918,14 +918,14 @@ def test_a_failed_save_holds_no_result_after_the_list_is_cleared(served, tmp_pat
 
 def test_a_folder_that_cannot_be_made_is_no_complete_quest(served, tmp_path):
     window, _service, convert = served
-    window._show_output_folder(tmp_path / "out")
+    window._set_output_folder(tmp_path / "out")
     window.add_files(create_files(tmp_path, "report.txt"))
     convert()
     window._save_all()
-    assert window.said[0] == "Quest complete"
-    window._show_output_folder(tmp_path / "report.txt" / "out")  # a file is in the way
+    assert window.shown_message[0] == "Quest complete"
+    window._set_output_folder(tmp_path / "report.txt" / "out")  # a file is in the way
     window._save_all()
-    assert window.said[0] == "1 file not saved" and window._states["saved"] == 1
+    assert window.shown_message[0] == "1 file not saved" and window._state_counts["saved"] == 1
 
 
 def test_a_result_too_large_for_the_free_memory_is_kept_and_never_saved_empty(window, tmp_path):
@@ -941,8 +941,8 @@ def test_a_result_too_large_for_the_free_memory_is_kept_and_never_saved_empty(wi
     window.add_files(create_files(tmp_path, "large.docx"))
     result = Large()
     window._conversion_finished(BatchConversionResult(".docx", (FileConversionOutcome(window._files[0], result),)))
-    assert _statuses(window) == ["Converted"] and not window.result.copy_key.isEnabled()
-    window._output = tmp_path / "out"
+    assert _statuses(window) == ["Converted"] and not window.result.copy_button.isEnabled()
+    window._output_folder = tmp_path / "out"
     window._save_all()
     assert list((tmp_path / "out").iterdir()) == []
     result.room = True
@@ -955,11 +955,11 @@ def test_enter_never_answers_a_question_with_the_loss_of_files(window, tmp_path,
     window._conversion_finished(_converted_batch(window._files[0]))
     (tmp_path / "out").mkdir()
     (tmp_path / "out" / "report.md").write_text("mine")
-    window._output = tmp_path / "out"
+    window._output_folder = tmp_path / "out"
     window._save_all()
     window._outcomes[window._path_key(window._files[0])] = _converted_batch(window._files[0]).outcomes[0]
-    window._saved.clear()
-    window._show_state(window._path_key(window._files[0]))
+    window._saved_paths.clear()
+    window._refresh_row(window._path_key(window._files[0]))
     window._clear_files()
     assert asked == ["Files with these names exist", "Clear the list?"]
     assert asked.on_enter == ["Save only new names", "Go back"]
@@ -967,11 +967,11 @@ def test_enter_never_answers_a_question_with_the_loss_of_files(window, tmp_path,
 
 def test_the_empty_window_offers_the_first_step_only(window):
     assert not window.windowIcon().isNull() and window.acceptDrops()
-    assert window.said[0] == "Documents to Markdown"
-    assert window.footer.next.text() == "Convert" and not window.footer.next.isEnabled()
-    assert window.footer.next.toolTip() == "Add files first"
-    assert window.footer.second.isHidden() and window.log.foot.isHidden() and window.log.files_key.isHidden()
-    assert not window.log.invitation.isHidden()
+    assert window.shown_message[0] == "Documents to Markdown"
+    assert window.footer.next_button.text() == "Convert" and not window.footer.next_button.isEnabled()
+    assert window.footer.next_button.toolTip() == "Add files first"
+    assert window.footer.second_button.isHidden() and window.list_panel.bottom_bar.isHidden() and window.list_panel.files_button.isHidden()
+    assert not window.list_panel.invitation.isHidden()
 
 
 def test_every_format_is_in_one_kind_and_in_the_file_picker(window, tmp_path, monkeypatch):
@@ -981,11 +981,11 @@ def test_every_format_is_in_one_kind_and_in_the_file_picker(window, tmp_path, mo
     source = create_files(tmp_path, "notes.txt")[0]
     monkeypatch.setattr("document_converter.gui.main_window.QFileDialog.getOpenFileNames",
                         lambda *args, **kwargs: seen.append(args) or ([str(source)], ""))
-    window.log.menu.buttons[2].click()  # PDF
+    window.list_panel.kind_menu.buttons[2].click()  # PDF
     assert seen[0][4] == "PDF (*.pdf)" and seen[0][4] in seen[0][3]
     assert seen[0][3].startswith("All supported files (*.docx ")
     assert window.list.topLevelItemCount() == 1  # typed by name: it is a document, so it counts
-    window.log.files_key.click()
+    window.list_panel.files_button.click()
     assert seen[1][2] == str(tmp_path) and seen[1][4].startswith("All supported files")
 
 
@@ -993,40 +993,40 @@ def test_a_batch_from_files_to_saved_text(served, tmp_path):
     window, service, convert = served
     files = create_files(tmp_path, "one.txt", "bad.pdf", "two.txt", "bad too.docx")
     window.add_files(files)
-    assert window.said[0] == "4 files to convert" and window.footer.next.text() == "Convert 4 files"
+    assert window.shown_message[0] == "4 files to convert" and window.footer.next_button.text() == "Convert 4 files"
     convert()
 
     assert service.batches == [["one.txt", "bad.pdf", "two.txt", "bad too.docx"]]
     assert _statuses(window) == ["Converted", "Failed", "Converted", "Failed"]
-    assert window.said[0] == "2 converted, 2 failed"
-    assert (window.footer.next.text(), window.footer.second.text()) == ("Save 2 files", "Try 2 again")
+    assert window.shown_message[0] == "2 converted, 2 failed"
+    assert (window.footer.next_button.text(), window.footer.second_button.text()) == ("Save 2 files", "Try 2 again")
     for name in ("bad.pdf", "bad too.docx", "bad.pdf"):
-        window.log.failed_key.click()
+        window.list_panel.show_failed_button.click()
         assert window._shown_item().text(0) == name and window.result.tabs.current == "happened"
 
     kept = window._outcomes[window._path_key(files[0])]
-    window.footer.second.click()
+    window.footer.second_button.click()
     finish(window, QApplication.instance())
     assert service.batches[1:] == [["bad.pdf", "bad too.docx"]]
     assert window._outcomes[window._path_key(files[0])] is kept
 
     window.add_files(create_files(tmp_path, "three.txt"))
-    assert (window.footer.next.text(), window.footer.second.text()) == ("Convert 1 file", "Save 2")
-    window._output = tmp_path / "out"
+    assert (window.footer.next_button.text(), window.footer.second_button.text()) == ("Convert 1 file", "Save 2")
+    window._output_folder = tmp_path / "out"
     window._start_conversion()
     finish(window, QApplication.instance())
     assert service.batches[-1] == ["three.txt"]
-    window._next()
+    window._run_main_action()
     assert _statuses(window) == ["Saved", "Failed", "Saved", "Failed", "Saved"]
-    assert window.footer.second.text() == "Try 2 again"
+    assert window.footer.second_button.text() == "Try 2 again"
     window.list.clearSelection()
     for row in (1, 3):
         window.list.topLevelItem(row).setSelected(True)
     window._remove_selected()
-    assert (window.footer.next.text(), window.footer.second.text()) == ("Open folder", "New batch")
-    assert window.said == ("Quest complete", "3 files saved to out.")
-    window.footer.second.click()
-    assert window._files == [] and window.said[0] == "Documents to Markdown" and window.log.foot.isHidden()
+    assert (window.footer.next_button.text(), window.footer.second_button.text()) == ("Open folder", "New batch")
+    assert window.shown_message == ("Quest complete", "3 files saved to out.")
+    window.footer.second_button.click()
+    assert window._files == [] and window.shown_message[0] == "Documents to Markdown" and window.list_panel.bottom_bar.isHidden()
 
 
 def test_notes_lead_to_the_places_worth_a_look(window, tmp_path):
@@ -1038,9 +1038,9 @@ def test_notes_lead_to_the_places_worth_a_look(window, tmp_path):
     assert "not errors" in window.list.topLevelItem(1).toolTip(0)
     window.list.setCurrentItem(window.list.topLevelItem(0))
     for name in ("two.txt", "three.txt", "two.txt"):
-        window.strip.check_clicked.emit()
+        window.strip.to_check_clicked.emit()
         assert window._shown_item().text(0) == name and window.result.tabs.current == "check"
-    window._output = tmp_path / "out"
+    window._output_folder = tmp_path / "out"
     window._save_all()
     assert _statuses(window) == ["Saved", "Saved, 1 to check", "Saved, 2 to check"]
 
@@ -1056,16 +1056,16 @@ def test_the_row_and_the_strip_follow_the_pages_of_a_long_file(served, app, tmp_
 
     service.convert = convert
     window.add_files(create_files(tmp_path, "book.pdf"))
-    item, say = window.list.topLevelItem(0), window.strip.say
+    item, say = window.list.topLevelItem(0), window.strip.show_message
 
     def listen(*words, **how):
         seen.append((words[1], item.data(0, DONE_ROLE), item.data(0, TOTAL_ROLE)))
         say(*words, **how)
 
-    window.strip.say = listen
+    window.strip.show_message = listen
     window._start_conversion()
-    assert not window.footer.meter.isHidden() and window.footer.next.isHidden()
-    assert window.log.clear_key.toolTip() == LATER and not window.log.clear_key.isEnabled()
+    assert not window.footer.progress_meter.isHidden() and window.footer.next_button.isHidden()
+    assert window.list_panel.clear_button.toolTip() == BUSY_HINT and not window.list_panel.clear_button.isEnabled()
     finish(window, app)
     assert any(text.endswith(" 4 of 12") and numbers == [3, 12] for text, *numbers in seen)
     assert item.data(0, TOTAL_ROLE) == 0
@@ -1076,10 +1076,10 @@ def test_the_window_works_from_the_keyboard(served, app, tmp_path):
     window.show()
     window.activateWindow()
     app.processEvents()
-    assert window.focusWidget() is window.log.invitation.files_key
+    assert window.focusWidget() is window.list_panel.invitation.files_button
     window.add_files(create_files(tmp_path, "one.txt", "two.txt", "three.txt"))
-    window._output = tmp_path / "out"
-    assert window.focusWidget() is window.log.files_key
+    window._output_folder = tmp_path / "out"
+    assert window.focusWidget() is window.list_panel.files_button
 
     QTest.keyClick(window, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
     assert window.focusWidget() is window.list
@@ -1092,64 +1092,64 @@ def test_the_window_works_from_the_keyboard(served, app, tmp_path):
     assert [path.name for path in window._files] == ["one.txt", "three.txt"]
     assert window._shown_item().text(0) == "three.txt"
     QTest.keyClick(window.list, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
-    assert window.log.count.text() == "2 of 2 selected"
+    assert window.list_panel.count_label.text() == "2 of 2 selected"
     QTest.keyClick(window.list, Qt.Key.Key_Delete)
-    assert window._files == [] and window.focusWidget() is window.log.invitation.files_key
+    assert window._files == [] and window.focusWidget() is window.list_panel.invitation.files_button
 
 
 @pytest.mark.parametrize("files", [0, 2])
 def test_tab_goes_round_the_whole_window(window, app, tmp_path, files):
     window.show()
     window.add_files(create_files(tmp_path, *("a.txt", "b.txt")[:files]))
-    start = window.footer.update_key
+    start = window.footer.update_button
     start.setFocus()
     passed = []
     while start not in passed and len(passed) < 60:
         QTest.keyClick(window.focusWidget(), Qt.Key.Key_Tab)
         passed.append(window.focusWidget())
     assert passed[-1] is start and len(set(passed)) == len(passed)
-    assert (window.footer.next in passed) == bool(files)
+    assert (window.footer.next_button in passed) == bool(files)
 
 
 def test_after_saving_the_strip_says_so_and_the_keyboard_is_where_it_was(window, app, tmp_path):
     window.show()
     good, bad = create_files(tmp_path, "a.txt", "b.txt")
     window.add_files([good, bad])
-    window._output = tmp_path / "out"
+    window._output_folder = tmp_path / "out"
     window._conversion_finished(BatchConversionResult(".txt", (_converted_batch(good).outcomes[0], _failed(bad))))
-    assert window.said[0] == "1 converted, 1 failed"
-    window.footer.next.setFocus()
+    assert window.shown_message[0] == "1 converted, 1 failed"
+    window.footer.next_button.setFocus()
     window._save_all()
-    assert window.said[0] == "1 saved, 1 failed" and window.focusWidget() is window.footer.next
+    assert window.shown_message[0] == "1 saved, 1 failed" and window.focusWidget() is window.footer.next_button
 
 
 def test_a_file_at_work_shows_its_page_as_soon_as_it_is_selected(window, tmp_path):
     first, second = create_files(tmp_path, "a.pdf", "b.pdf")
     window.add_files([first, second])
     window._file_started(first)
-    window._show_progress(first, 3, 9)
+    window._show_file_progress(first, 3, 9)
     window.list.setCurrentItem(window.list.topLevelItem(0))
-    assert "Page 4 of 9" in window.result.page.accessibleName()
+    assert "Page 4 of 9" in window.result.message_page.accessibleName()
 
 
 def test_the_menu_of_kinds_works_from_the_keyboard(window, app):
     window.show()
-    window.log.menu.open_below(window.log)
+    window.list_panel.kind_menu.open_below(window.list_panel)
     app.processEvents()
     chosen = []
-    window.log.menu.chosen.disconnect()
-    window.log.menu.chosen.connect(chosen.append)
+    window.list_panel.kind_menu.chosen.disconnect()
+    window.list_panel.kind_menu.chosen.connect(chosen.append)
     for key in (Qt.Key.Key_Down, Qt.Key.Key_Right, Qt.Key.Key_Down, Qt.Key.Key_Return):
-        QTest.keyClick(window.log.menu.focusWidget(), key)
-    assert chosen == [FILE_KINDS.index(next(kind for kind in FILE_KINDS if kind[1] == "Web page")) + 1] and window.log.menu.isHidden()
+        QTest.keyClick(window.list_panel.kind_menu.focusWidget(), key)
+    assert chosen == [FILE_KINDS.index(next(kind for kind in FILE_KINDS if kind[1] == "Web page")) + 1] and window.list_panel.kind_menu.isHidden()
 
 
 @pytest.mark.parametrize("size, compact", [((1280, 820), False), ((1366, 689), False), ((1180, 620), False),
                                            ((1179, 700), True), ((1000, 530), True)])
 def test_every_part_fits_in_every_size(served, app, tmp_path, size, compact):
     window, _service, convert = served
-    window._output = Path("C:/a long folder/" + "x" * 90)
-    window._show_output_folder(window._output)
+    window._output_folder = Path("C:/a long folder/" + "x" * 90)
+    window._set_output_folder(window._output_folder)
     window.show()
     window.resize(*size)
     window.add_files(create_files(tmp_path, "x" * 100 + ".docx", *(f"bad {number}.docx" for number in range(120))))
@@ -1158,17 +1158,17 @@ def test_every_part_fits_in_every_size(served, app, tmp_path, size, compact):
     assert window.compact is compact and window.size() == QSize(*size)
     area = window.centralWidget()
     assert (area.horizontalScrollBar().maximum(), area.verticalScrollBar().maximum()) == (0, 0)
-    parts = (window.footer.update_key, window.footer.path, window.footer.change, window.footer.second, window.footer.next)
+    parts = (window.footer.update_button, window.footer.folder_label, window.footer.change_button, window.footer.second_button, window.footer.next_button)
     edges = [(part.geometry().left(), part.geometry().right()) for part in parts]
     assert all(before[1] < after[0] for before, after in zip(edges, edges[1:]))
-    assert window.footer.second.width() >= window.footer.second.sizeHint().width()
-    window.footer.show_step("Convert 10,000 files", "pen", "")
+    assert window.footer.second_button.width() >= window.footer.second_button.sizeHint().width()
+    window.footer.show_next_step("Convert 10,000 files", "pen", "")
     app.processEvents()
-    assert window.footer.next.width() >= window.footer.next.sizeHint().width() and area.horizontalScrollBar().maximum() == 0
+    assert window.footer.next_button.width() >= window.footer.next_button.sizeHint().width() and area.horizontalScrollBar().maximum() == 0
 
 
 def test_menus_do_not_put_light_text_on_a_light_system_theme(window):
-    menu = window.result.text.createStandardContextMenu()
+    menu = window.result.text_view.createStandardContextMenu()
     menu.resize(200, 200)
     assert menu.grab().toImage().pixelColor(195, 100).lightness() < 80
 
@@ -1177,24 +1177,24 @@ def test_pictures_go_inside_the_file_or_into_a_folder_beside_it(window, tmp_path
     dot = "data:image/png;base64,iVBORw0KGgo="
     text = f"![A plan][hybrid-media-1] and ![again][hybrid-media-1]\n\n`![x]({dot})`\n\n[hybrid-media-1]: {dot}\n"
     window.add_files(create_files(tmp_path, "my (report) é.txt", "plain.txt"))
-    window._output = out = tmp_path / "out"
+    window._output_folder = out = tmp_path / "out"
     with_picture, plain = window._files
     window._conversion_finished(BatchConversionResult(".txt", (
         _converted_batch(with_picture, text).outcomes[0], _converted_batch(plain).outcomes[0])))
     window._save_all()
     assert (out / "my (report) é.md").read_text("utf-8") == text
-    assert window.footer.next.text() == "Open folder"
+    assert window.footer.next_button.text() == "Open folder"
 
-    window.footer.places.buttons[1].click()
-    assert window.footer.pictures.accessibleName() == "Pictures: in a folder beside the file"
-    assert window.footer.next.text() == "Save 1 file"  # the other one has no pictures
+    window.footer.picture_menu.buttons[1].click()
+    assert window.footer.pictures_button.accessibleName() == "Pictures: in a folder beside the file"
+    assert window.footer.next_button.text() == "Save 1 file"  # the other one has no pictures
     window._save_all()
     assert asked == ["Files with these names exist"]
     link = "my%20%28report%29%20%C3%A9_files/image1.png"
     assert (out / "my (report) é.md").read_text("utf-8") == f"![A plan]({link}) and ![again]({link})\n\n`![x]({dot})`\n"
     assert (out / "my (report) é_files" / "image1.png").read_bytes() == b"\x89PNG\r\n\x1a\n"
-    assert window.said[1] == "2 files and 1 picture saved to out."
-    assert MainWindow()._beside  # the choice is remembered
+    assert window.shown_message[1] == "2 files and 1 picture saved to out."
+    assert MainWindow()._pictures_beside  # the choice is remembered
 
 
 def test_half_a_document_never_stays_in_a_folder(tmp_path):
@@ -1210,13 +1210,13 @@ def test_half_a_document_never_stays_in_a_folder(tmp_path):
 def test_another_output_folder_offers_to_save_there(window, tmp_path):
     window.add_files(create_files(tmp_path, "report.txt"))
     window._conversion_finished(_converted_batch(window._files[0]))
-    window._output = tmp_path / "one"
+    window._output_folder = tmp_path / "one"
     window._save_all()
-    window._show_output_folder(tmp_path / "two")
-    window._update()
-    assert window.footer.next.text() == "Save 1 file"
-    window._next()
-    assert (tmp_path / "two" / "report.md").exists() and window.footer.next.text() == "Open folder"
+    window._set_output_folder(tmp_path / "two")
+    window._refresh_controls()
+    assert window.footer.next_button.text() == "Save 1 file"
+    window._run_main_action()
+    assert (tmp_path / "two" / "report.md").exists() and window.footer.next_button.text() == "Open folder"
 
 
 def _locked_pdf(path: Path, password: str) -> None:
@@ -1275,15 +1275,15 @@ def test_a_locked_file_asks_for_its_password_and_forgets_it(window, app, tmp_pat
     window._batch_converter._process_converter.scratch_root = tmp_path / "work"
     window.show()
     window.add_files([tmp_path / name])
-    window._next()
+    window._run_main_action()
     finish(window, app)
     field = window.list.findChild(QLineEdit)
     assert _statuses(window) == ["Failed"] and field.isVisible()
-    assert window.footer.next.text() == "Enter password"
+    assert window.footer.next_button.text() == "Enter password"
     window._retry_failed()
     assert window._thread is None  # it would only ask again
     for password, right in (("wrong", False), ("s3cret", True)):
-        window._next()
+        window._run_main_action()
         field = window.focusWidget()
         assert isinstance(field, QLineEdit)
         QTest.keyClicks(field, password)
@@ -1294,7 +1294,7 @@ def test_a_locked_file_asks_for_its_password_and_forgets_it(window, app, tmp_pat
         outcome = window._outcomes[window._path_key(window._files[0])]
         assert password not in repr(outcome) and not window._batch_converter._passwords
     assert "The secret plan" in outcome.result.markdown
-    assert window.list.itemWidget(window.list.topLevelItem(0), 0) is None and window.footer.next.text() == "Save 1 file"
+    assert window.list.itemWidget(window.list.topLevelItem(0), 0) is None and window.footer.next_button.text() == "Save 1 file"
     assert not [path for path in (tmp_path / "work").rglob("*") if path.is_file()]
 
 
@@ -1304,7 +1304,7 @@ def test_only_a_lock_that_the_app_knows_has_a_password_field(window, tmp_path):
                         (PASSWORD_NEEDED_MESSAGE, True), (WRONG_PASSWORD_MESSAGE, True)):
         window._conversion_finished(BatchConversionResult(".docx", (_failed(window._files[0], words),)))
         assert (window.list.findChild(QLineEdit) is not None) == asks
-        assert window.footer.next.text() == ("Enter password" if asks else "Try 1 again")
+        assert window.footer.next_button.text() == ("Enter password" if asks else "Try 1 again")
 
 
 def test_python_clears_away_objects_only_in_the_thread_of_the_window(app):

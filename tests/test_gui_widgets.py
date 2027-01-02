@@ -14,7 +14,7 @@ from PySide6.QtGui import QFocusEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QTreeWidgetItem, QWidget
 
-from document_converter.gui.app import collect_here
+from document_converter.gui.app import collect_garbage_in_this_thread
 from document_converter.gui import animation, artwork, file_list
 from document_converter.gui.animation import animation_clock
 from document_converter.gui.widgets import PixelButton, ProgressMeter, FramedPanel, PixelTabs, InsetFrame
@@ -25,7 +25,7 @@ from document_converter.gui.theme import APP_STYLESHEET, load_theme_fonts
 @pytest.fixture(scope="module", autouse=True)
 def app():
     app = QApplication.instance() or QApplication([])
-    collect_here(app)
+    collect_garbage_in_this_thread(app)
     load_theme_fonts()
     yield app
     gc.collect()
@@ -36,11 +36,11 @@ def app():
 def lively():
     """Effects on, whatever Windows says; nothing may move after a test."""
     moving = animation_clock()
-    was, moving._calm = moving._calm, False
+    was, moving._is_motion_reduced = moving._is_motion_reduced, False
     yield moving
-    moving._steps.clear()
-    moving._wind()
-    moving._calm = was
+    moving._widget_by_step.clear()
+    moving._start_or_stop()
+    moving._is_motion_reduced = was
 
 
 @pytest.fixture
@@ -76,65 +76,65 @@ def fill(tree, *files):
 
 
 def test_every_picture_lies_inside_its_sheet():
-    for name, (file, x, y, width, height) in artwork._names().items():
-        sheet = artwork._file(file)
+    for name, (file, x, y, width, height) in artwork._load_picture_places().items():
+        sheet = artwork._load_sheet(file)
         assert not sheet.isNull() and sheet.rect().contains(x, y) and sheet.rect().contains(x + width - 1, y + height - 1), name
 
 
 def test_scene_shows_waiting_scrolls_finished_books_and_an_open_chest():
     desk = artwork.DeskScene(363, 50)
     assert ("desk_asleep", artwork.furniture_positions(363)["desk"], 7) in desk.layers()
-    desk.files, desk.waiting, desk.converted, desk.failed = 7, 2, 3, 1
+    desk.file_count, desk.waiting_count, desk.converted_count, desk.failed_count = 7, 2, 3, 1
     names = [name for name, _, _ in desk.layers()]
     assert (names.count("scroll"), names.count("book"), names.count("torn")) == (2, 3, 1) and "desk_ready" in names
-    desk.converted = 0
-    desk.saved(3)
+    desk.converted_count = 0
+    desk.show_saved_files(3)
     pictures_shown = 0
-    while desk.moving and pictures_shown < 40:
-        desk.tick()
+    while desk.is_moving and pictures_shown < 40:
+        desk.advance_frame()
         pictures_shown += 1
     assert pictures_shown == 14 and "chest3" in [name for name, _, _ in desk.layers()]
 
 
 def test_scene_repaints_only_what_changed():
     desk = artwork.DeskScene(363, 50)
-    desk.files, desk.busy = 3, True
+    desk.file_count, desk.is_busy = 3, True
     desk.refresh()
-    areas = [desk.tick() for _ in range(16)]
+    areas = [desk.advance_frame() for _ in range(16)]
     assert sum(not area.isEmpty() for area in areas) == 8  # the scribe moves in every second picture
     assert max(area.width() * area.height() for area in areas) < 600
 
 
 def test_calm_shows_the_end_at_once(lively):
-    desk = artwork.DeskScene(363, 50, calm=True)
-    desk.files = desk.converted = 2
-    desk.added()
-    desk.finished(True)
-    desk.saved(2)
-    assert not desk.moving and desk.lid == 3
+    desk = artwork.DeskScene(363, 50, is_motion_reduced=True)
+    desk.file_count = desk.converted_count = 2
+    desk.show_added_files()
+    desk.show_finished_file(True)
+    desk.show_saved_files(2)
+    assert not desk.is_moving and desk.lid_frame == 3
     strip = shown(StatusStrip(), 1248, 116)
-    lively._calm = True
-    strip.count(3, 0, 0, 0, 0, 3)
-    strip.say("Quest complete", "3 files saved to Notes.", ribbon=True)
-    assert strip._ribbon == 4 and not lively.running
+    lively._is_motion_reduced = True
+    strip.set_counts(3, 0, 0, 0, 0, 3)
+    strip.show_message("Quest complete", "3 files saved to Notes.", has_ribbon=True)
+    assert strip._ribbon_frame == 4 and not lively.is_running
     strip.close()
 
 
 def test_clock_runs_only_while_something_moves_and_is_in_sight(lively):
     strip = shown(StatusStrip(), 1248, 116)
-    strip.count(3, 3, 0, 0, 0, 0)
-    assert not lively.running
+    strip.set_counts(3, 3, 0, 0, 0, 0)
+    assert not lively.is_running
     strip.set_busy(True)
-    assert lively.running
+    assert lively.is_running
     strip.hide()
     QTest.qWait(20)
-    assert not lively.running
+    assert not lively.is_running
     strip.show()
     QTest.qWait(20)
-    assert lively.running
+    assert lively.is_running
     strip.set_busy(False)
     lively._tick()
-    assert not lively.running
+    assert not lively.is_running
     strip.close()
 
 
@@ -142,28 +142,28 @@ def test_strip_leads_to_failed_files_and_places_to_check():
     strip = shown(StatusStrip(), 1248, 116)
     heard = []
     strip.failed_clicked.connect(lambda: heard.append("failed"))
-    strip.check_clicked.connect(lambda: heard.append("check"))
-    strip.count(4, 0, 2, 0, 0, 2)
-    assert not strip._failed.isVisible() and not strip._check.isVisible()
-    strip.count(4, 0, 2, 1, 1, 1)
-    assert (strip._failed.text(), strip._check.text()) == ("1 failed", "1 to check")
-    QTest.mouseClick(strip._failed, Qt.MouseButton.LeftButton)
-    strip._check.setFocus()
-    QTest.keyClick(strip._check, Qt.Key.Key_Space)
+    strip.to_check_clicked.connect(lambda: heard.append("check"))
+    strip.set_counts(4, 0, 2, 0, 0, 2)
+    assert not strip._failed_button.isVisible() and not strip._to_check_button.isVisible()
+    strip.set_counts(4, 0, 2, 1, 1, 1)
+    assert (strip._failed_button.text(), strip._to_check_button.text()) == ("1 failed", "1 to check")
+    QTest.mouseClick(strip._failed_button, Qt.MouseButton.LeftButton)
+    strip._to_check_button.setFocus()
+    QTest.keyClick(strip._to_check_button, Qt.Key.Key_Space)
     assert heard == ["failed", "check"]
-    strip.say("3 converted, 1 failed", "Plan.pdf could not be read.", bad=True)
+    strip.show_message("3 converted, 1 failed", "Plan.pdf could not be read.", is_bad=True)
     assert strip.accessibleName() == "3 converted, 1 failed. Plan.pdf could not be read."
     strip.close()
 
 
 def test_a_sentence_too_long_for_the_strip_ends_visibly_and_is_whole_in_the_hint():
     strip = shown(StatusStrip(), 1248, 116)
-    strip.say("3 files to convert", "Added 3 files from Reports. Left out 3: 1 of other types, 1 temporary Office file, 1 hidden folder.")
-    lines = strip._shown.split("\n")
+    strip.show_message("3 files to convert", "Added 3 files from Reports. Left out 3: 1 of other types, 1 temporary Office file, 1 hidden folder.")
+    lines = strip._shown_sentence.split("\n")
     assert len(lines) == 2 and max(map(len, lines)) <= 47 and lines[1].endswith(" …")
     assert "1 hidden folder." in strip.toolTip()
-    strip.say("3 files to convert", "Added 3 files.")
-    assert strip._shown == "Added 3 files." and not strip.toolTip()
+    strip.show_message("3 files to convert", "Added 3 files.")
+    assert strip._shown_sentence == "Added 3 files." and not strip.toolTip()
     strip.close()
 
 
@@ -171,14 +171,14 @@ def test_thousands_of_files_stay_inside_a_small_strip():
     strip = StatusStrip()
     strip.set_compact(True)
     shown(strip, 984, 96)
-    strip.say("10,000 converted, 135 failed", "Text")
-    strip.count(10000, 0, 0, 0, 0, 10000)
+    strip.show_message("10,000 converted, 135 failed", "Text")
+    strip.set_counts(10000, 0, 0, 0, 0, 10000)
     image = strip.grab().toImage()
     light = {artwork.STRONG_TEXT.lower(), artwork.GOLD.lower()}
-    words, scene = strip._words(), strip._scene()
+    words, scene = strip._message_area(), strip._scene_area()
     beside = [x for x in range(words.right() - 3, scene.x()) for y in range(12, 50) if image.pixelColor(x, y).name() in light]
     assert not beside
-    x, y = strip._stations()[2]
+    x, y = strip._counter_positions()[2]
     assert x + 6 * 10 > scene.right() - 16  # the case is real: six small letters end at the edge, large ones would not fit
     strip.close()
 
@@ -188,7 +188,7 @@ def test_rows_show_state_reason_and_progress():
     items = fill(tree, ("a.pdf", "waiting"), ("b.docx", "failed", "", "Windows blocks this file."), ("c.png", "writing", "", "", 3, 4))
     heights = [tree.visualItemRect(item).height() for item in items]
     assert heights == [40, 70, 40]
-    seal, word = tree._columns(tree.visualItemRect(items[2]))
+    seal, word = tree._status_columns(tree.visualItemRect(items[2]))
     assert artwork.GOLD.lower() in colours(tree.viewport(), tree.visualItemRect(items[2]).adjusted(word, 0, 0, 0))
     items[1].setData(0, file_list.REASON_ROLE, "")
     items[1].setData(0, file_list.STATE_ROLE, "converted")
@@ -201,10 +201,10 @@ def test_word_of_a_row_leads_to_its_file():
     tree = shown(file_list.FileList(), 656, 464)
     items = fill(tree, ("a.pdf", "check", "2 to check"), ("b.pdf", "converted"))
     heard = []
-    tree.word_clicked.connect(heard.append)
+    tree.status_clicked.connect(heard.append)
     for item in items:
         rect = tree.visualItemRect(item)
-        QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(tree._columns(rect)[1] + 5, rect.y() + 20))
+        QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(tree._status_columns(rect)[1] + 5, rect.y() + 20))
     assert heard == [items[0]]
     tree.close()
 
@@ -213,14 +213,14 @@ def test_rows_stop_moving_when_they_are_done_or_gone(lively):
     tree = shown(file_list.FileList(), 656, 464)
     first, second = fill(tree, ("a.pdf", "writing"), ("b.pdf", "writing"))
     tree.mark_new([first])
-    assert lively.running
+    assert lively.is_running
     first.setData(0, file_list.STATE_ROLE, "converted")
-    tree.stamp(first)
-    assert tree._seal(id(first), "converted") == "row_converted_1"
+    tree.animate_status(first)
+    assert tree._status_picture(id(first), "converted") == "row_converted_1"
     tree.clear()
     del first, second
     lively._tick()
-    assert not lively.running
+    assert not lively.is_running
     tree.close()
 
 
@@ -229,7 +229,7 @@ def test_clock_stops_when_the_row_at_work_is_taken_away(lively):
     item, = fill(tree, ("a.pdf", "writing"))
     tree.takeTopLevelItem(0)
     lively._tick()
-    assert not lively.running and not tree._writing
+    assert not lively.is_running and not tree._converting_rows
     tree.close()
 
 
@@ -237,10 +237,10 @@ def test_key_that_is_off_says_why():
     window = shown(QWidget(), 300, 200)
     key = PixelButton("Remove", "trash", "small", window)
     key.setToolTip("Remove the selected files from the list")
-    key.set_off("Select a file in the list first.")
+    key.set_disabled_reason("Select a file in the list first.")
     key.show()
     assert not key.isEnabled() and key.toolTip() == "Select a file in the list first."
-    key.set_off("")
+    key.set_disabled_reason("")
     assert key.isEnabled() and key.toolTip() == "Remove the selected files from the list"
     window.close()
 
@@ -275,13 +275,13 @@ def test_tabs_work_with_mouse_and_arrows():
 
 def test_effects_follow_the_setting_of_windows(monkeypatch):
     for animates in (True, False):
-        monkeypatch.setattr(animation, "windows_animations_on", lambda: animates)
-        assert animation.AnimationClock().calm is not animates
+        monkeypatch.setattr(animation, "are_windows_animations_on", lambda: animates)
+        assert animation.AnimationClock().is_motion_reduced is not animates
 
 
 def test_frames_and_meter_paint_in_the_colours_of_the_design(lively):
     meter = ProgressMeter()
-    meter.set(1, 2, "1 of 2 done")
+    meter.set_progress(1, 2, "1 of 2 done")
     assert {artwork.GOLD.lower(), artwork.INSET_BACKGROUND} <= colours(shown(meter, 324, 52)) and meter.accessibleName() == "1 of 2 done, 50 percent"
     assert "#211f1c" in colours(shown(FramedPanel(), 100, 80)) and artwork.INSET_BACKGROUND in colours(shown(InsetFrame(), 100, 80))
 
@@ -291,25 +291,25 @@ def test_focus_ring_follows_the_keyboard_and_survives_another_window():
     for reason, visible in ((Qt.FocusReason.MouseFocusReason, False), (Qt.FocusReason.ActiveWindowFocusReason, False),
                             (Qt.FocusReason.TabFocusReason, True), (Qt.FocusReason.ActiveWindowFocusReason, True)):
         QApplication.sendEvent(key, QFocusEvent(QFocusEvent.Type.FocusIn, reason))
-        assert key._ring is visible
+        assert key._is_keyboard_focus is visible
     QApplication.sendEvent(key, QFocusEvent(QFocusEvent.Type.FocusIn, Qt.FocusReason.OtherFocusReason))
-    assert key._ring  # the window moved the focus after a key was pressed
+    assert key._is_keyboard_focus  # the window moved the focus after a key was pressed
     QTest.mouseClick(key, Qt.MouseButton.LeftButton)
     QApplication.sendEvent(key, QFocusEvent(QFocusEvent.Type.FocusIn, Qt.FocusReason.OtherFocusReason))
-    assert not key._ring
+    assert not key._is_keyboard_focus
     key.close()
 
 
 def test_long_word_of_a_saved_row_fits_the_small_window():
     tree = file_list.FileList()
-    assert tree._fitted("Saved, 2 to check") == "Saved, 2 to check"
+    assert tree._fit_status_text("Saved, 2 to check") == "Saved, 2 to check"
     tree.set_compact(True)
-    assert tree._fitted("Saved, 12 to check") == "Saved, check 12" and tree._fitted("2 to check") == "2 to check"
+    assert tree._fit_status_text("Saved, 12 to check") == "Saved, check 12" and tree._fit_status_text("2 to check") == "2 to check"
 
 
 def test_bar_gives_way_to_a_long_text():
     meter = ProgressMeter()
-    meter.set(1200, 2000, "1,200 of 2,000 saved")
+    meter.set_progress(1200, 2000, "1,200 of 2,000 saved")
     shown(meter, 292, 52)
     gold = [x for x in range(meter.width()) if meter.grab().toImage().pixelColor(x, 26).name() == artwork.GOLD.lower()]
     assert gold and min(gold) > 4 + 12 + 200
@@ -350,13 +350,13 @@ def test_saved_rows_follow_one_another(lively):
     items = fill(tree, ("a.pdf", "saved"), ("b.pdf", "saved", "Saved, 2 to check"), ("c.pdf", "saved"))
     lively._timer.stop()
     for item in items:
-        tree.stamp(item)
-    assert [tree._stamps[id(item)] for item in items] == [0, -1, -2]
+        tree.animate_status(item)
+    assert [tree._status_frames[id(item)] for item in items] == [0, -1, -2]
     seen = [tree.grab().toImage()]
     for _ in range(6):
-        tree._step()
+        tree._next_frame()
         seen.append(tree.grab().toImage())
-    assert not tree._stamps and all(one != other for one, other in zip(seen[:3], seen[1:4]))
+    assert not tree._status_frames and all(one != other for one, other in zip(seen[:3], seen[1:4]))
     tree.close()
 
 
@@ -365,7 +365,7 @@ def test_password_is_handed_on_once_and_not_kept(styled):
     first, locked = fill(tree, ("a.pdf", "converted"), ("Contract.pdf", "failed"))
     heard = []
     tree.password_given.connect(lambda item, typed: heard.append((item.text(0), typed)))
-    tree.lock(locked)
+    tree.show_password_field(locked)
     tree.setCurrentItem(locked)
     QTest.qWait(20)
     line = tree.itemWidget(locked, 0)
@@ -377,9 +377,9 @@ def test_password_is_handed_on_once_and_not_kept(styled):
     assert line.field.displayText() == "\u2022" * 8
     QTest.keyClick(line.field, Qt.Key.Key_Return)
     assert heard == [("Contract.pdf", "geheim 1")] and not line.field.text() and not line.field.isUndoAvailable()
-    tree.set_locks_off("Not while files convert.")
-    assert not line.field.isEnabled() and line.key.toolTip() == line.field.toolTip() == "Not while files convert."
-    tree.unlock(locked)
+    tree.set_password_fields_disabled("Not while files convert.")
+    assert not line.field.isEnabled() and line.unlock_button.toolTip() == line.field.toolTip() == "Not while files convert."
+    tree.hide_password_field(locked)
     QTest.qWait(20)
     assert tree.itemWidget(locked, 0) is None and tree.visualItemRect(locked).height() == 40
     tree.close()
@@ -396,7 +396,7 @@ from document_converter.gui.theme import load_theme_fonts
 
 app = QApplication([])
 load_theme_fonts()
-animation_clock()._calm = False
+animation_clock()._is_motion_reduced = False
 window = QWidget()
 window.setStyleSheet("background: #171614")
 window.resize(1600, 200)  # the offscreen screen hands out as many pixels as this, so the strip has to be smaller
@@ -406,10 +406,10 @@ strip.setGeometry(8, 8, 984, 96)
 window.show()
 QTest.qWaitForWindowExposed(window)
 animation_clock()._timer.setInterval(10 ** 6)
-strip.count(3, 3, 0, 0, 0, 0)
-strip.added()
-steps = {4: lambda: strip.set_busy(True), 5: strip.started, 9: lambda: (strip.count(3, 0, 3, 0, 0, 0), strip.finished(True)),
-         15: lambda: (strip.count(3, 0, 0, 0, 0, 3), strip.saved(3), strip.say("Quest complete", "Saved.", ribbon=True))}
+strip.set_counts(3, 3, 0, 0, 0, 0)
+strip.show_added_files()
+steps = {4: lambda: strip.set_busy(True), 5: strip.show_started_file, 9: lambda: (strip.set_counts(3, 0, 3, 0, 0, 0), strip.show_finished_file(True)),
+         15: lambda: (strip.set_counts(3, 0, 0, 0, 0, 3), strip.show_saved_files(3), strip.show_message("Quest complete", "Saved.", has_ribbon=True))}
 for picture in range(30):
     steps.get(picture, lambda: None)()
     animation_clock()._tick()

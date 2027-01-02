@@ -274,7 +274,7 @@ def key(tmp_path, monkeypatch):
     monkeypatch.setattr(update, "start_program", lambda *arguments: started.append(arguments))
     it = update_button.UpdateController(None, lambda *question: asked.append(question) or it.reply)
     it.reply, it.words, it.asked, it.started, it.temp, it.answers = 0, [], asked, started, temp, answers
-    it.said.connect(lambda *said: it.words.append(said))
+    it.message_changed.connect(lambda *said: it.words.append(said))
     real = it._run
 
     class Process:
@@ -285,7 +285,7 @@ def key(tmp_path, monkeypatch):
         if tool == "tar.exe":
             return real(tool, arguments, then)
         if "update.zip" in arguments:
-            (it._folder / "update.zip").write_bytes(answers[1])
+            (it._update_folder / "update.zip").write_bytes(answers[1])
         then(bool(answers), Process())
 
     def wait():
@@ -364,7 +364,7 @@ def test_window_asks_github_only_after_the_click(key, monkeypatch):
     window.show()
     QApplication.processEvents()
     assert not asked
-    window.footer.update_key.click()
+    window.footer.update_button.click()
     assert asked == [True]
     window.close()
 

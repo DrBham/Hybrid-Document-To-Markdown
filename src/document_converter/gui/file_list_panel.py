@@ -1,4 +1,4 @@
-"""The left panel: the list of files, the ways to fill it, and the invitation while it is empty."""
+"""The left panel: the list of files, the ways to fill it, and the invitation to add files while it is empty."""
 
 from __future__ import annotations
 
@@ -12,14 +12,19 @@ from .widgets import PixelButton, FramedPanel, InsetFrame
 from .file_list import FileList
 from .messages import shorten_middle
 
+ADD_FILES_HINT = "Add files (Ctrl+O)"
+ADD_FOLDER_HINT = "Add every document in a folder and its subfolders (Ctrl+Shift+O)"
+
 
 class ElidedLine(QWidget):
-    """One line of text that loses its middle when the room gets tight."""
+    """One line of text that loses its middle when the room gets tight. Big text never gives way."""
 
-    def __init__(self, text: str = "", colour: str = art.MUTED_TEXT, big: bool = False, parent: QWidget | None = None) -> None:
+    def __init__(self, text: str = "", colour: str = art.MUTED_TEXT, is_big: bool = False,
+                 parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._colour, self._big, self._text = colour, big, text
-        self.setFixedHeight(16 if big else 25)
+        self._colour, self._is_big, self._text = colour, is_big, text
+        self._letter_width = art.BIG_LETTER_WIDTH if is_big else art.LETTER_WIDTH
+        self.setFixedHeight(art.BIG_LINE_HEIGHT if is_big else art.LINE_HEIGHT)
 
     def text(self) -> str:
         return self._text
@@ -32,325 +37,392 @@ class ElidedLine(QWidget):
             self.update()
 
     def sizeHint(self) -> QSize:
-        return QSize(len(self._text) * (16 if self._big else 10), self.height())
+        return QSize(len(self._text) * self._letter_width, self.height())
 
     def minimumSizeHint(self) -> QSize:
-        return self.sizeHint() if self._big else QSize(min(self.sizeHint().width(), 120), self.height())
+        return self.sizeHint() if self._is_big else QSize(min(self.sizeHint().width(), 120), self.height())
 
     def paintEvent(self, event) -> None:
-        letters = self.width() // (16 if self._big else 10)
-        art.draw_text(QPainter(self), 0, 0, shorten_middle(self._text, letters), self._colour, self._big)
+        shown_text = shorten_middle(self._text, self.width() // self._letter_width)
+        art.draw_text(QPainter(self), 0, 0, shown_text, self._colour, self._is_big)
 
 
 class FileKindButton(QAbstractButton):
-    """Picture and name of one kind of file."""
+    """Picture and name of one kind of file; the picture alone in a small window."""
+
+    HEIGHT = 36
+    PICTURE_COLUMN_WIDTH = 28  # the picture stands in the middle of it
 
     def __init__(self, picture: str, name: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._picture, self.compact = picture, False
+        self._picture, self._is_compact = picture, False
         self.setText(name)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover)
 
     def sizeHint(self) -> QSize:
-        return QSize(36 if self.compact else 48 + 10 * len(self.text()), 36)
+        width = 36 if self._is_compact else 48 + art.LETTER_WIDTH * len(self.text())
+        return QSize(width, self.HEIGHT)
 
     minimumSizeHint = sizeHint
 
-    def set_compact(self, compact: bool) -> None:
-        self.compact = compact
+    def set_compact(self, is_compact: bool) -> None:
+        self._is_compact = is_compact
         self.updateGeometry()
 
     def keyPressEvent(self, event) -> None:
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.click()
         elif isinstance(self.parent(), PopupMenu) and event.key() != Qt.Key.Key_Space:
-            event.ignore()  # the menu knows its rows
+            event.ignore()  # the menu moves the focus with the arrow keys
         else:
             super().keyPressEvent(event)
 
-    def paint_back(self) -> None:
+    def paint_background(self) -> None:
         painter = QPainter(self)
         if self.underMouse() or self.hasFocus():
             painter.fillRect(self.rect(), QColor(art.HOVER_BACKGROUND))
         if self.hasFocus():
-            art.draw_focus_ring(painter, self.rect(), 2, art.STRONG_TEXT)
+            art.draw_frame(painter, self.rect(), 2, art.STRONG_TEXT)
 
     def paintEvent(self, event) -> None:
-        self.paint_back()
+        self.paint_background()
         painter = QPainter(self)
         picture = art.load_picture(self._picture)
-        art.draw_picture(painter, 4 + (28 - 2 * picture.width()) // 2, (36 - 2 * picture.height()) // 2, picture)
-        if not self.compact:
+        x = 4 + (self.PICTURE_COLUMN_WIDTH - art.SCALE * picture.width()) // 2
+        art.draw_picture(painter, x, (self.HEIGHT - art.SCALE * picture.height()) // 2, picture)
+        if not self._is_compact:
             art.draw_text(painter, 40, 5, self.text(), art.STRONG_TEXT if self.underMouse() else art.TEXT)
 
 
 class PopupMenu(QFrame):
-    """A small window with one or more keys to choose from; it closes on Esc and on a click beside it."""
+    """A small window with buttons to choose from; it closes on Esc and on a click beside it."""
 
-    chosen = Signal(int)
+    chosen = Signal(int)  # the index of the button
 
     def __init__(self, parent: QWidget, name: str) -> None:
         super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
         self.setAccessibleName(name)
         self.buttons: list[QAbstractButton] = []
 
-    def _choose(self, number: int) -> None:
+    def choose(self, index: int) -> None:
         self.close()
-        self.chosen.emit(number)
+        self.chosen.emit(index)
 
-    def _step(self, key: int, now: int) -> int | None:
-        return {Qt.Key.Key_Down: 1, Qt.Key.Key_Up: -1, Qt.Key.Key_Home: -now, Qt.Key.Key_End: 99}.get(key)
+    def _index_step(self, key: int, focused_index: int) -> int | None:
+        """How many buttons further a key moves the focus; None for a key that does not move it."""
+        to_the_end = 99  # more than there are buttons; keyPressEvent() stops at the last one
+        return {Qt.Key.Key_Down: 1, Qt.Key.Key_Up: -1, Qt.Key.Key_Home: -focused_index,
+                Qt.Key.Key_End: to_the_end}.get(key)
 
     def keyPressEvent(self, event) -> None:
-        now = next((place for place, button in enumerate(self.buttons) if button.hasFocus()), 0)
-        step = self._step(event.key(), now)
+        focused_index = next((index for index, button in enumerate(self.buttons) if button.hasFocus()), 0)
+        step = self._index_step(event.key(), focused_index)
         if step is None:
             super().keyPressEvent(event)
         else:
-            self.buttons[max(0, min(len(self.buttons) - 1, now + step))].setFocus()
+            last_index = len(self.buttons) - 1
+            self.buttons[max(0, min(last_index, focused_index + step))].setFocus()
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.fillRect(self.rect(), QColor(art.SURFACE))
-        art.draw_focus_ring(painter, self.rect(), 6, art.DARK_TEXT)
-        art.draw_focus_ring(painter, self.rect().adjusted(2, 2, -2, -2), 2, art.BORDER)
+        art.draw_frame(painter, self.rect(), 6, art.OUTLINE)
+        art.draw_frame(painter, self.rect().adjusted(2, 2, -2, -2), 2, art.BORDER)
 
 
 class FileKindMenu(PopupMenu):
-    """The menu beside Add files: 0 for all files, else the place in FILE_KINDS plus one."""
+    """The menu beside Add files. Button 0 is for all files; the others stand in three columns, as in FILE_KINDS."""
+
+    COLUMN_COUNT = 3
+    MARGIN = 12
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent, "Kinds of files")
         grid = QGridLayout(self)
-        grid.setContentsMargins(12, 12, 12, 12)
+        grid.setContentsMargins(self.MARGIN, self.MARGIN, self.MARGIN, self.MARGIN)
         grid.setHorizontalSpacing(2)
         grid.setVerticalSpacing(0)
-        self.buttons = [FileKindButton("icon_file@gold", "All supported files"),
-                        *(FileKindButton(f"kind_{picture}", name) for picture, name, _extensions in FILE_KINDS)]
-        grid.addWidget(self.buttons[0], 0, 0, 1, 3)
-        grid.setRowMinimumHeight(1, 10)
-        for place, button in enumerate(self.buttons):
-            if place:
-                grid.addWidget(button, 2 + (place - 1) // 3, (place - 1) % 3)
-            button.clicked.connect(lambda _checked=False, number=place: self._choose(number))
+        all_files_button = FileKindButton("icon_file@gold", "All supported files")
+        kind_buttons = [FileKindButton(f"kind_{picture}", name) for picture, name, _extensions in FILE_KINDS]
+        self.buttons = [all_files_button, *kind_buttons]
+        grid.addWidget(all_files_button, 0, 0, 1, self.COLUMN_COUNT)
+        grid.setRowMinimumHeight(1, 10)  # for the line between all files and the kinds
+        for place, button in enumerate(kind_buttons):
+            row, column = divmod(place, self.COLUMN_COUNT)
+            grid.addWidget(button, 2 + row, column)
+        for index, button in enumerate(self.buttons):
+            button.clicked.connect(lambda _checked=False, chosen_index=index: self.choose(chosen_index))
 
-    def open_below(self, key: QWidget) -> None:
+    def open_below(self, button: QWidget) -> None:
+        """Open below a button, but not closer than 8 px to the sides of the window."""
         self.adjustSize()
-        corner = key.mapToGlobal(QPoint(key.width() - 4, key.height()))
-        window = key.window()
-        left = max(window.mapToGlobal(QPoint(8, 0)).x(), corner.x() - self.width() + 186)
-        self.move(min(left, window.mapToGlobal(QPoint(window.width() - 8, 0)).x() - self.width()), corner.y())
+        corner = button.mapToGlobal(QPoint(button.width() - 4, button.height()))
+        window = button.window()
+        window_left = window.mapToGlobal(QPoint(8, 0)).x()
+        window_right = window.mapToGlobal(QPoint(window.width() - 8, 0)).x()
+        left = max(window_left, corner.x() - self.width() + 186)
+        self.move(min(left, window_right - self.width()), corner.y())
         self.show()
         self.buttons[0].setFocus()
 
-    def _step(self, key: int, now: int) -> int | None:
-        return {Qt.Key.Key_Right: 1, Qt.Key.Key_Left: -1, Qt.Key.Key_Down: 3 if now else 1,
-                Qt.Key.Key_Up: -3 if now > 3 else -now}.get(key, super()._step(key, now))
+    def _index_step(self, key: int, focused_index: int) -> int | None:
+        columns = self.COLUMN_COUNT
+        steps = {
+            Qt.Key.Key_Right: 1, Qt.Key.Key_Left: -1,
+            Qt.Key.Key_Down: columns if focused_index else 1,
+            Qt.Key.Key_Up: -columns if focused_index > columns else -focused_index,
+        }
+        return steps.get(key, super()._index_step(key, focused_index))
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
         painter = QPainter(self)
-        painter.fillRect(12, 12 + 36 + 4, self.width() - 24, 2, QColor(art.BORDER))
+        line_y = self.MARGIN + FileKindButton.HEIGHT + 4
+        painter.fillRect(self.MARGIN, line_y, self.width() - 2 * self.MARGIN, 2, QColor(art.BORDER))
 
 
 class EmptyListInvitation(QWidget):
     """What stands in the place of an empty list, and over the list while files are dragged in."""
 
-    kind_chosen = Signal(int)
+    kind_chosen = Signal(int)  # the place in FILE_KINDS plus one, as in FileKindMenu
+
+    BASKET_HEIGHT = 84
+    PICTURE_FROM_HEIGHT = 430  # below this height there is no room for the picture of the basket
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.dragging = False
+        self.is_dragging = False
         self.setAccessibleName("Drop files or folders here")
-        self.files_key = PixelButton("Add files", "file", "gold key")
-        self.files_key.setToolTip("Add files (Ctrl+O)")
-        self.folder_key = PixelButton("Add folder", "folder")
-        self.folder_key.setToolTip("Add every document in a folder and its subfolders (Ctrl+Shift+O)")
-        keys = QHBoxLayout()
-        keys.setSpacing(8)
-        keys.addStretch()
-        keys.addWidget(self.files_key)
-        keys.addWidget(self.folder_key)
-        keys.addStretch()
-        self._kinds = [FileKindButton(f"kind_{picture}", name) for picture, name, _extensions in FILE_KINDS]
-        for number, (button, (_picture, name, extensions)) in enumerate(zip(self._kinds, FILE_KINDS), 1):
-            button.setAccessibleName(f"Add {name} files")
-            button.setToolTip(f"Add {name} files only: {', '.join(extensions)}")
-            button.clicked.connect(lambda _checked=False, place=number: self.kind_chosen.emit(place))
-        self._grid = QGridLayout()
-        self._grid.setVerticalSpacing(0)
-        middle = QHBoxLayout()
-        middle.addStretch()
-        middle.addLayout(self._grid)
-        middle.addStretch()
-        self._page = QVBoxLayout(self)
-        self._page.addStretch()
-        self._page.addSpacing(0)
-        self._page.addLayout(keys)
-        self._page.addSpacing(0)
-        self._page.addLayout(middle)
-        self._page.addStretch()
-        self._keys = keys
+        self._buttons_layout = self._create_add_buttons()
+        self._kind_buttons = self._create_kind_buttons()
+        self._kinds_grid = QGridLayout()
+        self._kinds_grid.setVerticalSpacing(0)
+        kinds_layout = QHBoxLayout()
+        kinds_layout.addStretch()
+        kinds_layout.addLayout(self._kinds_grid)
+        kinds_layout.addStretch()
+        self._layout = QVBoxLayout(self)
+        self._layout.addStretch()
+        self._layout.addSpacing(0)  # _fit_spacing() makes room here for what paintEvent() draws
+        self._layout.addLayout(self._buttons_layout)
+        self._layout.addSpacing(0)  # and here
+        self._layout.addLayout(kinds_layout)
+        self._layout.addStretch()
         self.set_compact(False)
 
-    def set_compact(self, compact: bool) -> None:
-        """Pictures of the kinds without names in a small window."""
-        self._compact = compact
-        for place, button in enumerate(self._kinds):
-            button.set_compact(compact)
-            self._grid.addWidget(button, *divmod(place, 9 if compact else 3))
-        self._grid.setHorizontalSpacing(8 if compact else 10)
-        self._place()
+    def _create_add_buttons(self) -> QHBoxLayout:
+        self.files_button = PixelButton("Add files", "file", "gold normal")
+        self.files_button.setToolTip(ADD_FILES_HINT)
+        self.folder_button = PixelButton("Add folder", "folder")
+        self.folder_button.setToolTip(ADD_FOLDER_HINT)
+        layout = QHBoxLayout()
+        layout.setSpacing(8)
+        layout.addStretch()
+        layout.addWidget(self.files_button)
+        layout.addWidget(self.folder_button)
+        layout.addStretch()
+        return layout
 
-    def set_dragging(self, dragging: bool) -> None:
-        self.dragging = dragging
-        for widget in (self.files_key, self.folder_key, *self._kinds):
-            widget.setVisible(not dragging)
+    def _create_kind_buttons(self) -> list[FileKindButton]:
+        buttons = []
+        for number, (picture, name, extensions) in enumerate(FILE_KINDS, 1):
+            button = FileKindButton(f"kind_{picture}", name)
+            button.setAccessibleName(f"Add {name} files")
+            button.setToolTip(f"Add {name} files only: {', '.join(extensions)}")
+            button.clicked.connect(lambda _checked=False, kind_number=number: self.kind_chosen.emit(kind_number))
+            buttons.append(button)
+        return buttons
+
+    def set_compact(self, is_compact: bool) -> None:
+        """Pictures of the kinds without names in a small window."""
+        self._is_compact = is_compact
+        column_count = 9 if is_compact else 3
+        for place, button in enumerate(self._kind_buttons):
+            button.set_compact(is_compact)
+            row, column = divmod(place, column_count)
+            self._kinds_grid.addWidget(button, row, column)
+        self._kinds_grid.setHorizontalSpacing(8 if is_compact else 10)
+        self._fit_spacing()
+
+    def set_dragging(self, is_dragging: bool) -> None:
+        self.is_dragging = is_dragging
+        for button in (self.files_button, self.folder_button, *self._kind_buttons):
+            button.setVisible(not is_dragging)
         self.update()
 
-    def _place(self) -> None:
-        self._art = not self._compact and self.height() >= 430
-        self._page.setSpacing(0)
-        self._page.setContentsMargins(12, 12, 12, 12)
-        # above the keys: picture, headline; below: the line about the kinds
-        self._page.itemAt(1).spacerItem().changeSize(0, 127 if self._art else 23 if self._compact else 29)
-        self._page.itemAt(3).spacerItem().changeSize(0, 41 if self._compact else 53)
-        self._page.invalidate()
+    def _fit_spacing(self) -> None:
+        self._has_picture = not self._is_compact and self.height() >= self.PICTURE_FROM_HEIGHT
+        self._layout.setSpacing(0)
+        self._layout.setContentsMargins(12, 12, 12, 12)
+        # Above the buttons: picture and headline; below them: the line about the kinds.
+        space_above = 127 if self._has_picture else 23 if self._is_compact else 29
+        self._layout.itemAt(1).spacerItem().changeSize(0, space_above)
+        self._layout.itemAt(3).spacerItem().changeSize(0, 41 if self._is_compact else 53)
+        self._layout.invalidate()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        self._place()
+        self._fit_spacing()
 
     def paintEvent(self, event) -> None:
-        painter, area = QPainter(self), self.rect()
-        painter.fillRect(area, QColor("#2A2215" if self.dragging else art.INSET_BACKGROUND))
-        edge = QColor(art.GOLD if self.dragging else art.DROP_AREA_DASHES)
-        box = area.adjusted(8, 8, -8, -8)
-        for x in range(box.left(), box.right() - 2, 12):
-            width = min(8, box.right() + 1 - x)
-            painter.fillRect(x, box.top(), width, 2, edge)
-            painter.fillRect(x, box.bottom() - 1, width, 2, edge)
-        for y in range(box.top(), box.bottom() - 2, 12):
-            height = min(8, box.bottom() + 1 - y)
-            painter.fillRect(box.left(), y, 2, height, edge)
-            painter.fillRect(box.right() - 1, y, 2, height, edge)
-        if self.dragging:
-            top = (self.height() - 84 - 14 - 16 - 14 - 25) // 2
-            self._basket(painter, top, True)
-            self._words(painter, top + 84 + 14, "Let go to add them", art.STRONG_TEXT, True)
-            self._words(painter, top + 84 + 14 + 16 + 14, "Any mix of documents, and whole folders", art.TEXT)
-            return
-        keys = self._keys.geometry()
-        headline = keys.top() - (23 if self._compact else 29)
-        if self._art:
-            self._basket(painter, headline - 16 - 76, False)
-        self._words(painter, headline, "Drop files or folders here", art.STRONG_TEXT, True)
-        self._words(painter, keys.bottom() - 3 + (19 if self._compact else 25), "Or look for one kind only:", art.MUTED_TEXT)
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor("#2A2215" if self.is_dragging else art.INSET_BACKGROUND))
+        self._draw_dashed_border(painter)
+        if self.is_dragging:
+            self._paint_drop_text(painter)
+        else:
+            self._paint_invitation(painter)
 
-    def _words(self, painter: QPainter, y: int, text: str, colour: str, big: bool = False) -> None:
-        art.draw_text(painter, (self.width() - len(text) * (16 if big else 10)) // 2, y, text, colour, big)
+    def _draw_dashed_border(self, painter: QPainter) -> None:
+        colour = QColor(art.GOLD if self.is_dragging else art.DROP_AREA_DASHES)
+        dash_length, dash_distance = 8, 12
+        box = self.rect().adjusted(8, 8, -8, -8)
+        for x in range(box.left(), box.right() - 2, dash_distance):
+            width = min(dash_length, box.right() + 1 - x)
+            painter.fillRect(x, box.top(), width, 2, colour)
+            painter.fillRect(x, box.bottom() - 1, width, 2, colour)
+        for y in range(box.top(), box.bottom() - 2, dash_distance):
+            height = min(dash_length, box.bottom() + 1 - y)
+            painter.fillRect(box.left(), y, 2, height, colour)
+            painter.fillRect(box.right() - 1, y, 2, height, colour)
 
-    def _basket(self, painter: QPainter, y: int, up: bool) -> None:
-        x = self.width() // 2 - 28
-        for name, right, down in (("scroll", 11, 2 if up else 4), ("scroll", 3, 19), ("scroll", 18, 18), ("basket", 0, 28)):
-            art.draw_picture(painter, x + 2 * right, y + 2 * (down - 4), art.load_picture(name))
+    def _paint_drop_text(self, painter: QPainter) -> None:
+        """The basket with two lines below it, together in the middle."""
+        gap = 14
+        content_height = self.BASKET_HEIGHT + gap + art.BIG_LINE_HEIGHT + gap + art.LINE_HEIGHT
+        basket_y = (self.height() - content_height) // 2
+        headline_y = basket_y + self.BASKET_HEIGHT + gap
+        self._draw_basket(painter, basket_y, is_scroll_raised=True)
+        self._draw_centered_text(painter, headline_y, "Let go to add them", art.STRONG_TEXT, is_big=True)
+        self._draw_centered_text(painter, headline_y + art.BIG_LINE_HEIGHT + gap,
+                                 "Any mix of documents, and whole folders", art.TEXT)
+
+    def _paint_invitation(self, painter: QPainter) -> None:
+        buttons_area = self._buttons_layout.geometry()
+        headline_y = buttons_area.top() - (23 if self._is_compact else 29)
+        if self._has_picture:
+            self._draw_basket(painter, headline_y - 16 - 76, is_scroll_raised=False)
+        self._draw_centered_text(painter, headline_y, "Drop files or folders here", art.STRONG_TEXT, is_big=True)
+        kinds_line_y = buttons_area.bottom() - 3 + (19 if self._is_compact else 25)
+        self._draw_centered_text(painter, kinds_line_y, "Or look for one kind only:", art.MUTED_TEXT)
+
+    def _draw_centered_text(self, painter: QPainter, y: int, text: str, colour: str, is_big: bool = False) -> None:
+        text_width = len(text) * (art.BIG_LETTER_WIDTH if is_big else art.LETTER_WIDTH)
+        art.draw_text(painter, (self.width() - text_width) // 2, y, text, colour, is_big)
+
+    def _draw_basket(self, painter: QPainter, y: int, is_scroll_raised: bool) -> None:
+        """The basket with three scrolls; one of them stands higher while files are dragged."""
+        left = self.width() // 2 - 28
+        for name, offset_x, offset_y in (("scroll", 11, -2 if is_scroll_raised else 0), ("scroll", 3, 15),
+                                         ("scroll", 18, 14), ("basket", 0, 24)):
+            art.draw_picture(painter, left + art.SCALE * offset_x, y + art.SCALE * offset_y, art.load_picture(name))
 
 
 class FileListPanel(FramedPanel):
-    """Quest log: head with the ways to add files, the list, and its foot."""
+    """The ways to add files at the top, the list, and below it the count of files and what to do with them."""
 
-    kind_chosen = Signal(int)
+    kind_chosen = Signal(int)  # see FileKindMenu
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent, 0)
-        self.title = ElidedLine("Quest log", art.GOLD, big=True)
-        self.files_key = PixelButton("Add files", "file")
-        self.files_key.setToolTip("Add files (Ctrl+O)")
-        self.files_key.join(right=True)
-        self.kind_key = PixelButton("", "down")
-        self.kind_key.setAccessibleName("Add one kind of file")
-        self.kind_key.setToolTip("Show one kind of file only")
-        self.kind_key.join(left=True)
-        self.folder_key = PixelButton("Add folder", "folder")
-        self.folder_key.setToolTip("Add every document in a folder and its subfolders (Ctrl+Shift+O)")
-        self.menu = FileKindMenu(self)
-        self.menu.chosen.connect(self.kind_chosen)
-        self.kind_key.clicked.connect(lambda: self.menu.open_below(self.kind_key))
-        for key in (self.files_key, self.kind_key, self.folder_key):
-            key.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self._head = QHBoxLayout()
-        self._head.setSpacing(0)
-        self._head.addWidget(self.title)
-        self._head.addStretch()
-        self._head.addWidget(self.files_key)
-        self._head.addWidget(self.kind_key)
-        self._head.addSpacing(4)
-        self._head.addWidget(self.folder_key)
-
-        self.well = InsetFrame()
-        self.list = FileList()
-        self.list.setAccessibleName("Files to convert")
-        self.invitation = EmptyListInvitation(self.well)
-        self.invitation.kind_chosen.connect(self.kind_chosen)
-        inside = QVBoxLayout(self.well)
-        inside.setContentsMargins(0, 0, 0, 0)
-        inside.addWidget(self.list)
-        self.well.installEventFilter(self)
-        self._middle = QHBoxLayout()
-        self._middle.addWidget(self.well)
-
-        self.count = ElidedLine()
-        self.failed_key = PixelButton("Show failed", "next", "small")
-        self.failed_key.setToolTip("Go to the next file that failed and read why")
-        self.remove_key = PixelButton("Remove", "trash", "small")
-        self.remove_key.setToolTip("Remove the selected files from the list (Delete); the documents stay where they are")
-        self.clear_key = PixelButton("Clear all", "cross", "small")
-        self.clear_key.setToolTip("Empty the list; the documents stay where they are")
-        self.foot = QWidget()
-        self._foot = QHBoxLayout(self.foot)
-        self._foot.setSpacing(4)
-        self._foot.addWidget(self.count)
-        self._foot.addSpacing(6)
-        self._foot.addWidget(self.failed_key)
-        self._foot.addStretch()
-        self._foot.addWidget(self.remove_key)
-        self._foot.addWidget(self.clear_key)
-
-        page = QVBoxLayout(self)
-        page.setSpacing(0)
-        page.addLayout(self._head)
-        page.addLayout(self._middle, stretch=1)
-        page.addWidget(self.foot)
-        self._page = page
-        self.compact = False
+        self._top_layout = self._create_top_row()
+        self._list_layout = self._create_list_area()
+        self._bottom_layout = self._create_bottom_bar()
+        self._panel_layout = QVBoxLayout(self)
+        self._panel_layout.setSpacing(0)
+        self._panel_layout.addLayout(self._top_layout)
+        self._panel_layout.addLayout(self._list_layout, stretch=1)
+        self._panel_layout.addWidget(self.bottom_bar)
         self.set_compact(False)
         self.set_empty(True)
 
-    def set_compact(self, compact: bool) -> None:
-        self.compact, pad = compact, 8 if compact else 14
-        self._page.setContentsMargins(0, pad - 2, 0, pad - 2)
-        self._head.setContentsMargins(pad, 0, pad - 2, 4 if compact else 8)
-        self._middle.setContentsMargins(pad, 0, pad, 0)
-        self._foot.setContentsMargins(pad, 2 if compact else 6, pad - 2, 0)
-        self.invitation.set_compact(compact)
+    def _create_top_row(self) -> QHBoxLayout:
+        self.title = ElidedLine("Quest log", art.GOLD, is_big=True)
+        self.files_button = PixelButton("Add files", "file")
+        self.files_button.setToolTip(ADD_FILES_HINT)
+        self.files_button.join(right=True)
+        self.kind_button = PixelButton("", "down")
+        self.kind_button.setAccessibleName("Add one kind of file")
+        self.kind_button.setToolTip("Show one kind of file only")
+        self.kind_button.join(left=True)
+        self.folder_button = PixelButton("Add folder", "folder")
+        self.folder_button.setToolTip(ADD_FOLDER_HINT)
+        self.kind_menu = FileKindMenu(self)
+        self.kind_menu.chosen.connect(self.kind_chosen)
+        self.kind_button.clicked.connect(lambda: self.kind_menu.open_below(self.kind_button))
+        for button in (self.files_button, self.kind_button, self.folder_button):
+            button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        layout = QHBoxLayout()
+        layout.setSpacing(0)
+        layout.addWidget(self.title)
+        layout.addStretch()
+        layout.addWidget(self.files_button)
+        layout.addWidget(self.kind_button)
+        layout.addSpacing(4)
+        layout.addWidget(self.folder_button)
+        return layout
 
-    def set_empty(self, empty: bool) -> None:
-        self._empty = empty
-        for widget in (self.files_key, self.kind_key, self.folder_key):
-            widget.setVisible(not empty)
-        self._head.itemAt(1).spacerItem().changeSize(0, 44)  # the head keeps its height without keys
-        self._head.invalidate()
-        self.foot.setVisible(not empty)
-        self.list.setVisible(not empty)
-        self.invitation.setVisible(empty)
+    def _create_list_area(self) -> QHBoxLayout:
+        """The list and the invitation lie in the same frame; the invitation covers all of it, see eventFilter()."""
+        self.list_frame = InsetFrame()
+        self.list = FileList()
+        self.list.setAccessibleName("Files to convert")
+        self.invitation = EmptyListInvitation(self.list_frame)
+        self.invitation.kind_chosen.connect(self.kind_chosen)
+        frame_layout = QVBoxLayout(self.list_frame)
+        frame_layout.setContentsMargins(0, 0, 0, 0)
+        frame_layout.addWidget(self.list)
+        self.list_frame.installEventFilter(self)
+        layout = QHBoxLayout()
+        layout.addWidget(self.list_frame)
+        return layout
 
-    def set_dragging(self, dragging: bool) -> None:
-        self.invitation.set_dragging(dragging)
-        self.invitation.setVisible(dragging or self._empty)
+    def _create_bottom_bar(self) -> QHBoxLayout:
+        self.count_label = ElidedLine()
+        self.show_failed_button = PixelButton("Show failed", "next", "small")
+        self.show_failed_button.setToolTip("Go to the next file that failed and read why")
+        self.remove_button = PixelButton("Remove", "trash", "small")
+        self.remove_button.setToolTip(
+            "Remove the selected files from the list (Delete); the documents stay where they are")
+        self.clear_button = PixelButton("Clear all", "cross", "small")
+        self.clear_button.setToolTip("Empty the list; the documents stay where they are")
+        self.bottom_bar = QWidget()
+        layout = QHBoxLayout(self.bottom_bar)
+        layout.setSpacing(4)
+        layout.addWidget(self.count_label)
+        layout.addSpacing(6)
+        layout.addWidget(self.show_failed_button)
+        layout.addStretch()
+        layout.addWidget(self.remove_button)
+        layout.addWidget(self.clear_button)
+        return layout
+
+    def set_compact(self, is_compact: bool) -> None:
+        margin = 8 if is_compact else 14
+        self._panel_layout.setContentsMargins(0, margin - 2, 0, margin - 2)
+        self._top_layout.setContentsMargins(margin, 0, margin - 2, 4 if is_compact else 8)
+        self._list_layout.setContentsMargins(margin, 0, margin, 0)
+        self._bottom_layout.setContentsMargins(margin, 2 if is_compact else 6, margin - 2, 0)
+        self.invitation.set_compact(is_compact)
+
+    def set_empty(self, is_empty: bool) -> None:
+        """Show the invitation in the place of the list, or the list with its buttons."""
+        self._is_empty = is_empty
+        for button in (self.files_button, self.kind_button, self.folder_button):
+            button.setVisible(not is_empty)
+        self._top_layout.itemAt(1).spacerItem().changeSize(0, 44)  # the top keeps its height without buttons
+        self._top_layout.invalidate()
+        self.bottom_bar.setVisible(not is_empty)
+        self.list.setVisible(not is_empty)
+        self.invitation.setVisible(is_empty)
+
+    def set_dragging(self, is_dragging: bool) -> None:
+        self.invitation.set_dragging(is_dragging)
+        self.invitation.setVisible(is_dragging or self._is_empty)
         self.invitation.raise_()
 
     def eventFilter(self, watched, event) -> bool:
-        if watched is self.well and event.type() == QEvent.Type.Resize:
+        if watched is self.list_frame and event.type() == QEvent.Type.Resize:
             self.invitation.setGeometry(QRect(QPoint(2, 2), event.size() - QSize(4, 6)))
         return False

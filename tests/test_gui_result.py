@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QWidget
 from document_converter.converters.office_package import RIGHTS_MANAGED_MESSAGE, DAMAGED_MESSAGE, PASSWORD_NEEDED_MESSAGE, UNKNOWN_ENCRYPTION_MESSAGE
 from document_converter.converters.picture_converter import TOO_LARGE_MESSAGE as LARGE_PICTURE
 from document_converter.core.models import TOO_LARGE_MESSAGE, ConversionResult, FileConversionOutcome
-from document_converter.gui.app import collect_here
+from document_converter.gui.app import collect_garbage_in_this_thread
 from document_converter.gui import questions, result_panel, messages
 from document_converter.gui.widgets import PixelButton
 from document_converter.gui.theme import load_theme_fonts
@@ -31,7 +31,7 @@ PICTURE = "data:image/png;base64," + "A" * 4000
 @pytest.fixture(scope="module")
 def app():
     application = QApplication.instance() or QApplication([])
-    collect_here(application)
+    collect_garbage_in_this_thread(application)
     load_theme_fonts()
     yield application
     gc.collect()
@@ -61,11 +61,11 @@ def tabs(panel):
 
 
 def said(panel):
-    return " ".join(label.text() for label in panel.page.widget().findChildren(QLabel)).replace("\u200b", "")
+    return " ".join(label.text() for label in panel.message_page.widget().findChildren(QLabel)).replace("\u200b", "")
 
 
 def keys(panel):
-    return {key.text(): key for key in panel.page.widget().findChildren(PixelButton)}
+    return {key.text(): key for key in panel.message_page.widget().findChildren(PixelButton)}
 
 
 # ---- words
@@ -142,10 +142,10 @@ def test_a_folder_that_takes_nothing():
 
 
 def test_empty_and_nothing_selected(panel):
-    assert panel.name.shown() == "What you get" and "It looks like this:" in said(panel)
-    assert panel.copy_key.isHidden() and panel.tabs.isHidden()
+    assert panel.title_line.shown_text() == "What you get" and "It looks like this:" in said(panel)
+    assert panel.copy_button.isHidden() and panel.tabs.isHidden()
     panel.show_result(None, None, "waiting")
-    assert panel.name.shown() == "Result" and "Nothing is converted yet." in said(panel)
+    assert panel.title_line.shown_text() == "Result" and "Nothing is converted yet." in said(panel)
     panel.set_busy(True)
     assert "Press Convert" not in said(panel) and "when the file is done" in said(panel)
     panel.set_busy(False)
@@ -156,7 +156,7 @@ def test_empty_and_nothing_selected(panel):
 def test_a_file_that_waits_and_converts(panel):
     panel.show_result(REPORT, None, "waiting")
     assert tabs(panel) == ["Markdown", "Details"] and "Not converted yet." in said(panel)
-    assert not panel.copy_key.isEnabled() and "before this file is converted" in panel.copy_key.toolTip()
+    assert not panel.copy_button.isEnabled() and "before this file is converted" in panel.copy_button.toolTip()
     panel.show_result(REPORT, None, "writing")
     panel.set_progress(23, 48)
     assert "Page 24 of 48" in said(panel)
@@ -164,60 +164,60 @@ def test_a_file_that_waits_and_converts(panel):
 
 def test_a_converted_file(panel):
     panel.show_result(REPORT, good(), "converted", [("Status", "Converted")])
-    assert panel.stack.currentWidget() is panel.text and panel.text.toPlainText() == "# Title\n\nText"
-    assert panel.foot.text() == "3 lines, 14 characters"
-    assert panel.text_key.isHidden() and tabs(panel) == ["Markdown", "To check", "Details"]
-    panel.copy_key.click()
-    assert QApplication.clipboard().text() == "# Title\n\nText\n" and panel.copy_key.text() == "Copied"
+    assert panel.stack.currentWidget() is panel.text_view and panel.text_view.toPlainText() == "# Title\n\nText"
+    assert panel.size_label.text() == "3 lines, 14 characters"
+    assert panel.copy_text_button.isHidden() and tabs(panel) == ["Markdown", "To check", "Details"]
+    panel.copy_button.click()
+    assert QApplication.clipboard().text() == "# Title\n\nText\n" and panel.copy_button.text() == "Copied"
     panel.open_tab("details")
-    assert "Lines\t3" in panel.details_text.toPlainText()
+    assert "Lines\t3" in panel.details_view.toPlainText()
 
 
 def test_pictures_are_short_on_the_screen_whole_in_copy_and_gone_in_text_only(panel):
     markdown = f"# A\n\n![Map \\[1\\]][hybrid-media-1] ![other][x]\n\n<img alt=\"Plan\" src=\"{PICTURE}\">\n\n[hybrid-media-1]: {PICTURE}\n"
     panel.show_result(REPORT, good(markdown), "converted")
-    assert "A" * 100 not in panel.text.toPlainText() and not panel.text_key.isHidden()
-    panel.copy_key.click()
+    assert "A" * 100 not in panel.text_view.toPlainText() and not panel.copy_text_button.isHidden()
+    panel.copy_button.click()
     assert QApplication.clipboard().text() == markdown
-    panel.text_key.click()
+    panel.copy_text_button.click()
     assert QApplication.clipboard().text() == "# A\n\n[Picture: Map \\[1\\]] ![other][x]\n\n[Picture: Plan]\n"
 
 
 def test_text_without_pictures_never_becomes_a_link():
     evil = "(javascript:alert(1))"
     for picture in (f'<img alt="x" src="{PICTURE}">', f"![x]({PICTURE})"):
-        assert result_panel.without_pictures(picture + evil) == f"[Picture: x\\]{evil}"
-        assert result_panel.without_pictures(f"{picture}: https://a.b") == "[Picture: x\\]: https://a.b"
-        assert result_panel.without_pictures(f"{picture} (see)") == "[Picture: x] (see)"
-    assert result_panel.without_pictures(f'<img alt="x]{evil} [y" src="{PICTURE}">') == f"[Picture: x\\]{evil} \\[y]"
+        assert result_panel.replace_pictures_with_names(picture + evil) == f"[Picture: x\\]{evil}"
+        assert result_panel.replace_pictures_with_names(f"{picture}: https://a.b") == "[Picture: x\\]: https://a.b"
+        assert result_panel.replace_pictures_with_names(f"{picture} (see)") == "[Picture: x] (see)"
+    assert result_panel.replace_pictures_with_names(f'<img alt="x]{evil} [y" src="{PICTURE}">') == f"[Picture: x\\]{evil} \\[y]"
 
 
 def test_text_without_pictures_has_no_empty_section_of_pictures():
     section = "\n---\n\n# Embedded document images\n\n"
     source, data = "<!-- Source media: Embedded image: image1.png -->\n\n", f"[hybrid-media-1]: {PICTURE}\n"
-    assert result_panel.without_pictures(f"Text\n\n![Logo][hybrid-media-1]\n{section}{source}{data}") == "Text\n\n[Picture: Logo]\n"
-    assert result_panel.without_pictures(f"Text\n\n![Logo][hybrid-media-1]\n{section}{data}") == "Text\n\n[Picture: Logo]\n"
+    assert result_panel.replace_pictures_with_names(f"Text\n\n![Logo][hybrid-media-1]\n{section}{source}{data}") == "Text\n\n[Picture: Logo]\n"
+    assert result_panel.replace_pictures_with_names(f"Text\n\n![Logo][hybrid-media-1]\n{section}{data}") == "Text\n\n[Picture: Logo]\n"
     # A picture without a place in the text stands in that section and stays.
-    assert result_panel.without_pictures(f"Text\n{section}{source}![Logo][hybrid-media-1]\n\n{data}") == f"Text\n{section}{source}[Picture: Logo]\n"
+    assert result_panel.replace_pictures_with_names(f"Text\n{section}{source}![Logo][hybrid-media-1]\n\n{data}") == f"Text\n{section}{source}[Picture: Logo]\n"
 
 
 def test_text_without_pictures_is_quick_on_hostile_text():
     hostile = "![" * 200_000 + "<img " * 100_000 + "][" * 100_000
     started = time.process_time()
-    assert result_panel.without_pictures(hostile) == hostile
+    assert result_panel.replace_pictures_with_names(hostile) == hostile
     assert time.process_time() - started < 3
 
 
 def test_a_very_long_text_is_shortened_on_the_screen_only(panel):
     panel.show_result(REPORT, good("line\n" * 9000), "converted")
-    text = panel.text.toPlainText()
-    assert text.endswith(result_panel.SHORTENED) and text.count("\n") < 5010
-    assert panel.foot.text().startswith("9,000 lines")
+    text = panel.text_view.toPlainText()
+    assert text.endswith(result_panel.SHORTENED_NOTE) and text.count("\n") < 5010
+    assert panel.size_label.text().startswith("9,000 lines")
 
 
 def test_an_endless_word_does_not_freeze_the_window(panel):
     panel.show_result(REPORT, good("x" * 100_000 + " end " + "\u6f22" * 3000), "converted")
-    text = panel.text.toPlainText()
+    text = panel.text_view.toPlainText()
     assert len(text) < 5000 and "saved in full) end" in text and "\u6f22" * 3000 in text
 
 
@@ -230,13 +230,13 @@ def test_a_file_name_stays_one_line_that_reads_forwards():
 def test_thai_without_spaces_does_not_freeze_the_window(panel):
     paragraph = "\u0e01\u0e34\u0e19" * 900
     panel.show_result(REPORT, good(f"{paragraph}\n\n" + paragraph * 60), "converted")
-    text = panel.text.toPlainText()
+    text = panel.text_view.toPlainText()
     assert text.startswith(paragraph + "\n") and len(text) < 7000 and "saved in full" in text
 
 
 def test_a_file_without_text(panel):
     panel.show_result(REPORT, good("\n"), "converted")
-    assert result_panel.NO_TEXT in said(panel)
+    assert result_panel.NO_TEXT_MESSAGE in said(panel)
 
 
 def test_notes_are_text_and_never_html(panel):
@@ -244,17 +244,17 @@ def test_notes_are_text_and_never_html(panel):
     assert tabs(panel)[1] == "To check 2"
     panel.open_tab("check")
     assert "<b>One</b> Two" in said(panel)
-    assert all(label.textFormat() == Qt.TextFormat.PlainText for label in panel.page.widget().findChildren(QLabel))
+    assert all(label.textFormat() == Qt.TextFormat.PlainText for label in panel.message_page.widget().findChildren(QLabel))
 
 
 def test_the_next_file_to_check_keeps_the_tab(panel):
     noted = good(notes=["Look"], path=BUDGET)
     shown = []
-    panel.show_file.connect(lambda path: (shown.append(path), panel.show_result(BUDGET, noted, "check")))
+    panel.file_requested.connect(lambda path: (shown.append(path), panel.show_result(BUDGET, noted, "check")))
     panel.show_result(REPORT, good(), "converted")
     panel.open_tab("check")
     assert "Nothing to check in this file." in said(panel) and not keys(panel)
-    panel.set_to_check({BUDGET: 2})
+    panel.set_files_to_check({BUDGET: 2})
     assert "Budget 2026.xlsx has 2 places worth a look." in said(panel)
     keys(panel)["Show it"].click()
     assert shown == [str(BUDGET)] and panel.tabs.current == "check" and "Look" in said(panel)
@@ -262,10 +262,10 @@ def test_the_next_file_to_check_keeps_the_tab(panel):
 
 def test_a_failed_file(panel):
     asked = []
-    panel.retry.connect(asked.append)
-    panel.remove.connect(asked.append)
+    panel.retry_requested.connect(asked.append)
+    panel.remove_requested.connect(asked.append)
     panel.show_result(BUDGET, bad("PermissionError: [Errno 13]"), "failed")
-    assert tabs(panel) == ["What happened", "Details"] and panel.foot.isHidden()
+    assert tabs(panel) == ["What happened", "Details"] and panel.size_label.isHidden()
     assert "Close Budget 2026.xlsx in other programs, usually Excel." in said(panel)
     keys(panel)["Try again"].click()
     keys(panel)["Remove"].click()
@@ -273,7 +273,7 @@ def test_a_failed_file(panel):
     panel.set_busy(True)
     assert not keys(panel)["Try again"].isEnabled()
     panel.open_tab("details")
-    assert "PermissionError: [Errno 13]" in panel.details_text.toPlainText()
+    assert "PermissionError: [Errno 13]" in panel.details_view.toPlainText()
 
 
 @pytest.mark.parametrize("error, title", [
@@ -297,7 +297,7 @@ def test_a_result_that_cannot_be_read(app, problem, words):
 
     panel = result_panel.ResultPanel(read)
     panel.show_result(REPORT, good(), "converted")
-    assert words in said(panel) and not panel.copy_key.isEnabled()
+    assert words in said(panel) and not panel.copy_button.isEnabled()
     panel.deleteLater()
 
 
@@ -307,19 +307,19 @@ def test_small_window_and_long_names(panel):
     path = Path("C:/" + "n" * 150 + ".pdf")
     panel.show_result(path, good(f"![a][m]\n\n[m]: {PICTURE}\n", path=path), "converted")
     QApplication.processEvents()
-    assert panel.text_key.text() == "Text" and panel.name.shown().endswith(".pdf")
-    assert panel.name.geometry().right() < panel.copy_key.geometry().left() + 8
-    assert panel.text_key.geometry().right() <= panel.width() - 4 - 8
-    assert QFontMetrics(panel.text.font()).horizontalAdvance("files") == 50  # "fi" is two letters
+    assert panel.copy_text_button.text() == "Text" and panel.title_line.shown_text().endswith(".pdf")
+    assert panel.title_line.geometry().right() < panel.copy_button.geometry().left() + 8
+    assert panel.copy_text_button.geometry().right() <= panel.width() - 4 - 8
+    assert QFontMetrics(panel.text_view.font()).horizontalAdvance("files") == 50  # "fi" is two letters
 
 
 @pytest.mark.parametrize("reason, lit", [(Qt.FocusReason.TabFocusReason, True), (Qt.FocusReason.MouseFocusReason, False)])
 def test_the_keyboard_sees_that_it_is_in_the_reading_pane(panel, reason, lit):
     panel.show_result(REPORT, good(), "converted")
-    QApplication.sendEvent(panel.text, QFocusEvent(QEvent.Type.FocusIn, reason))
-    assert panel.well.lit is lit
-    QApplication.sendEvent(panel.text, QFocusEvent(QEvent.Type.FocusOut))
-    assert not panel.well.lit
+    QApplication.sendEvent(panel.text_view, QFocusEvent(QEvent.Type.FocusIn, reason))
+    assert panel.reading_pane.has_keyboard_focus is lit
+    QApplication.sendEvent(panel.text_view, QFocusEvent(QEvent.Type.FocusOut))
+    assert not panel.reading_pane.has_keyboard_focus
 
 
 # ---- questions
@@ -332,11 +332,11 @@ def test_the_harmless_answer_is_gold_and_has_the_focus(app):
     question = questions.QuestionDialog(window, "Clear the list?", "Lost <b>", ("Clear the list", "Go back"), 1)
     question.show()
     QApplication.processEvents()
-    assert question.keys[1].look == "gold answer" and question.focusWidget() is question.keys[1]
-    assert question.keys[1].x() > question.keys[0].x() and question.size() == window.size()
-    assert question.words.textFormat() == Qt.TextFormat.PlainText
+    assert question.buttons[1].look == "gold answer" and question.focusWidget() is question.buttons[1]
+    assert question.buttons[1].x() > question.buttons[0].x() and question.size() == window.size()
+    assert question.text_label.textFormat() == Qt.TextFormat.PlainText
     assert question.rect().contains(question.panel.geometry())
-    QTest.keyClick(question.keys[1], Qt.Key.Key_Return)
+    QTest.keyClick(question.buttons[1], Qt.Key.Key_Return)
     assert question.answer == 1 and not question.isVisible()
     window.close()
 

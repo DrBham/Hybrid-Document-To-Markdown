@@ -1,4 +1,4 @@
-"""Application entry point for the PySide6 desktop interface."""
+"""Start of the desktop app: makes the Qt application and its window, and says how an update ended."""
 
 import gc
 import sys
@@ -13,18 +13,41 @@ from .main_window import PREFERRED_SIZE, MainWindow
 from .theme import APP_LOGO_PATH
 
 
-def collect_here(app: QApplication) -> None:
-    """Let only this thread, the one of the window, clear away unused objects.
+def collect_garbage_in_this_thread(app: QApplication) -> None:
+    """Let only this thread, the one of the window, delete unused objects.
 
-    By itself, Python does that in whichever thread runs just then, and Qt crashes when it takes a part of the window along.
+    By itself, Python does that in whichever thread is running, and Qt crashes when another thread deletes a part of the
+    window.
     """
+    def collect_when_due() -> None:
+        if gc.get_count()[0] > gc.get_threshold()[0]:
+            gc.collect()
+
     gc.disable()
-    QTimer(app, interval=2000, timeout=lambda: gc.get_count()[0] > gc.get_threshold()[0] and gc.collect()).start()
+    QTimer(app, interval=2000, timeout=collect_when_due).start()
+
+
+def show_update_result(window: MainWindow) -> None:
+    """Say how an update ended, and delete its folder.
+
+    The program that installs an update starts the app again with one of two options and the folder of the update.
+    """
+    was_updated, has_failed = "--updated" in sys.argv, "--update-failed" in sys.argv
+    if was_updated or has_failed:
+        update_folder = sys.argv[-1]
+        # Five seconds later, for the program in that folder may still be ending.
+        QTimer.singleShot(5000, lambda: update.remove_update_folders(update_folder))
+    if was_updated:
+        window.show_message(("Updated", f"This is version {__version__} now."))
+    elif has_failed:
+        window.show_message(
+            ("Update failed",
+             "The app is unchanged. Close its other windows, make sure that the disk has space, and try again."),
+            is_bad=True)
 
 
 def main() -> int:
     """Create and run the desktop application."""
-
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("Hybrid Document to Markdown")
     app.setOrganizationName("DrBham")
@@ -32,18 +55,13 @@ def main() -> int:
     if APP_LOGO_PATH.exists():
         app.setWindowIcon(QIcon(str(APP_LOGO_PATH)))
 
-    collect_here(app)
+    collect_garbage_in_this_thread(app)
     window = MainWindow()
     if window.size() == PREFERRED_SIZE:
         window.show()
     else:
         window.showMaximized()  # a small screen has no room to spare
-    if {"--updated", "--update-failed"} & set(sys.argv):
-        QTimer.singleShot(5000, lambda: update.remove_update_folders(sys.argv[-1]))  # the program in that folder may still be ending
-    if "--updated" in sys.argv:
-        window._say(("Updated", f"This is version {__version__} now."))
-    elif "--update-failed" in sys.argv:
-        window._say(("Update failed", "The app is unchanged. Close its other windows, make sure that the disk has space, and try again."), bad=True)
+    show_update_result(window)
     return app.exec()
 
 
