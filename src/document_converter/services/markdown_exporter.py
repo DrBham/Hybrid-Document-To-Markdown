@@ -4,13 +4,15 @@ import os
 from pathlib import Path
 from secrets import token_hex
 
-from .machine import reachable
+from .machine import long_path
+
+_NO_SPACE_LEFT = 28  # errno.ENOSPC
 
 
 @contextmanager
-def new_file(output_path, overwrite=False):
+def create_new_file(output_path, overwrite=False):
     """A binary file that gets its name when it is complete; an OSError says what the user can do."""
-    target = reachable(output_path)
+    target = long_path(output_path)
     if target.exists() and not overwrite:
         raise FileExistsError(f"Output file already exists: {output_path}")
     # Not tempfile: in a folder without write permission it tries two billion names.
@@ -23,13 +25,14 @@ def new_file(output_path, overwrite=False):
         if overwrite:
             os.replace(temporary, target)
         elif os.name == "nt":
-            os.rename(temporary, target)  # fails when the name is taken, and needs no hard links as USB drives lack them
+            # Fails when the name is taken, and works on USB drives, which have no hard links.
+            os.rename(temporary, target)
         else:
             os.link(temporary, target)
     except FileExistsError:
         raise
     except OSError as exc:
-        if exc.errno == 28:  # ENOSPC
+        if exc.errno == _NO_SPACE_LEFT:
             message = "The disk is full. Free some space there or choose another folder."
         elif isinstance(exc, PermissionError):
             message = ("Windows does not allow to write this file. Close it in other programs, or choose a folder of "
@@ -60,7 +63,7 @@ class MarkdownExporter:
                 "Output file must have a .md extension"
             )
 
-        with new_file(output_path, overwrite) as file:
+        with create_new_file(output_path, overwrite) as file:
             file.write(markdown.encode("utf-8"))
 
         return output_path

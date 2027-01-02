@@ -9,12 +9,12 @@ import io
 import re
 from collections import Counter
 
-from ..core.serialization import fenced, table
+from ..core.markdown_escaping import code_fence, pipe_table
 
 _FENCE = re.compile(r"^ {0,3}(?:```|~~~)", re.M)
 _MARKDOWN = re.compile(r"^#{1,6} .*\n(?:.*\n)*?#{1,6} |\]\([^\s()]+\)|^\|?(?: *:?-{3,}:? *\|)+", re.M)
 _CODE_LINE = re.compile(r"[;{}]\s*$|^\s*(?://|/\*|\*/|#include|#define|import \w|from \w+ import|def \w+\(|return\b|end\s*$)|\w\(.*\)\s*[:{]\s*$")
-_RULE = re.compile(r"^(?=.*[-=_*+~]{3})[\s\-=_*+|.~]*$")
+HORIZONTAL_RULE_PATTERN = re.compile(r"^(?=.*[-=_*+~]{3})[\s\-=_*+|.~]*$")
 _SETTING = re.compile(r"^\s*[\w.\[\]-]{1,60}\s*[<>~!]?=")
 _ART = re.compile("[\u2500-\u259f]|^\\s*[+|].*[+|]\\s*$")
 _ITEM = re.compile(r"^(?:[\u2022\u00b7\u25aa\u25e6\u2023]\s*|(?:[-*+]|\(?(?:\d{1,3}|[A-Za-z]|[ivxIVX]{1,5})[.)])\s+)(?=\S)")
@@ -24,7 +24,7 @@ _REFERS = re.compile(r"\b(?:ayat|huruf|angka|nomor|butir|pasal|paragraph|section
 _FIELD = re.compile(r"^\s*[\w ()/.-]{1,40}:(?:\s|$)")
 
 
-def readable(text: str) -> str:
+def to_readable_markdown(text: str) -> str:
     """Return ``text`` with its paragraphs, line breaks and column layouts made visible to Markdown."""
     text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\f", "\n\n")
     if _FENCE.search(text):
@@ -32,20 +32,20 @@ def readable(text: str) -> str:
     lines = [line.rstrip() for line in text.split("\n")]
     filled = [line for line in lines if line]
     if len(filled) >= 5 and sum(bool(_CODE_LINE.search(_ends(line))) for line in filled) > len(filled) * 0.3:
-        return fenced(text.strip("\n"))
+        return code_fence(text.strip("\n"))
     settings = sum(bool(_SETTING.match(line)) for line in filled)
     if settings > 1 and all(_SETTING.match(line) or line.lstrip()[:1] in "#;[" for line in filled):
-        return fenced(text.strip("\n"))  # a file of settings: "#" starts a comment there
+        return code_fence(text.strip("\n"))  # a file of settings: "#" starts a comment there
     if _MARKDOWN.search(text):
         return text
-    width = _wrap_width(filled)
+    width = editor_wrap_width(filled)
     output, start = [], 0
-    for first, last, kind in _layouts(lines) + [(len(lines), len(lines), "")]:
+    for first, last, kind in find_layout_blocks(lines) + [(len(lines), len(lines), "")]:
         output.extend(_paragraphs(lines[start:first], width))
         if kind == "table":
-            output.append(table([[_unquoted(cell) for cell in line.split("\t")] for line in lines[first:last]]).rstrip("\n"))
+            output.append(pipe_table([[remove_quotes(cell) for cell in line.split("\t")] for line in lines[first:last]]).rstrip("\n"))
         elif kind:
-            output.append(fenced("\n".join(lines[first:last])).rstrip("\n"))
+            output.append(code_fence("\n".join(lines[first:last])).rstrip("\n"))
         start = last
     return "\n\n".join(output) + "\n" if output else ""
 
@@ -55,11 +55,11 @@ def _ends(line):
     return line if len(line) < 1000 else line[:500] + line[-500:]
 
 
-def _unquoted(cell):
+def remove_quotes(cell):
     return cell[1:-1].replace('""', '"') if len(cell) > 1 and cell[0] == cell[-1] == '"' else cell
 
 
-def delimiter(text: str) -> str | None:
+def find_table_delimiter(text: str) -> str | None:
     """The character that makes the whole text one table: a spreadsheet saved as text."""
     sample = text[:200_000]
     if len(sample) < len(text):
@@ -77,7 +77,7 @@ def delimiter(text: str) -> str | None:
     return None
 
 
-def _wrap_width(lines):
+def editor_wrap_width(lines):
     """The column at which the author's editor wrapped lines; 0 when every line is a paragraph."""
     lengths = sorted(len(line) for line in lines)
     width = lengths[len(lengths) * 9 // 10] if lengths else 0
@@ -121,7 +121,7 @@ def _outline(lines, index):
     return end if prose < len(run) / 2 or sum(bool(_FIELD.match(line)) for line in run) >= len(run) / 4 else index
 
 
-def _layouts(lines):
+def find_layout_blocks(lines):
     """Parts that are not paragraphs, as ``(first, after last, "table" or "fence")``."""
     edges = [_edges(line) for line in lines]
     blocks, index = [], 0
@@ -143,7 +143,7 @@ def _layouts(lines):
             if (edges[cursor] & open_edges) or (_ART.search(line) and _ART.search(lines[last])):
                 rows, last, skipped, shared = rows + 1, cursor, 0, len(edges[cursor] & open_edges)
                 open_edges = edges[cursor]
-            elif _RULE.match(line) and line:
+            elif HORIZONTAL_RULE_PATTERN.match(line) and line:
                 last = cursor
             elif len(line) > 70 and not edges[cursor]:
                 break  # a line of prose
@@ -152,7 +152,7 @@ def _layouts(lines):
             cursor += 1
         if rows >= 3 or rows == 2 and shared >= 2:
             floor = blocks[-1][1] if blocks else 0
-            while index > floor and lines[index - 1] and (edges[index - 1] or _RULE.match(lines[index - 1])):
+            while index > floor and lines[index - 1] and (edges[index - 1] or HORIZONTAL_RULE_PATTERN.match(lines[index - 1])):
                 index -= 1
             blocks.append((index, last + 1, "fence"))
             index = last + 1
@@ -173,23 +173,23 @@ def _paragraphs(lines, width):
     for block in blocks:
         indent = min(map(_indent, block))
         item = _ITEM.match(block[0].lstrip())
-        if not item and indent >= 4 and _is_code(block):
+        if not item and indent >= 4 and is_code_block(block):
             output.append("\n".join(block))
             continue
         inside = 0 if item or indent < max(margin, 2) else margin
-        output.append("\n".join((" " * inside + line).rstrip(" ") + "  " * line.endswith("  ") for line in _join(block, width)))
+        output.append("\n".join((" " * inside + line).rstrip(" ") + "  " * line.endswith("  ") for line in join_paragraph_lines(block, width)))
         if not inside:
             margin = item.end() if item else 0
     return output
 
 
-def _is_code(block):
+def is_code_block(block):
     text = "\n".join(block)
     words = sum(char.isalpha() or char in " \n,.'\"-" for char in text)
     return words < len(text) * 0.75 and any(_CODE_LINE.search(_ends(line)) or re.search(r"[=<>{}\\]|::|->", line) for line in block)
 
 
-def _join(block, width):
+def join_paragraph_lines(block, width):
     """Keep the line breaks the author made; leave those of the editor's word wrap to Markdown."""
     lines, indents = [line.strip() for line in block], [_indent(line) for line in block]
     lengths = [len(line.expandtabs(8)) for line in block]
@@ -215,5 +215,5 @@ def _join(block, width):
                 short[index] or _ITEM.match(line) or line.endswith((".", ":", ";")))
         else:
             breaks = not last and (short[index] or _LEADER.search(line))
-        output.append(line + "  " * bool(breaks) if not _RULE.match(line) else line)
+        output.append(line + "  " * bool(breaks) if not HORIZONTAL_RULE_PATTERN.match(line) else line)
     return output

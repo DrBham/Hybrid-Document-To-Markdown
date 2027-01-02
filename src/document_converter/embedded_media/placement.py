@@ -1,15 +1,19 @@
-"""Opaque markers keep source positions independent of Markdown rendering."""
+"""Marks the places of pictures in the text, so that the pictures can be put there when the Markdown is finished."""
 from uuid import uuid4
 
 from ..core.models import InlineImage
-from ..core.serialization import without_path
+from ..core.markdown_escaping import description_without_path
 
 
 class ImageCollector:
-    def __init__(self):
-        self.images, self._data = [], {}
+    """Keeps the pictures of a document while it is read, and gives a token for each one to stand in the text."""
 
-    def add(self, data, mime_type, label, *, html=False):
+    def __init__(self):
+        self.images: list[InlineImage] = []
+        self._data: dict[bytes, bytes] = {}  # a picture that is shown many times is kept in memory once
+
+    def add(self, data: bytes, mime_type: str, label: str, *, html: bool = False) -> str:
         token = "HYBRIDIMAGE" + uuid4().hex.upper()
-        self.images.append(InlineImage(token, self._data.setdefault(data, data), mime_type, without_path(label), html))
+        same_data = self._data.setdefault(data, data)
+        self.images.append(InlineImage(token, same_data, mime_type, description_without_path(label), html))
         return token

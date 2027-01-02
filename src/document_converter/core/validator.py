@@ -1,4 +1,4 @@
-
+"""The formats the app reads, and the checks of a file before its conversion."""
 from pathlib import Path
 
 from .models import UnsupportedSource

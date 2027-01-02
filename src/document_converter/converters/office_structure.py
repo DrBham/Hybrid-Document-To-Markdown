@@ -7,7 +7,7 @@ from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 from ..core.models import UnsupportedSource
-from ..core.serialization import escape_inline, fenced, without_path
+from ..core.markdown_escaping import escape_inline_text, code_fence, description_without_path
 
 
 _REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
@@ -21,7 +21,7 @@ _ON_CHART = "{http://schemas.openxmlformats.org/drawingml/2006/chartDrawing}"
 _EQUATION = "{http://schemas.microsoft.com/office/drawing/2010/main}m"
 
 
-def part_targets(archive, owner, external=False):
+def relationship_targets(archive, owner, external=False):
     """{relationship id: part inside the package} of one part; with ``external`` the links that leave it instead."""
     directory, name = posixpath.split(owner)
     rel_path = posixpath.join(directory, "_rels", name + ".rels")
@@ -52,15 +52,15 @@ def _anchors(root):
 def _alternative(node):
     """The alternative text of a shape, a picture or a chart; Google Sheets gives every one of them a title of this kind."""
     properties = node.find(f".//{_DRAWING}cNvPr")
-    title, text = ("", "") if properties is None else (without_path(properties.get(key) or "") for key in ("title", "descr"))
+    title, text = ("", "") if properties is None else (description_without_path(properties.get(key) or "") for key in ("title", "descr"))
     return ": ".join(filter(None, ("" if title in {"Chart", "Drawing", "Image"} else title, text)))
 
 
 def _told(node):
     """The alternative text that a person wrote for a shape or a chart."""
-    from .docx_structure import _meaningful_alt
+    from .docx_structure import meaningful_alt_text
     text = _alternative(node)
-    return text if _meaningful_alt(text) and "automatically generated" not in text else ""
+    return text if meaningful_alt_text(text) and "automatically generated" not in text else ""
 
 
 def _chart_names(data):
@@ -84,7 +84,7 @@ def _chart_names(data):
 def _drawn_texts(archive, part, data):
     """The texts that somebody drew on a chart."""
     node = parse_xml(data).find(_CHART + "userShapes") if b"userShapes" in data else None
-    drawn = None if node is None else part_targets(archive, part).get(node.get(_REL + "id"))
+    drawn = None if node is None else relationship_targets(archive, part).get(node.get(_REL + "id"))
     return [_words(shape) for shape in parse_xml(archive.read(drawn)).iter(_ON_CHART + "sp")] if drawn in archive.namelist() else []
 
 
@@ -123,8 +123,8 @@ def drawing_objects(archive, drawing_part, states=None, equations=None, grow=len
     {token in a text: Markdown}; ``grow`` gets every text that a small file can ask for many times.
     """
     from openpyxl.utils import get_column_letter
-    entries, media, image_targets = [], {}, part_targets(archive, drawing_part)
-    linked, known = part_targets(archive, drawing_part, external=True), {}
+    entries, media, image_targets = [], {}, relationship_targets(archive, drawing_part)
+    linked, known = relationship_targets(archive, drawing_part, external=True), {}
 
     def attempt(read, *given):
         """What one part of the drawing holds; a damaged one costs only itself."""
@@ -211,7 +211,7 @@ def drawing_objects(archive, drawing_part, states=None, equations=None, grow=len
     return entries
 
 
-def newer_chart_rows(root):
+def modern_chart_rows(root):
     """The stored points of a waterfall, treemap, funnel or other chart of Excel 2016."""
     rows = []
     for data in root.iter("{*}data"):
@@ -256,10 +256,10 @@ def presentation_structure(source):
                                "connections": [{"endpoint": n.tag.rsplit("}", 1)[-1], **n.attrib}
                                                for n in shape.iter() if n.tag in {"{" + ns["a"] + "}stCxn", "{" + ns["a"] + "}endCxn"}]})
             records.append({"slide": index, "part": part, "shapes": shapes})
-        sections = ["## Presentation source structure\n\n" + fenced(json.dumps(records, ensure_ascii=False, indent=2), "json")]
+        sections = ["## Presentation source structure\n\n" + code_fence(json.dumps(records, ensure_ascii=False, indent=2), "json")]
         for name in sorted(archive.namelist()):
             if name.startswith(("ppt/charts/chart", "ppt/diagrams/data")) and name.endswith(".xml"):
                 data = archive.read(name)
                 parse_xml(data)
-                sections.append("### " + escape_inline(name) + "\n\n" + fenced(data.decode("utf-8-sig"), "xml"))
+                sections.append("### " + escape_inline_text(name) + "\n\n" + code_fence(data.decode("utf-8-sig"), "xml"))
         return "\n".join(sections)

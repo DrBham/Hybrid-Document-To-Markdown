@@ -18,18 +18,18 @@ import olefile
 
 from ..core import progress
 from ..core.models import UnsupportedSource
-from ..core.serialization import without_path
+from ..core.markdown_escaping import description_without_path
 from ..embedded_media.converter import encode_image_data_uri
-from ..embedded_media.pictures import MAX_UNZIPPED_BYTES, as_png
-from . import embedded
-from .docx_structure import (CAPTION, CODE_FONTS, CODE_LINE, CODE_STYLE, COURIER, DRAWN_FIELDS, FIELD_ARGUMENT, LINK_FIELD, NATIVE_ORDERED,
-                             NUMERIC_LABEL, PAGE_NUMBER, SECTION_NAME, SECTION_TITLE, drawn_field, _format, _Level, _meaningful_alt, _Numbering,
-                             with_address)
-from .embedded import part_markdown, part_token
-from .local_html_converter import url_scheme
-from .office_crypto import opened_document
-from .office_package import DAMAGED, UNKNOWN_LOCK, compound_file
-from .open_documents import _page
+from ..embedded_media.picture_formats import MAX_UNZIPPED_BYTES, convert_to_png
+from . import embedded_files
+from .docx_structure import (CAPTION_PATTERN, CODE_FONTS, CODE_LINE_PATTERN, CODE_STYLE_PATTERN, COURIER_FONTS, GENERATED_FIELDS, FIELD_ARGUMENT_PATTERN, LINK_FIELD_PATTERN, MARKDOWN_NUMBER_PATTERN,
+                             NUMERIC_LABEL_PATTERN, PAGE_NUMBER_PATTERN, SECTION_NAME_PATTERN, SECTION_TITLE_PATTERN, generated_field_text, format_list_number, ListLevel, meaningful_alt_text, ListNumbering,
+                             text_with_address)
+from .embedded_files import convert_embedded_file, new_placeholder_block
+from .html_converter import url_scheme
+from .office_crypto import decrypt_word_streams
+from .office_package import DAMAGED_MESSAGE, UNKNOWN_ENCRYPTION_MESSAGE, open_compound_file
+from .epub_reader import write_html_page
 
 # Tables of the file: their pair in FibRgFcLcb97, and the offset of that pair in the header of Word 6 and 95.
 _TABLES = {
@@ -49,7 +49,7 @@ _STYLE_NAMES = {
     74: "subtitle", 87: "strong", 98: "html code", 101: "html preformatted", 180: "quote", 181: "intense quote",
 }
 # Number formats (nfc) under the names of WordprocessingML.
-_FORMATS = ("decimal upperRoman lowerRoman upperLetter lowerLetter ordinal cardinalText ordinalText hex chicago ideographDigital "
+LIST_NUMBER_FORMATS = ("decimal upperRoman lowerRoman upperLetter lowerLetter ordinal cardinalText ordinalText hex chicago ideographDigital "
             "japaneseCounting aiueo iroha decimalFullWidth decimalHalfWidth japaneseLegal japaneseDigitalTenThousand "
             "decimalEnclosedCircle decimalFullWidth2 aiueoFullWidth irohaFullWidth decimalZero bullet").split()
 
@@ -81,26 +81,26 @@ _LANGUAGES = {**dict.fromkeys((0x02, 0x19, 0x22, 0x23, 0x2F), "cp1251"),
               **dict.fromkeys((0x05, 0x0E, 0x15, 0x18, 0x1A, 0x1B, 0x1C, 0x24), "cp1250"),
               0x08: "cp1253", 0x1F: "cp1254", 0x0D: "cp1255", 0x01: "cp1256", 0x25: "cp1257", 0x26: "cp1257", 0x27: "cp1257",
               0x11: "cp932", 0x12: "cp949", 0x04: "gbk", 0x1E: "cp874"}
-_CHARSETS = {77: "mac_roman", 128: "cp932", 129: "cp949", 134: "gbk", 136: "cp950", 161: "cp1253", 162: "cp1254", 177: "cp1255",
+WINDOWS_CHARSETS = {77: "mac_roman", 128: "cp932", 129: "cp949", 134: "gbk", 136: "cp950", 161: "cp1253", 162: "cp1254", 177: "cp1255",
              178: "cp1256", 186: "cp1257", 204: "cp1251", 222: "cp874", 238: "cp1250"}
 
 _BREAKS = re.compile("[\r\x07\x0c]")
-_CONTROLS = re.compile("[\x00-\x08\x0a-\x1f\x7f-\x9f\xad]")
+CONTROL_CHARACTERS = re.compile("[\x00-\x08\x0a-\x1f\x7f-\x9f\xad]")
 _OLD_CONTROLS = re.compile("[\x00-\x08\x0a-\x1f\x7f]")  # the rest are letters in some code pages
 _ODD = re.compile("[\ud800-\udfff\ue000-\uf8ff\ufffe\uffff]")
 _FIELD_MARKS = re.compile("[\x13-\x15]")
 _STRONG = re.compile("</?strong>")
 _NO_ALT = 'alt="\0"'
-_EDGE = "edge"  # headers and footers: no notes and no embedded files, but their pictures
+HEADER_OR_FOOTER = "edge"  # headers and footers: no notes and no embedded files, but their pictures
 _CODE = "\0code"
 _PAGE = "\0page"
 _PAGE_FIELDS = {"PAGE", "NUMPAGES", "SECTIONPAGES", "SECTION"}
 _SILENT_FIELDS = {"ASK", "SET", "XE", "TC", "TA", "RD", "PRIVATE"}  # Word never shows their result
-_DELETED = "Tracked deletions were left out; the text is shown with all changes accepted."
-_HIDDEN = "Hidden Word text was skipped."
+DELETIONS_WARNING = "Tracked deletions were left out; the text is shown with all changes accepted."
+HIDDEN_TEXT_WARNING = "Hidden Word text was skipped."
 _INDENT = 400  # twips, 7 mm: a row that starts this much further right is moved, not in another column
 _MAX_OBJECTS = 50
-_MAX_FIELDS = 50  # inside each other
+MAX_NESTED_FIELDS = 50  # inside each other
 _KINDS = {".xls": "Excel sheet", ".xlsx": "Excel sheet", ".xlsm": "Excel sheet", ".xlsb": "Excel sheet", ".doc": "Word document",
           ".docx": "Word document", ".docm": "Word document", ".ppt": "PowerPoint presentation", ".pptx": "PowerPoint presentation",
           ".pptm": "PowerPoint presentation", ".odt": "text document", ".ods": "spreadsheet", ".odp": "presentation"}
@@ -135,7 +135,7 @@ def _records(data, position, end):
         position += size
 
 
-def _placeable(picture, width, height):
+def with_wmf_size_header(picture, width, height):
     """A WMF with the header that says its size in twips."""
     head = struct.pack("<IHhhhhHI", 0x9AC6CDD7, 0, 0, 0, min(width, 32767), min(height, 32767), 1440, 0)
     checksum = 0
@@ -173,7 +173,7 @@ class _Style:
 
 
 @dataclass
-class _Paragraph:
+class Paragraph:
     style: int = 0
     name: str = ""
     props: dict = field(default_factory=dict)
@@ -192,18 +192,18 @@ class _Paragraph:
     @property
     def listed(self):
         """Its text for a plain list."""
-        return "".join(with_address("".join(span.text for span in spans), link) for link, spans in groupby(self.spans, lambda span: span.link))
+        return "".join(text_with_address("".join(span.text for span in spans), link) for link, spans in groupby(self.spans, lambda span: span.link))
 
 
 @dataclass
-class _Table:
+class Table:
     rows: list = field(default_factory=list)  # (properties of the row, blocks of each cell)
     cells: list = field(default_factory=list)
     blocks: list = field(default_factory=list)
 
 
 @dataclass
-class _Field:
+class Field:
     separated: bool
     code: str = ""
     kind: str = ""
@@ -216,7 +216,7 @@ class _Field:
     object: str = ""  # the program of an embedded object that has not been converted
 
 
-class _Document:
+class DocumentWriter:
     """The text of one document with its formats, and the HTML made of it."""
 
     def __init__(self, main, table, data, folder, options, objects):
@@ -225,10 +225,10 @@ class _Document:
         version, language, flags = _u16(main, 2), _u16(main, 6), _u16(main, 10)
         self.old = version < 0xC1
         self.bytes = self.old and not flags & 0x1000  # Word 95 for East Asia already writes UTF-16
-        self.controls = _OLD_CONTROLS if self.old else _CONTROLS
+        self.controls = _OLD_CONTROLS if self.old else CONTROL_CHARACTERS
         self.codec = "mac_roman" if _u16(main, 0x14) == 256 else _LANGUAGES.get(language & 0x3FF, "cp1252")
         if flags & 0x100:
-            raise UnsupportedSource(UNKNOWN_LOCK)  # before Word 6
+            raise UnsupportedSource(UNKNOWN_ENCRYPTION_MESSAGE)  # before Word 6
         if self.old:
             self.table = self.data = main
             counts = struct.unpack_from("<8i", main, 0x34)
@@ -249,7 +249,7 @@ class _Document:
         self.note_places = sorted(self.note_marks)
         self.fonts = self.optional(self.read_fonts, [])
         self.sheet = self.optional(self.read_styles, {})
-        self.numbering = self.optional(self.read_lists, _Numbering(None))
+        self.numbering = self.optional(self.read_lists, ListNumbering(None))
         self.shapes = self.optional(self.read_shapes, {})
         self.blips = self.optional(self.read_blips, [])
 
@@ -309,7 +309,7 @@ class _Document:
             pieces.append(Piece(start, end, offset, width, modifier))
             parts.append(text.ljust(end - start, "\0"))
         if not pieces:
-            raise UnsupportedSource(DAMAGED)
+            raise UnsupportedSource(DAMAGED_MESSAGE)
         return pieces, "".join(parts)
 
     def read_formats(self, name):
@@ -460,7 +460,7 @@ class _Document:
             look = {**base, **named, **direct}
             look["heavy"], look["bold"] = bool(look.get("bold")), bool(direct.get("bold", named.get("bold")))
             look["italic"] = bool(direct.get("italic", named.get("italic")))
-            look["coded"] = bool(direct.get("style") and CODE_STYLE.fullmatch(self.style(direct["style"]).name))
+            look["coded"] = bool(direct.get("style") and CODE_STYLE_PATTERN.fullmatch(self.style(direct["style"]).name))
             self.cache[key] = look
         return min(end, piece.end, cp + max(1, -(-(stop - offset) // piece.width))), self.cache[key]
 
@@ -511,7 +511,7 @@ class _Document:
 
     def read_lists(self):
         """Word's list tables as the numbering of docx_structure."""
-        numbering, table = _Numbering(None), self.table
+        numbering, table = ListNumbering(None), self.table
 
         def level(position):
             start, form, flags = struct.unpack_from("<iBB", table, position)
@@ -521,8 +521,8 @@ class _Document:
             size = _u16(table, place)
             text = "".join(f"%{ord(char) + 1}" if char < "\t" else char
                            for char in table[place + 2:place + 2 + 2 * size].decode("utf-16-le", "replace"))
-            name = "none" if form == 255 else _FORMATS[form] if form < len(_FORMATS) else str(form)
-            return _Level(start, name, text, limit if flags & 8 else None, bool(flags & 4)), place + 2 + 2 * size
+            name = "none" if form == 255 else LIST_NUMBER_FORMATS[form] if form < len(LIST_NUMBER_FORMATS) else str(form)
+            return ListLevel(start, name, text, limit if flags & 8 else None, bool(flags & 4)), place + 2 + 2 * size
 
         start, size = self.pair("lists")
         if not size:
@@ -627,7 +627,7 @@ class _Document:
                     except zlib.error:
                         return ""
                 if kind == 0xF01B and 0 < width < 914400 * 22 and 0 < height < 914400 * 22:
-                    picture = _placeable(picture, width // 635, height // 635)
+                    picture = with_wmf_size_header(picture, width // 635, height // 635)
             else:
                 picture = data[start + 1:stop]
             return self.save(picture)
@@ -642,7 +642,7 @@ class _Document:
         key = sha256(picture).digest()
         if key not in self.pictures:
             if suffix is None:
-                drawn, suffix = as_png(picture), ".png"
+                drawn, suffix = convert_to_png(picture), ".png"
                 if drawn is None:
                     return ""
                 self.warnings.append("Pictures that browsers cannot show (EMF, WMF, TIFF) were redrawn as PNG.")
@@ -667,7 +667,7 @@ class _Document:
             if not alt and isinstance(props.get(0x0105), bytes):  # the name or path of the file it was made from
                 alt = re.split(r"[\\/]", props[0x0105].decode("utf-16-le", "replace").split("\0")[0])[-1]
             return escape(f"[Picture not included{': ' + alt if alt else ''}]")
-        return f'<img src="{name}" {f"alt=" + chr(34) + escape(alt) + chr(34) if _meaningful_alt(alt) else _NO_ALT}>'
+        return f'<img src="{name}" {f"alt=" + chr(34) + escape(alt) + chr(34) if meaningful_alt_text(alt) else _NO_ALT}>'
 
     def old_object(self, number, paragraph, look):
         """What stands for an embedded object in Word 6 and 95, where the object's folder holds the picture."""
@@ -687,7 +687,7 @@ class _Document:
         size, header, mode = struct.unpack_from("<iHH", self.data, offset)
         position, end = offset + header, min(offset + size, len(self.data))
         if mode == 8:  # before Word 97: a bare WMF
-            return self.save(_placeable(self.data[position:end], *struct.unpack_from("<HH", self.data, offset + 28))), {}
+            return self.save(with_wmf_size_header(self.data[position:end], *struct.unpack_from("<HH", self.data, offset + 28))), {}
         if mode == 0x66:  # the name of a linked file
             position += 1 + self.data[position]
         props, name = {}, ""
@@ -712,7 +712,7 @@ class _Document:
         cp, end = max(0, cp), min(end, len(self.text))
         outer, self.fields, place = self.fields, [], self.place  # a text box in a field has fields of its own
         marks, begun = self.field_marks(cp, end), None
-        levels = [_Table()]  # the first is the page itself
+        levels = [Table()]  # the first is the page itself
         while cp < end:
             stop = self.paragraph_end(cp, end)
             style, props = self.paragraph_props(stop - 1)
@@ -721,7 +721,7 @@ class _Document:
                 table = self.close(levels.pop())
                 levels[-1].blocks.append(table)
             while len(levels) < depth + 1:
-                levels.append(_Table())
+                levels.append(Table())
             level, mark = levels[-1], self.text[stop - 1]
             self.place = "cell" if depth else place
             if props.get("row end") and depth:
@@ -730,7 +730,7 @@ class _Document:
                 level.cells, level.blocks, begun = [], [], None
                 cp = stop
                 continue
-            paragraph = begun or _Paragraph(place=self.place, range=(cp, stop))
+            paragraph = begun or Paragraph(place=self.place, range=(cp, stop))
             paragraph.style, paragraph.name, paragraph.props = style, self.style(style).name, props
             paragraph.range = paragraph.range[0], stop
             self.read_runs(paragraph, cp, stop - (mark in "\r\x07\x0c"), marks)
@@ -777,7 +777,7 @@ class _Document:
                 open_fields[-1].append(match.start())
             elif open_fields:
                 begin, *separators = open_fields.pop()
-                if len(open_fields) >= _MAX_FIELDS:
+                if len(open_fields) >= MAX_NESTED_FIELDS:
                     continue
                 marks[begin], marks[match.start()] = ("begin", bool(separators)), ("end", bool(separators))
                 if separators:
@@ -808,13 +808,13 @@ class _Document:
         text = data[20:52].decode(self.codec, "replace")
         prefix, suffix, form = text[:data[1]], text[data[1]:data[1] + data[2]], data[0]
         level = kind - 1 if kind < 10 else 0
-        if kind == 11 or form >= len(_FORMATS) - 1:
+        if kind == 11 or form >= len(LIST_NUMBER_FORMATS) - 1:
             paragraph.item = "bullet", "", 0, "automatic"
             return
         counts = {key: value for key, value in (before or {}).items() if key <= level}  # {level: (format, count, label)}
         last = counts.get(level)
         count = last[1] + 1 if last and last[0] == form else _u16(data, 10)
-        label = prefix + _format(count, _FORMATS[form])
+        label = prefix + format_list_number(count, LIST_NUMBER_FORMATS[form])
         if data[3] & 4 and level:
             label = counts.get(level - 1, (0, 0, ""))[2] + label
         self.automatic = {**counts, level: (form, count, label)}
@@ -831,12 +831,12 @@ class _Document:
             deleted, hidden = look.get("deleted"), look.get("hidden") and not self.options.include_hidden
             text, gone, position = self.text[cp:stop], deleted or hidden, 0
             if gone and text.strip("\r\x07 \x13\x14\x15") and not self.quiet:
-                self.warnings.append(_DELETED if deleted else _HIDDEN)
+                self.warnings.append(DELETIONS_WARNING if deleted else HIDDEN_TEXT_WARNING)
             if not gone and cp in self.note_marks:
                 self.put(paragraph, {**look, "script": 0}, "", self.note(*self.note_marks[cp]))
             if look.get("symbol") and not gone:
                 font, code = struct.unpack("<HH", look["symbol"][:4].ljust(4, b"\0"))
-                symbols = "".join(_symbol(self.font(font)[0], code) for char in text if char not in "\r\x07")
+                symbols = "".join(symbol_character(self.font(font)[0], code) for char in text if char not in "\r\x07")
                 self.put(paragraph, look, symbols, plain=True)
                 cp = stop
                 continue
@@ -855,7 +855,7 @@ class _Document:
                 elif match[0] == "\x01" and look.get("data") and self.fields:
                     self.fields[-1].form = look.get("location")
                 elif match[0] == "\x01" and look.get("location") is not None and look.get("special") and (
-                        not self.quiet or self.quiet == _EDGE and not look.get("object")):
+                        not self.quiet or self.quiet == HEADER_OR_FOOTER and not look.get("object")):
                     show = self.old_object if self.old and look.get("object") else self.inline_picture
                     self.put(paragraph, look, "", self.optional(lambda: show(look["location"], paragraph, look), ""))
                 elif match[0] == "\x08" and look.get("special"):
@@ -870,15 +870,15 @@ class _Document:
     def readable(self, text, name, charset):
         """Text of a run in Unicode: old files have bytes in it, symbol fonts their own characters."""
         if self.bytes:
-            text = "".join(_symbol(name, ord(char)) for char in text) if charset == 2 else \
-                text.encode("latin-1", "replace").decode(_CHARSETS.get(charset, self.codec), "replace")
+            text = "".join(symbol_character(name, ord(char)) for char in text) if charset == 2 else \
+                text.encode("latin-1", "replace").decode(WINDOWS_CHARSETS.get(charset, self.codec), "replace")
         elif charset == 2:
-            text = re.sub("[!-\xff]", lambda match: _symbol(name, ord(match[0])), text)
+            text = re.sub("[!-\xff]", lambda match: symbol_character(name, ord(match[0])), text)
         if _ODD.search(text):
             text = text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace").replace("\ufffe", "").replace("\uffff", "")
             fonts = (name,) if name.startswith("WP ") else (name, "Symbol")  # Word takes them for symbols in any font
             text = re.sub("[\uf000-\uf0ff]", lambda match: next(
-                filter(None, (_symbol(font, ord(match[0])) for font in fonts)), match[0]), text)
+                filter(None, (symbol_character(font, ord(match[0])) for font in fonts)), match[0]), text)
         return text
 
     def put(self, paragraph, look, text, html=None, plain=False):
@@ -915,7 +915,7 @@ class _Document:
             if isinstance(props.get(0x00C0), bytes):  # WordArt
                 self.put(paragraph, look, " ".join(props[0x00C0].decode("utf-16-le", "replace").split("\0")[0].split()))
             if 0 < props.get(0x0104, 0) <= len(self.blips):
-                if self.quiet in {False, _EDGE}:
+                if self.quiet in {False, HEADER_OR_FOOTER}:
                     self.put(paragraph, look, "", self.optional(
                         lambda: self.image(self.blip(*self.blips[props[0x0104] - 1]), props), ""))
             elif not isinstance(props.get(0x00C0), bytes) and not told:
@@ -925,7 +925,7 @@ class _Document:
     def described(props):
         """The alternative text of a drawing of which nothing else can be shown, such as an arrow."""
         alt = " ".join(props[0x0381].decode("utf-16-le", "replace").split("\0")[0].split()) if isinstance(props.get(0x0381), bytes) else ""
-        return f"[Drawing not included: {without_path(alt)}]" if _meaningful_alt(alt) else ""
+        return f"[Drawing not included: {description_without_path(alt)}]" if meaningful_alt_text(alt) else ""
 
     def box(self, story):
         """The text of a box, which stands outside the line it is anchored in."""
@@ -938,7 +938,7 @@ class _Document:
 
     def field_mark(self, paragraph, look, kind, separated, invisible):
         if kind == "begin":
-            self.fields.append(_Field(separated))
+            self.fields.append(Field(separated))
         elif self.fields and kind == "separator":
             entry = self.fields[-1]
             entry.result, entry.kind = True, (entry.code.split() or [""])[0].upper()
@@ -948,8 +948,8 @@ class _Document:
                 entry.object = (entry.code.split() + [""])[1]
                 if look.get("location") is not None and "chart" not in entry.object.lower():
                     entry.silent = self.optional(lambda: self.embed(paragraph, look, look["location"]), False)
-                if not entry.silent and not entry.shown and not embedded.PICTURES.search(entry.object):
-                    self.warnings.append(embedded.NOT_CONVERTED)
+                if not entry.silent and not entry.shown and not embedded_files.PICTURE_PROGRAM_PATTERN.search(entry.object):
+                    self.warnings.append(embedded_files.NOT_CONVERTED_WARNING)
         elif self.fields:
             entry = self.fields.pop()
             name = (entry.code.split() or [""])[0].upper()
@@ -962,12 +962,12 @@ class _Document:
             elif name in {"MACROBUTTON", "GOTOBUTTON"} and not entry.shown:
                 self.put(paragraph, entry.look or look, (entry.code.split(None, 2) + ["", ""])[2].strip())
             elif name == "SYMBOL" and not entry.shown:
-                words = [quoted or word for quoted, word in FIELD_ARGUMENT.findall(entry.code)]
+                words = [quoted or word for quoted, word in FIELD_ARGUMENT_PATTERN.findall(entry.code)]
                 font = words[words.index("\\f") + 1] if "\\f" in words[:-1] else ""
                 if len(words) > 1 and words[1].isdigit() and int(words[1]) < 0x10000:
-                    self.put(paragraph, look, _symbol(font, int(words[1])), plain=True)
-            elif name in DRAWN_FIELDS and not entry.shown:
-                self.put(paragraph, look, drawn_field(entry.code), plain=True)
+                    self.put(paragraph, look, symbol_character(font, int(words[1])), plain=True)
+            elif name in GENERATED_FIELDS and not entry.shown:
+                self.put(paragraph, look, generated_field_text(entry.code), plain=True)
 
     def link(self, code):
         """The target of a HYPERLINK field, unless a click on it would run something."""
@@ -996,14 +996,14 @@ class _Document:
     def embed(self, paragraph, look, number):
         """Convert an embedded file; True when its Markdown takes the place of the preview picture."""
         # A file inside a file may hold fewer of them: 50 in each of 50 in each of 50 would never end.
-        found = self.objects.file(number) if self.converted < _MAX_OBJECTS // 10 ** embedded._depth else None
+        found = self.objects.file(number) if self.converted < _MAX_OBJECTS // 10 ** embedded_files.nesting_depth else None
         if found is None:
             return False
         self.converted += 1
         progress.report(self.converted, self.converted + 1)
         name, data, icon = found
         suffix = name[name.rfind("."):].lower()
-        markdown, warnings = part_markdown(data, name, self.options)
+        markdown, warnings = convert_embedded_file(data, name, self.options)
         self.warnings += warnings
         kind = _KINDS.get(suffix, "file")
         if name == "object" + suffix:
@@ -1012,7 +1012,7 @@ class _Document:
             if icon:
                 self.put(paragraph, look, f"[Embedded file: {name}]")
             return False
-        token = part_token()
+        token = new_placeholder_block()
         self.parts[token] = markdown
         if icon or self.place:
             self.files.append(f"<h3>{escape(name)}</h3><div>{token}</div>")
@@ -1026,7 +1026,7 @@ class _Document:
         if self.quiet or (kind, index) in self.notes:
             return ""
         self.notes.append((kind, index))
-        token = part_token()
+        token = new_placeholder_block()
         self.parts[token] = f'<sup><a href="#{kind}-{index + 1}" id="{kind}-ref-{index + 1}">[{len(self.notes)}]</a></sup>'
         return token
 
@@ -1040,7 +1040,7 @@ class _Document:
 
     def resolve_links(self, blocks):
         """Point links inside the document at headings, or at an anchor put before their paragraph."""
-        paragraphs = list(_paragraphs(blocks))
+        paragraphs = list(all_paragraphs(blocks))
         wanted = {span.link[1:] for paragraph in paragraphs for span in paragraph.spans if span.link.startswith("#")}
         if not wanted:
             return
@@ -1068,25 +1068,25 @@ class _Document:
 
     def mark_code(self, blocks):
         """Code by style or by font, under the rules of docx_structure._mark_code."""
-        paragraphs = [paragraph for paragraph in _paragraphs(blocks) if paragraph.text.strip()]
+        paragraphs = [paragraph for paragraph in all_paragraphs(blocks) if paragraph.text.strip()]
         mono = {id(paragraph) for paragraph in paragraphs
                 if all(span.font in CODE_FONTS for span in paragraph.spans if span.text.strip())}
         by_font = 2 * len(mono) <= len(paragraphs)  # a document typed in Courier is not all code
         groups = [[]]
         for block in blocks:
-            if not isinstance(block, _Paragraph) or block.item or not block.text.strip() or \
+            if not isinstance(block, Paragraph) or block.item or not block.text.strip() or \
                     block.name.startswith(("heading", "title", "toc")):
                 groups.append([])
-            elif CODE_STYLE.fullmatch(block.name) and "preformatted" not in block.name:
+            elif CODE_STYLE_PATTERN.fullmatch(block.name) and "preformatted" not in block.name:
                 block.name = _CODE
             elif "preformatted" in block.name or by_font and id(block) in mono:
                 groups[-1].append(block)  # Courier and pasted web text are also used for prose
             else:
                 groups.append([])
         for group in groups:
-            doubtful = any("preformatted" in block.name or any(span.font in COURIER for span in block.spans) for block in group)
+            doubtful = any("preformatted" in block.name or any(span.font in COURIER_FONTS for span in block.spans) for block in group)
             lines = [line for block in group for line in block.text.split("\n")]
-            if not doubtful or max(map(len, lines)) <= 120 and any(map(CODE_LINE.search, lines)):
+            if not doubtful or max(map(len, lines)) <= 120 and any(map(CODE_LINE_PATTERN.search, lines)):
                 for block in group:
                     block.name = _CODE
         for paragraph in paragraphs:
@@ -1099,14 +1099,14 @@ class _Document:
     def add_captions(blocks):
         """The caption near a picture without a description describes it."""
         for index, block in enumerate(blocks):
-            if not isinstance(block, _Paragraph) or not any(_NO_ALT in span.html for span in block.spans):
+            if not isinstance(block, Paragraph) or not any(_NO_ALT in span.html for span in block.spans):
                 continue
             candidates = [block]
             for side in (blocks[index + 1:index + 20], blocks[max(0, index - 20):index][::-1]):
-                near = list(takewhile(lambda other: isinstance(other, _Paragraph), side))
+                near = list(takewhile(lambda other: isinstance(other, Paragraph), side))
                 candidates += [other for other in near if other.text.strip()][:2]
             for text, other in ((" ".join(other.text.split()), other) for other in candidates):
-                if text and ("caption" in other.name or other.caption or CAPTION.match(text)):
+                if text and ("caption" in other.name or other.caption or CAPTION_PATTERN.match(text)):
                     alt = f'alt="{escape(text[:250])}"'
                     block.spans = [span._replace(html=span.html.replace(_NO_ALT, alt)) for span in block.spans]
                     break
@@ -1119,7 +1119,7 @@ class _Document:
         return paragraph.item[1] + " " if paragraph.item[1] else ""
 
     def anchor_tags(self, paragraph):
-        tokens = {part_token(): f'<a id="{escape(name)}"></a>' for name in paragraph.anchors}
+        tokens = {new_placeholder_block(): f'<a id="{escape(name)}"></a>' for name in paragraph.anchors}
         self.parts.update(tokens)
         return "".join(tokens)
 
@@ -1131,19 +1131,19 @@ class _Document:
         self.add_captions(blocks)
         while position < len(blocks):
             block = blocks[position]
-            if not isinstance(block, _Paragraph):
+            if not isinstance(block, Paragraph):
                 output.append(block if isinstance(block, str) else self.write_table(block, cell))
                 position += 1
                 continue
             if block.name == _CODE and not cell:
-                lines = list(takewhile(lambda other: isinstance(other, _Paragraph) and other.name == _CODE, blocks[position:]))
+                lines = list(takewhile(lambda other: isinstance(other, Paragraph) and other.name == _CODE, blocks[position:]))
                 output.append(f"<pre>{escape(chr(10).join(line.text for line in lines))}</pre>")
                 output += [html for line in lines for html in self.write(line.after)]
                 position += len(lines)
                 continue
             if block.item and not cell and not self.heading(block):
                 items = []
-                while position < len(blocks) and isinstance(blocks[position], _Paragraph) and blocks[position].item:
+                while position < len(blocks) and isinstance(blocks[position], Paragraph) and blocks[position].item:
                     entry = blocks[position]
                     if self.heading(entry):
                         break
@@ -1154,7 +1154,7 @@ class _Document:
                     position += 1
                     if entry.after:
                         break
-                output.append(_list_html(items))
+                output.append(list_to_html(items))
                 output += self.write(entry.after, cell)
                 continue
             output.append(self.write_paragraph(block, cell))
@@ -1164,7 +1164,7 @@ class _Document:
 
     def write_paragraph(self, paragraph, cell):
         text, level = self.html(paragraph), self.heading(paragraph)
-        if not _shows(text) and not (level and SECTION_NAME.fullmatch(self.label(paragraph).strip())):
+        if not _shows(text) and not (level and SECTION_NAME_PATTERN.fullmatch(self.label(paragraph).strip())):
             return ""
         text, label = self.anchor_tags(paragraph) + text, escape(self.label(paragraph))
         if level:
@@ -1173,7 +1173,7 @@ class _Document:
             label = "• "
         box = re.match("[\u2610\u2611](?=.*\\w)", text, re.S)
         if box and not cell and not label:  # a task, as the .docx path writes it
-            token = part_token()
+            token = new_placeholder_block()
             self.parts[token] = "- [x]" if box[0] == "\u2611" else "- [ ]"
             text = token + " " + text[1:].lstrip()
         if not cell and paragraph.name in {"quote", "intense quote"}:
@@ -1186,11 +1186,11 @@ class _Document:
         tab = max((index for index, span in enumerate(spans) if "\t" in span.text), default=None)
         if tab is not None:
             rest = spans[tab].text.rpartition("\t")[2] + "".join(span.text for span in spans[tab + 1:])
-            if PAGE_NUMBER.fullmatch(rest.strip()):
+            if PAGE_NUMBER_PATTERN.fullmatch(rest.strip()):
                 self.warnings.append("Page numbers in the table of contents were left out; entries link to their headings.")
                 kept = spans[tab].text.rpartition("\t")[0]
                 spans = spans[:tab] + [spans[tab]._replace(html=escape(kept, quote=False), text=kept)]
-        return self.html(_Paragraph(spans=spans))
+        return self.html(Paragraph(spans=spans))
 
     def heading(self, paragraph):
         """The heading level of a paragraph, inferred as in docx_structure when its style names none."""
@@ -1200,7 +1200,7 @@ class _Document:
         text = " ".join(paragraph.text.split())
         if paragraph.props.get("align") == 1 and not paragraph.place:
             named = f"{self.label(paragraph).strip()} {text}".strip()
-            if SECTION_NAME.fullmatch(named) or SECTION_TITLE.fullmatch(named):
+            if SECTION_NAME_PATTERN.fullmatch(named) or SECTION_TITLE_PATTERN.fullmatch(named):
                 return 2
         if not text or paragraph.place or paragraph.name == _CODE or paragraph.item and paragraph.item[3] == "contents":
             return None
@@ -1212,7 +1212,7 @@ class _Document:
         title = paragraph.name == "title"
         strong = title or all(span.heavy for span in paragraph.spans if span.text.strip())
         label = paragraph.item[1] if paragraph.item and paragraph.item[0] == "ordered" else ""
-        if label and NUMERIC_LABEL.fullmatch(label) and strong:
+        if label and NUMERIC_LABEL_PATTERN.fullmatch(label) and strong:
             depth = len(label.rstrip(".").split("."))
             return min(depth + 1, 6) if depth > 1 or text.isupper() or title else None
         if label:
@@ -1255,7 +1255,7 @@ class _Document:
                 above[column] = entry
             grid.append((header, line))
         spans = any(width > 1 or height > 1 for _, line in grid for _, width, height in line)
-        nested = any(isinstance(block, _Table) for _, line in grid for blocks, *_ in line for block in blocks)
+        nested = any(isinstance(block, Table) for _, line in grid for blocks, *_ in line for block in blocks)
         html, head = [], []
         for index, (header, line) in enumerate(grid):
             tag = "th" if header or index == 0 and not (spans or nested or inner) else "td"
@@ -1279,7 +1279,7 @@ class _Document:
         """[(blocks, left edge, right edge, vertical merge)]: 0 none, 1 goes on from above, 3 starts."""
         data = props.get("cells", b"")
         count = data[0] if data else 0
-        blocks = _filled(cells)
+        blocks = without_empty_paragraphs(cells)
         if not count or len(data) < 1 + 2 * (count + 1):
             return [(cell, index * 1000, (index + 1) * 1000, 0) for index, cell in enumerate(blocks)]
         edges = struct.unpack_from(f"<{count + 1}h", data, 1)
@@ -1335,13 +1335,13 @@ class _Document:
     def note_list(self):
         items, self.place = [], "note"
         for kind, index in self.notes:  # a note may refer to another one, which then joins the list
-            texts = [text for text in (self.html(block).strip() for block in _paragraphs(self.note_blocks(kind, index))) if text]
+            texts = [text for text in (self.html(block).strip() for block in all_paragraphs(self.note_blocks(kind, index))) if text]
             back = f' <a href="#{kind}-ref-{index + 1}">↑</a>'
             body = f" {texts[0]}{back}" if len(texts) == 1 else "".join(f"<p>{text}</p>" for text in texts[:-1]) + \
                 f"<p>{''.join(texts[-1:])}{back}</p>"
             items.append(f'<li id="{kind}-{index + 1}">{body}</li>')
         self.place = ""
-        token = part_token()
+        token = new_placeholder_block()
         text = re.sub('src="(image[^"]+)"', lambda match: f'src="{encode_image_data_uri(self.folder / match[1])}"',
                       "<ol>" + "\n".join(items) + "\n</ol>")
         # References and equations in the notes: the router fills in each token once.
@@ -1363,9 +1363,9 @@ class _Document:
 
     def header_lines(self):
         """Lines of headers, then of footers, each once."""
-        self.quiet, lines = _EDGE, {}
+        self.quiet, lines = HEADER_OR_FOOTER, {}
         for part in self.header_parts():
-            for paragraph in _paragraphs(part):
+            for paragraph in all_paragraphs(part):
                 for span in paragraph.spans:
                     if span.html and not span.text:  # a logo
                         lines[span.html.replace(_NO_ALT, 'alt="Word document image"')] = True
@@ -1393,7 +1393,7 @@ class _Document:
             if index + 1 >= len(positions):
                 break
             text = " ".join(" ".join(paragraph.listed.split())
-                            for paragraph in _paragraphs(self.story(base + positions[index], base + positions[index + 1]))).strip()
+                            for paragraph in all_paragraphs(self.story(base + positions[index], base + positions[index + 1]))).strip()
             if not text:
                 continue
             author = _u16(entry, tag - 6)
@@ -1410,26 +1410,26 @@ class _Document:
 
     def plain(self, cp, end):
         """The visible text of a range."""
-        paragraph, self.fields = _Paragraph(), []
+        paragraph, self.fields = Paragraph(), []
         self.read_runs(paragraph, cp, end, self.field_marks(cp, end))
         return " ".join(paragraph.text.split())
 
 
-def _paragraphs(blocks):
+def all_paragraphs(blocks):
     """All paragraphs in tables, cells and boxes, in order."""
     for block in blocks:
-        if isinstance(block, _Paragraph):
+        if isinstance(block, Paragraph):
             yield block
-            yield from _paragraphs(block.after)
-        elif isinstance(block, _Table):
+            yield from all_paragraphs(block.after)
+        elif isinstance(block, Table):
             for _, cells in block.rows:
                 for cell in cells:
-                    yield from _paragraphs(cell)
+                    yield from all_paragraphs(cell)
 
 
-def _filled(cells):
+def without_empty_paragraphs(cells):
     """Cells without their empty paragraphs."""
-    return [[block for block in cell if not isinstance(block, _Paragraph) or block.text.strip() or block.after
+    return [[block for block in cell if not isinstance(block, Paragraph) or block.text.strip() or block.after
              or any(span.html for span in block.spans)] for cell in cells]
 
 
@@ -1498,7 +1498,7 @@ def _nest_formats(spans, names):
     return "".join(parts)
 
 
-def _list_html(items):
+def list_to_html(items):
     """Nested lists; labels that Markdown cannot count stand as text, as in docx_structure.restore_structure."""
     root, stack = [], []
     for kind, label, level, number, text in items:
@@ -1507,7 +1507,7 @@ def _list_html(items):
                 stack.pop()
             (stack[-1][2] if stack else root).append(f"<p>{text}</p>")
             continue
-        native = kind == "ordered" and NATIVE_ORDERED.fullmatch(label)
+        native = kind == "ordered" and MARKDOWN_NUMBER_PATTERN.fullmatch(label)
         custom = kind != "bullet" and not native
         while stack and (stack[-1][0] >= level or custom and stack[-1][1] != number):
             stack.pop()
@@ -1537,11 +1537,11 @@ def _list_html(items):
 
 def _link_target(code):
     """Address and anchor of a HYPERLINK field."""
-    match = LINK_FIELD.match(code)
+    match = LINK_FIELD_PATTERN.match(code)
     if match is None:
         return ""
     url = anchor = last = ""
-    for quoted, word in FIELD_ARGUMENT.findall(match[1]):
+    for quoted, word in FIELD_ARGUMENT_PATTERN.findall(match[1]):
         if word.startswith("\\"):
             last = word.lower()
             continue
@@ -1553,14 +1553,14 @@ def _link_target(code):
     return url.replace("\\\\", "\\") + (f"#{anchor}" if anchor else "")  # a backslash is doubled in a field code
 
 
-def _symbol(font, code):
+def symbol_character(font, code):
     """The Unicode character of a symbol font's character."""
     from mammoth.docx.dingbats import dingbats
     known = dingbats.get((font, code)) or dingbats.get((font, code & 0xFF)) if code >= 0xF000 or code < 0x100 else None
     return chr(known) if known else chr(code) if code >= 32 and not 0xE000 <= code < 0xF900 else ""
 
 
-class _Objects:
+class OleObjects:
     """The embedded objects of a file, by their number."""
 
     def __init__(self, data, container):
@@ -1581,7 +1581,7 @@ class _Objects:
         picture = self.read(number, "\x03META")
         if len(picture) < 26:
             return b""
-        return _placeable(picture[8:], *(size * 144 // 254 for size in struct.unpack_from("<HH", picture, 2)))
+        return with_wmf_size_header(picture[8:], *(size * 144 // 254 for size in struct.unpack_from("<HH", picture, 2)))
 
     def file(self, number):
         """(name, bytes, shown as an icon) of the file in an object, or None."""
@@ -1622,24 +1622,24 @@ def doc_to_html(source, folder, options, password=None):
     data = source.read_bytes()
     try:
         if data[:2] in {b"\x9b\xa5", b"\xdb\xa5", b"\xdc\xa5"}:
-            document = _Document(data, b"", b"", folder, options, _Objects(data, None))
+            document = DocumentWriter(data, b"", b"", folder, options, OleObjects(data, None))
         elif data[:3] == b"\xfe\x37\0":
-            document = _Document(_macintosh(data), b"", b"", folder, options, _Objects(data, None))
+            document = DocumentWriter(_macintosh(data), b"", b"", folder, options, OleObjects(data, None))
         elif not data.startswith(olefile.MAGIC):
-            raise UnsupportedSource(DAMAGED)
+            raise UnsupportedSource(DAMAGED_MESSAGE)
         else:
-            container = compound_file(data)
+            container = open_compound_file(data)
 
             def stream(name):
                 return container.openstream(name).read() if container.exists(name) else b""
             main = stream("WordDocument")
             if len(main) < 512:
-                raise UnsupportedSource(DAMAGED)
+                raise UnsupportedSource(DAMAGED_MESSAGE)
             streams = main, stream("1Table" if _u16(main, 10) & 0x200 else "0Table"), stream("Data")
             if _u16(main, 10) & 0x100:
-                streams = opened_document(*streams, password)
-            document = _Document(*streams, folder, options, _Objects(data, container))
+                streams = decrypt_word_streams(*streams, password)
+            document = DocumentWriter(*streams, folder, options, OleObjects(data, container))
         blocks = document.convert()
     except (OSError, struct.error, IndexError) as exc:
-        raise UnsupportedSource(DAMAGED) from exc
-    return _page("", blocks, folder), list(dict.fromkeys(document.warnings)), document.parts
+        raise UnsupportedSource(DAMAGED_MESSAGE) from exc
+    return write_html_page("", blocks, folder), list(dict.fromkeys(document.warnings)), document.parts

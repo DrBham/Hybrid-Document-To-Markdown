@@ -12,7 +12,7 @@ import pytest
 
 from compound_file import compound_file
 from document_converter.converters import legacy_powerpoint, office_crypto, office_package
-from document_converter.converters.office_package import ACCOUNT_LOCK, DAMAGED, LOCKED, REPAIRED, UNKNOWN_LOCK, WRONG_PASSWORD
+from document_converter.converters.office_package import RIGHTS_MANAGED_MESSAGE, DAMAGED_MESSAGE, PASSWORD_NEEDED_MESSAGE, REPAIRED_WARNING, UNKNOWN_ENCRYPTION_MESSAGE, WRONG_PASSWORD_MESSAGE
 from document_converter.core.models import UnsupportedSource
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
@@ -22,7 +22,7 @@ from release_samples import VARIANTS
 from test_legacy_excel import label, workbook
 from test_legacy_powerpoint import FOOTER, deck, page, record, shape, text
 from test_legacy_word import old, word
-from test_new_formats import rewrite
+from test_office_variants_and_epub import rewrite
 
 WORDS, PASSWORD = "Rencana kerja 2025", "Kunci \u00e9\u4e2d\U0001f511"
 
@@ -70,7 +70,7 @@ def test_modern_files_open_with_their_password(tmp_path, monkeypatch, suffix, lo
     path.write_bytes(lock(plain.read_bytes(), PASSWORD, **look))
     (tmp_path / "work").mkdir()
     monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "work"))
-    assert refusal(path) == LOCKED and refusal(path, "kunci") == refusal(path, "half a letter \ud83d") == WRONG_PASSWORD
+    assert refusal(path) == PASSWORD_NEEDED_MESSAGE and refusal(path, "kunci") == refusal(path, "half a letter \ud83d") == WRONG_PASSWORD_MESSAGE
     result = convert(path, PASSWORD)
     assert WORDS in result.markdown and (result.markdown, result.warnings) == (convert(plain).markdown, ())
     assert result.source_path == path and result.source_format == suffix[1:]
@@ -84,7 +84,7 @@ def test_the_check_of_a_lock_that_another_program_wrote(tmp_path):
                             "2b6168dabe2911ad2bd37c1746745c14d3cf1bb140a48f4e6f3d23880872b16a"))
     path = tmp_path / "a.docx"
     path.write_bytes(compound_file({"EncryptionInfo": info, "EncryptedPackage": bytes(5000)}))
-    assert refusal(path, "Password1234_") == DAMAGED and refusal(path, "password1234_") == WRONG_PASSWORD
+    assert refusal(path, "Password1234_") == DAMAGED_MESSAGE and refusal(path, "password1234_") == WRONG_PASSWORD_MESSAGE
 
 
 def small_deck(folder):
@@ -116,7 +116,7 @@ def test_old_files_open_with_their_password(tmp_path, bits):
         expected = convert(path)
         assert WORDS in expected.markdown
         path.write_bytes(locked)
-        assert refusal(path) == LOCKED and refusal(path, "kunci") == WRONG_PASSWORD
+        assert refusal(path) == PASSWORD_NEEDED_MESSAGE and refusal(path, "kunci") == WRONG_PASSWORD_MESSAGE
         assert convert(path, PASSWORD) == expected
     assert bits is None or expected.markdown.count("data:image/png") == 3 and "- Kaki A\n- Kaki B" in expected.markdown
 
@@ -131,8 +131,8 @@ def test_the_oldest_encryption_opens_too(tmp_path):
         path.write_bytes(data)
         expected = convert(path)
         path.write_bytes(locked)
-        assert refusal(path) == LOCKED and refusal(path, "Abc") == WRONG_PASSWORD
-        assert refusal(path, "hof46xw2k7c") == WRONG_PASSWORD  # the same check as "abc", and another number beside it
+        assert refusal(path) == PASSWORD_NEEDED_MESSAGE and refusal(path, "Abc") == WRONG_PASSWORD_MESSAGE
+        assert refusal(path, "hof46xw2k7c") == WRONG_PASSWORD_MESSAGE  # the same check as "abc", and another number beside it
         assert convert(path, "abc") == expected
 
 
@@ -146,22 +146,22 @@ def test_the_fixed_passwords_of_office_are_tried_without_asking(tmp_path, monkey
     assert WORDS in convert(sheet).markdown
     document = tmp_path / "a.docx"
     document.write_bytes(agile(package(tmp_path).read_bytes(), "VelvetSweatshop"))
-    assert refusal(document) == LOCKED  # Word has no such password, and each one costs time
+    assert refusal(document) == PASSWORD_NEEDED_MESSAGE  # Word has no such password, and each one costs time
     # Limits below the 1,000 rounds of this file: a file with more rounds than the real ones waits for the virus scanner.
     monkeypatch.setattr(office_crypto, "_MAX_UNASKED", 999)
-    assert refusal(path) == LOCKED
+    assert refusal(path) == PASSWORD_NEEDED_MESSAGE
     assert WORDS in convert(path, "VelvetSweatshop").markdown
     monkeypatch.setattr(office_crypto, "_MAX_ROUNDS", 999)
-    assert refusal(path, "VelvetSweatshop") == UNKNOWN_LOCK
+    assert refusal(path, "VelvetSweatshop") == UNKNOWN_ENCRYPTION_MESSAGE
 
 
 @pytest.mark.parametrize("old_text, new_text, words", [
-    ('spinCount="1000"', 'spinCount="-1"', UNKNOWN_LOCK), ('spinCount="1000"', "", DAMAGED), ('keyBits="256"', 'keyBits="2147483640"', UNKNOWN_LOCK),
-    ('cipherAlgorithm="AES"', 'cipherAlgorithm="DES"', UNKNOWN_LOCK), ("ChainingModeCBC", "ChainingModeCFB", UNKNOWN_LOCK),
-    ('hashAlgorithm="SHA512"', 'hashAlgorithm="WHIRLPOOL"', UNKNOWN_LOCK), ("encryptedKeyValue=", "other=", DAMAGED),
-    ("p:encryptedKey", "encryptedKey", ACCOUNT_LOCK), ('encryptedKeyValue="', 'encryptedKeyValue="AAAA', DAMAGED),
-    ('saltValue="', 'saltValue="' + "AAAA" * 30_000, DAMAGED), ("</encryption>", "", DAMAGED),
-    ("</encryption>", "<a/>" * 17_000 + "</encryption>", DAMAGED), ("<keyData", "<keyDatum", DAMAGED)])
+    ('spinCount="1000"', 'spinCount="-1"', UNKNOWN_ENCRYPTION_MESSAGE), ('spinCount="1000"', "", DAMAGED_MESSAGE), ('keyBits="256"', 'keyBits="2147483640"', UNKNOWN_ENCRYPTION_MESSAGE),
+    ('cipherAlgorithm="AES"', 'cipherAlgorithm="DES"', UNKNOWN_ENCRYPTION_MESSAGE), ("ChainingModeCBC", "ChainingModeCFB", UNKNOWN_ENCRYPTION_MESSAGE),
+    ('hashAlgorithm="SHA512"', 'hashAlgorithm="WHIRLPOOL"', UNKNOWN_ENCRYPTION_MESSAGE), ("encryptedKeyValue=", "other=", DAMAGED_MESSAGE),
+    ("p:encryptedKey", "encryptedKey", RIGHTS_MANAGED_MESSAGE), ('encryptedKeyValue="', 'encryptedKeyValue="AAAA', DAMAGED_MESSAGE),
+    ('saltValue="', 'saltValue="' + "AAAA" * 30_000, DAMAGED_MESSAGE), ("</encryption>", "", DAMAGED_MESSAGE),
+    ("</encryption>", "<a/>" * 17_000 + "</encryption>", DAMAGED_MESSAGE), ("<keyData", "<keyDatum", DAMAGED_MESSAGE)])
 def test_a_lock_that_makes_no_sense_is_refused(tmp_path, old_text, new_text, words):
     path = tmp_path / "a.docx"
     path.write_bytes(agile(package(tmp_path).read_bytes(), PASSWORD, change=lambda info: info.replace(old_text, new_text)))
@@ -169,29 +169,29 @@ def test_a_lock_that_makes_no_sense_is_refused(tmp_path, old_text, new_text, wor
 
 
 def test_a_windows_without_the_cipher_says_so():
-    with pytest.raises(UnsupportedSource, match=UNKNOWN_LOCK):
+    with pytest.raises(UnsupportedSource, match=UNKNOWN_ENCRYPTION_MESSAGE):
         office_crypto._opened(bytes(16), b"", "RC5")
 
 
 def test_what_no_password_opens_says_so(tmp_path):
     data, path = package(tmp_path).read_bytes(), tmp_path / "a.docx"
     for streams, words in (
-            ({"EncryptedPackage": data, "\6DataSpaces/DataSpaceInfo/DRMEncryptedDataSpace": b"x"}, ACCOUNT_LOCK),
-            ({"WordDocument": bytes(600), "\tDRMContent": data}, ACCOUNT_LOCK),
-            ({"EncryptedPackage": data, "EncryptionInfo": struct.pack("<HHI", 4, 3, 0x10) + bytes(200)}, UNKNOWN_LOCK),
-            ({"EncryptedPackage": data, "EncryptionInfo": struct.pack("<HHIIIII", 3, 2, 4, 32, 4, 0, 0x6801) + bytes(200)}, UNKNOWN_LOCK),
-            ({"EncryptedPackage": data, "EncryptionInfo": struct.pack("<HHII", 3, 2, 0x24, 0xFFFFFFFF) + bytes(200)}, DAMAGED),
-            ({"EncryptedPackage": data, "EncryptionInfo": b"\4"}, DAMAGED), ({"EncryptedPackage/a": data, "EncryptionInfo": bytes(99)}, DAMAGED)):
+            ({"EncryptedPackage": data, "\6DataSpaces/DataSpaceInfo/DRMEncryptedDataSpace": b"x"}, RIGHTS_MANAGED_MESSAGE),
+            ({"WordDocument": bytes(600), "\tDRMContent": data}, RIGHTS_MANAGED_MESSAGE),
+            ({"EncryptedPackage": data, "EncryptionInfo": struct.pack("<HHI", 4, 3, 0x10) + bytes(200)}, UNKNOWN_ENCRYPTION_MESSAGE),
+            ({"EncryptedPackage": data, "EncryptionInfo": struct.pack("<HHIIIII", 3, 2, 4, 32, 4, 0, 0x6801) + bytes(200)}, UNKNOWN_ENCRYPTION_MESSAGE),
+            ({"EncryptedPackage": data, "EncryptionInfo": struct.pack("<HHII", 3, 2, 0x24, 0xFFFFFFFF) + bytes(200)}, DAMAGED_MESSAGE),
+            ({"EncryptedPackage": data, "EncryptionInfo": b"\4"}, DAMAGED_MESSAGE), ({"EncryptedPackage/a": data, "EncryptionInfo": bytes(99)}, DAMAGED_MESSAGE)):
         path.write_bytes(compound_file(streams))
         assert refusal(path) == refusal(path, PASSWORD) == words
     source = tmp_path / "a.doc"
     source.write_bytes(old(b"Word 2 says hi\r", 0x2D, flags=0x100))
-    assert refusal(source, PASSWORD) == UNKNOWN_LOCK
+    assert refusal(source, PASSWORD) == UNKNOWN_ENCRYPTION_MESSAGE
     for body in (b"", b"\1", b"\1\0\1\0\1\0", b"\1\0\2\0\2\0" + bytes(90), b"\1\0\3\0\3\0" + bytes(90)):
         source = tmp_path / "a.xls"
         stream = workbook([("S", 0, label(0, 0, 0))], [WORDS])
         source.write_bytes(compound_file({"Workbook": stream[:20] + struct.pack("<HH", 0x2F, len(body)) + body + stream[20:]}))
-        assert refusal(source, PASSWORD) in {DAMAGED, UNKNOWN_LOCK}
+        assert refusal(source, PASSWORD) in {DAMAGED_MESSAGE, UNKNOWN_ENCRYPTION_MESSAGE}
 
 
 def test_a_locked_package_is_checked_like_any_other(tmp_path):
@@ -202,7 +202,7 @@ def test_a_locked_package_is_checked_like_any_other(tmp_path):
     with pytest.raises(UnsupportedSource, match="unpacks to more data"):
         convert(path, PASSWORD, max_uncompressed_bytes=1_000_000)
     path.write_bytes(agile(agile(package(tmp_path).read_bytes(), PASSWORD), PASSWORD))
-    assert refusal(path, PASSWORD) == DAMAGED  # no lock inside a lock
+    assert refusal(path, PASSWORD) == DAMAGED_MESSAGE  # no lock inside a lock
     path.write_bytes(agile(package(tmp_path, ".xlsx").read_bytes(), PASSWORD))
     result = convert(path, PASSWORD)
     assert WORDS in result.markdown and result.warnings == ("This .docx file holds .xlsx content and was read as .xlsx.",)
@@ -214,7 +214,7 @@ def test_a_stream_is_never_longer_than_its_file(tmp_path):
     struct.pack_into("<I", data, data.index("Workbook".encode("utf-16-le")) + 120, 50_000_000)
     struct.pack_into("<I", data, 512 * (struct.unpack_from("<I", data, 76)[0] + 1) + 4 * 9, 0)
     path.write_bytes(data)
-    with office_package.compound_file(str(path)) as container:
+    with office_package.open_compound_file(str(path)) as container:
         assert len(container.openstream("Workbook").read()) == len(data)
 
 
@@ -228,7 +228,7 @@ def test_a_changed_package_gets_a_note(tmp_path):
     locked[512 * (first + 1) + 8 + place + 5000] ^= 1
     path.write_bytes(locked)
     result = convert(path, PASSWORD)
-    assert WORDS in result.markdown and result.warnings == (REPAIRED,)
+    assert WORDS in result.markdown and result.warnings == (REPAIRED_WARNING,)
 
 
 def test_a_locked_presentation_cannot_unpack_without_end(tmp_path, monkeypatch):
@@ -242,7 +242,7 @@ def test_a_locked_presentation_cannot_unpack_without_end(tmp_path, monkeypatch):
     path.write_bytes(data)
     path.write_bytes(old_slides(path.read_bytes(), PASSWORD, 128))
     opened = []
-    monkeypatch.setattr(legacy_powerpoint, "rc4", lambda key, data: opened.append(len(data)) or office_crypto.rc4(key, data))
+    monkeypatch.setattr(legacy_powerpoint, "rc4_cipher", lambda key, data: opened.append(len(data)) or office_crypto.rc4_cipher(key, data))
     assert convert(path, PASSWORD).markdown.count(WORDS) >= 2
     assert sum(opened) < 2 * path.stat().st_size
 
@@ -257,7 +257,7 @@ def test_locked_files_inside_others_ask_nothing(tmp_path):
     path = tmp_path / "a.eml"
     path.write_bytes(mail.as_bytes())
     result = convert(path, PASSWORD)
-    assert f"locked.docx: {LOCKED}" in result.warnings and result.markdown.count(WORDS) == 1
+    assert f"locked.docx: {PASSWORD_NEEDED_MESSAGE}" in result.warnings and result.markdown.count(WORDS) == 1
 
 
 def test_the_passwords_that_nobody_typed_share_a_limit(tmp_path, monkeypatch):
@@ -271,7 +271,7 @@ def test_the_passwords_that_nobody_typed_share_a_limit(tmp_path, monkeypatch):
     path.write_bytes(mail.as_bytes())
     for _ in range(2):  # the next document starts from nothing
         result = convert(path)
-        assert result.markdown.count(WORDS) == 1 and f"b.xlsx: {LOCKED}" in result.warnings
+        assert result.markdown.count(WORDS) == 1 and f"b.xlsx: {PASSWORD_NEEDED_MESSAGE}" in result.warnings
 
 
 def test_the_password_reaches_the_worker_for_office_files(tmp_path):
@@ -279,7 +279,7 @@ def test_the_password_reaches_the_worker_for_office_files(tmp_path):
     path.write_bytes(agile(package(tmp_path).read_bytes(), PASSWORD))
     converter = ProcessConverter(scratch_root=tmp_path / "work")
     try:
-        for password, words in ((None, LOCKED), ("kunci", WRONG_PASSWORD)):
+        for password, words in ((None, PASSWORD_NEEDED_MESSAGE), ("kunci", WRONG_PASSWORD_MESSAGE)):
             with pytest.raises(Exception) as caught:
                 converter.convert(path, password=password)
             assert str(caught.value) == words

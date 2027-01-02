@@ -8,10 +8,10 @@ import xlsxwriter
 from compound_file import compound_file
 from PIL import Image
 
-from document_converter.converters.excel_formulas import from_r1c1
-from document_converter.converters.legacy_excel import Book, Sheet, _write
-from document_converter.converters.office_package import DAMAGED
-from document_converter.converters.cell_format import number_text
+from document_converter.converters.excel_formulas import convert_r1c1_formula
+from document_converter.converters.legacy_excel import OldWorkbook, OldSheet, _write
+from document_converter.converters.office_package import DAMAGED_MESSAGE
+from document_converter.converters.cell_format import format_number
 from document_converter.core.models import UnsupportedSource
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
@@ -181,7 +181,7 @@ def test_damaged_workbooks_keep_what_can_be_read(tmp_path):
     assert any("damaged" in warning and warning.endswith("S") for warning in result.warnings)
     with pytest.raises(UnsupportedSource) as caught:
         convert(save(tmp_path / "broken.xls", bytes(600)))
-    assert str(caught.value) == DAMAGED
+    assert str(caught.value) == DAMAGED_MESSAGE
 
 
 def test_excel_2_files_have_no_container(tmp_path):
@@ -220,7 +220,7 @@ def test_xml_spreadsheet_2003(tmp_path):
 
 
 def test_r1c1_formulas():
-    assert from_r1c1('SUM(R[-2]C:R[-1]C)&"RC"&RATE(R2)', 4, 1) == 'SUM(B3:B4)&"RC"&RATE($2:$2)'
+    assert convert_r1c1_formula('SUM(R[-2]C:R[-1]C)&"RC"&RATE(R2)', 4, 1) == 'SUM(B3:B4)&"RC"&RATE($2:$2)'
 
 
 @pytest.mark.parametrize(("data", "expected"), [
@@ -244,8 +244,8 @@ def test_control_characters_in_a_number_format_do_no_harm(tmp_path):
 def test_one_picture_in_many_places_stays_below_the_size_limit(tmp_path):
     image = BytesIO()
     Image.effect_noise((60, 60), 90).save(image, "PNG")
-    book = Book(ConversionOptions(max_uncompressed_bytes=2 * len(image.getvalue())))
-    sheet = Sheet("S")
+    book = OldWorkbook(ConversionOptions(max_uncompressed_bytes=2 * len(image.getvalue())))
+    sheet = OldSheet("S")
     sheet.objects = [(row, 0, "picture", image.getvalue(), "Noise") for row in range(5)]
     book.sheets.append(sheet)
     _write(book, tmp_path / "book.xlsx")
@@ -274,4 +274,4 @@ def test_xlsx_shows_array_formulas_and_chart_sheets(tmp_path):
 
 
 def test_a_quoted_percent_sign_does_not_change_the_number():
-    assert number_text("15.5", '0.0" %"') == "15.5 %"
+    assert format_number("15.5", '0.0" %"') == "15.5 %"

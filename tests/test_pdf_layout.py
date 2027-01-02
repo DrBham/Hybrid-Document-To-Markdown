@@ -1,11 +1,11 @@
 """PDF reading order: automatic column detection and paragraph rebuilding."""
 import re
 
-from document_converter.converters.layout_pdf import _Heading, _heading_levels, _heading_markdown
-from document_converter.converters.pdf_text import _annotation_markdown
+from document_converter.converters.pdf_converter import _Heading, _heading_levels, _heading_markdown
+from document_converter.converters.pdf_text import annotations_to_markdown
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
-from tools.q5_corpus import make_pdf
+from tools.benchmark_files import make_pdf
 
 
 def text(x, y, value, size=12):
@@ -285,9 +285,9 @@ def test_page_that_pdfium_cannot_load_does_not_fail_the_file(tmp_path, monkeypat
 
 
 def test_page_text_cannot_become_a_link_or_a_hidden_definition():
-    from document_converter.converters.pdf_text import _literal
-    assert _literal("[x](javascript:alert(1)) <b> see [3], a[i]") == r"[x\](javascript:alert(1)) \<b> see [3], a[i]"
-    assert _literal("[1]: Smith, 2019") == r"[1\]: Smith, 2019"
+    from document_converter.converters.pdf_text import escape_page_text
+    assert escape_page_text("[x](javascript:alert(1)) <b> see [3], a[i]") == r"[x\](javascript:alert(1)) \<b> see [3], a[i]"
+    assert escape_page_text("[1]: Smith, 2019") == r"[1\]: Smith, 2019"
 
 
 def test_a_grid_of_sideways_text_is_not_a_table():
@@ -300,9 +300,9 @@ def test_a_grid_of_sideways_text_is_not_a_table():
 
 
 def test_hyphen_vocabulary_ignores_random_page_tokens():
-    from document_converter.converters.pdf_text import _HYPHEN, _finish
+    from document_converter.converters.pdf_text import _HYPHEN, resolve_private_marks
     # The hexadecimal token holds the word "deed", which would make "in-deed" look like a compound.
-    assert _finish(f"in-{_HYPHEN}deed, in time\n\nHYBRIDPAGE00DEED00") == "indeed, in time\n\nHYBRIDPAGE00DEED00"
+    assert resolve_private_marks(f"in-{_HYPHEN}deed, in time\n\nHYBRIDPAGE00DEED00") == "indeed, in time\n\nHYBRIDPAGE00DEED00"
 
 
 WORDS = ("Lorem ipsum dolor", "sit amet elit sed", "do eiusmod temp", "ut labore et mag", "aliqua enim ad", "veniam quis nos")
@@ -399,7 +399,7 @@ def test_link_over_sideways_text_is_labelled_in_reading_order():
                   "doctop": 694 - 6 * n} for n, c in enumerate("arXiv")]
 
     annot = {"data": {"Subtype": "Link"}, "uri": "https://arxiv.org/", "x0": 15, "x1": 35, "top": 600, "bottom": 710}
-    assert "[arXiv](<https://arxiv.org/>)" in _annotation_markdown([annot], Page)
+    assert "[arXiv](<https://arxiv.org/>)" in annotations_to_markdown([annot], Page)
 
 
 # Tables with horizontal rules only.
@@ -514,11 +514,11 @@ def test_a_table_inside_a_column_is_not_cut_into_columns(tmp_path):
 
 
 def test_a_space_drawn_over_the_next_letter_does_not_cut_a_word():
-    from document_converter.converters.pdf_text import _settle_spaces
+    from document_converter.converters.pdf_text import repair_word_spaces
 
     def order(space, after):
         placed = [dict(text=t, x0=x0, x1=x1, size=10, bottom=10) for t, x0, x1 in (("o", 0, 5), (" ", space, space + 3), ("n", after, after + 5))]
-        return "".join(c["text"] for c in sorted(_settle_spaces(placed), key=lambda c: c["x0"]))
+        return "".join(c["text"] for c in sorted(repair_word_spaces(placed), key=lambda c: c["x0"]))
 
     assert order(4.9, 4.7) == "on "  # kerned: the letters touch
     assert order(6.5, 6) == "o n"  # a scan's text layer: the words stand apart
@@ -581,13 +581,13 @@ def some_prose(n):
 
 
 def test_a_title_over_two_lines_beside_another_column_does_not_join_the_columns():
-    from document_converter.converters.pdf_regions import _column_boxes
+    from document_converter.converters.pdf_regions import split_into_columns
 
     left = row_of(40, 39, "The Planning Process", 18) + row_of(40, 71, some_prose(0)) + row_of(40, 84, some_prose(1))
     left += row_of(40, 97, "a line that reaches out of its column and over the white")  # to x = 320
     left += [w for n in range(20) for w in row_of(40, 110 + 13 * n, some_prose(n))]
     right = [w for n in range(25) for w in row_of(330, 46 + 13 * n, some_prose(n + 3))]
-    first = _column_boxes(left + right, 0, 612, 30, 400)[0]
+    first = split_into_columns(left + right, 0, 612, 30, 400)[0]
     assert first[1] < 331 and first[3] < 110
 
 
@@ -603,24 +603,24 @@ def test_lines_with_values_of_their_own_are_rows_of_a_table(tmp_path):
 
 
 def test_only_columns_that_run_on_reject_a_table_found_by_alignment():
-    from document_converter.converters.pdf_regions import _crosses_columns
+    from document_converter.converters.pdf_regions import crosses_text_columns
 
     names = ("KRIS BARTLETT", "DON WOLFE", "LINDA DINAN", "BILL DOUBLEDAY", "DEBRA FORSLUND")
     right = [w for n in range(30) for w in row_of(330, 100 + 10 * n, some_prose(n))]
     prose_left = [w for n in range(23) for w in row_of(40, 103 + 13 * n, some_prose(n + 4))]
     names_left = [w for n in range(23) for w in row_of(40, 103 + 13 * n, names[n % 5]) + row_of(160, 103 + 13 * n, some_prose(n)[:22])]
     box = (39, 220, 571, 275)
-    assert _crosses_columns(right + prose_left, box) and not _crosses_columns(right + names_left, box)
+    assert crosses_text_columns(right + prose_left, box) and not crosses_text_columns(right + names_left, box)
     alone = [w for w in right + prose_left if box[1] < w["top"] < box[3]]
-    assert _crosses_columns(right + prose_left, box, prose=False) and not _crosses_columns(alone, box, prose=False)
+    assert crosses_text_columns(right + prose_left, box, prose=False) and not crosses_text_columns(alone, box, prose=False)
 
 
 def test_a_table_at_the_very_top_of_its_part_of_the_page_is_not_lost(tmp_path, monkeypatch):
-    from document_converter.converters import layout_pdf
+    from document_converter.converters import pdf_converter
 
     signed = cells(500, (90, "Director of the Wildlife"), (330, "Duane Smith")) + cells(486, (90, "Barrow in Alaska"), (330, "Polar Conference"))
     cut = 293  # inside the first line of the names
-    monkeypatch.setattr(layout_pdf, "_column_boxes", lambda words, left, right, top, bottom: [(left, right, top, cut), (left, right, cut, bottom)])
+    monkeypatch.setattr(pdf_converter, "split_into_columns", lambda words, left, right, top, bottom: [(left, right, top, cut), (left, right, cut, bottom)])
     markdown = markdown_of(tmp_path, lines(90, 700, "Some words about it all.", size=10) + signed).markdown
     assert "| Director of the Wildlife | Duane Smith |" in markdown and "Barrow in Alaska" in markdown
 

@@ -37,7 +37,7 @@ class ConversionWorker(QObject):
             self.finished.emit(result)
 
 
-def export_targets(sources: Iterable[Path], folder: Path, saved: dict[str, Path]) -> dict[str, Path]:
+def choose_output_paths(sources: Iterable[Path], folder: Path, saved: dict[str, Path]) -> dict[str, Path]:
     """One name for each file: "report.md", "report (pdf).md" beside another type, else "report (2).md"."""
     sources = [(source, os.path.normcase(source)) for source in sources]
     types: dict[str, set[str]] = {}

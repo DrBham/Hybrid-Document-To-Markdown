@@ -1,19 +1,19 @@
 """The same words, lines and table cells as pdfplumber, several times faster.
 
 pdfplumber goes through general text maps and compares every rule, crossing and character
-with every other one. The results are the same; see tests/test_pdf_speed.py.
+with every other one. The results are the same; see tests/test_fast_pdf_objects.py.
 """
 from bisect import bisect_left, bisect_right
 from itertools import groupby
 from operator import itemgetter
 
-from . import pdf_speed  # noqa: F401 - first: the package has no cipher library, and pdfplumber needs its stand-in
+from . import fast_pdf_objects  # noqa: F401 - first: the package has no cipher library, and pdfplumber needs its stand-in
 from pdfplumber import table as _table
 from pdfplumber.utils.text import LIGATURES, chars_to_textmap
 
 from pdfminer.glyphlist import glyphname2unicode
 
-from .pdf_text import WORD_GAP
+from .pdf_text import WORD_GAP_OPTIONS
 # Signs of the fonts Mathematical Pi and Universal, which only have numbers as names.
 glyphname2unicode.update({
     "H11001": "+", "H11002": "−", "H11003": "×", "H11004": "÷", "H11005": "=", "H11006": "±", "H11011": "~", "H11008": "≈",
@@ -28,7 +28,7 @@ glyphname2unicode.update(zip((
     "parenlefttp parenleftex parenleftbt parenrighttp parenrightex parenrightbt bracketlefttp bracketleftex bracketleftbt bracketrighttp "
     "bracketrightex bracketrightbt bracelefttp braceleftmid braceleftbt braceex bracerighttp bracerightmid bracerightbt integralex "
     "registerserif copyrightserif trademarkserif registersans copyrightsans trademarksans").split(), "⎛⎜⎝⎞⎟⎠⎡⎢⎣⎤⎥⎦⎧⎨⎩⎪⎫⎬⎭⎮®©™®©™"))
-_GAP = WORD_GAP["x_tolerance_ratio"]
+_GAP = WORD_GAP_OPTIONS["x_tolerance_ratio"]
 _UPRIGHT, _X0, _DOWN = itemgetter("upright"), itemgetter("x0"), itemgetter("top", "bottom")
 
 
@@ -82,7 +82,7 @@ def _word_text(word):
 
 
 def text_words(chars, line_step=3):
-    """``extract_words(**WORD_GAP)`` of these characters."""
+    """``extract_words(**WORD_GAP_OPTIONS)`` of these characters."""
     found = []
     for word in _group(chars, line_step):
         first = word[0]
@@ -96,9 +96,9 @@ def text_words(chars, line_step=3):
 
 
 def text_lines(chars, line_step=3):
-    """``extract_text_lines(layout=False, strip=False, **WORD_GAP)`` of a page with these characters."""
+    """``extract_text_lines(layout=False, strip=False, **WORD_GAP_OPTIONS)`` of a page with these characters."""
     if any("\n" in c["text"] and not c["text"].isspace() for c in chars):
-        return chars_to_textmap(chars, layout_bbox=(0, 0, 0, 0), **WORD_GAP).extract_text_lines(strip=False)
+        return chars_to_textmap(chars, layout_bbox=(0, 0, 0, 0), **WORD_GAP_OPTIONS).extract_text_lines(strip=False)
     words = [(min([c["top"] for c in word]), word) for word in _group(chars, line_step)]
     levels = _levels([top for top, _word in words], line_step)
     found = []
@@ -121,12 +121,12 @@ def text_lines(chars, line_step=3):
 
 
 def _cell_text(chars):
-    """``extract_text(**WORD_GAP)`` of the characters in a cell."""
+    """``extract_text(**WORD_GAP_OPTIONS)`` of the characters in a cell."""
     turned = [c for c in chars if not c.get("upright", True)]
     if turned:
-        from .pdf_regions import _sideways_lines
+        from .pdf_regions import read_rotated_text
         chars = [c for c in chars if c.get("upright", True)]
-        lines = _sideways_lines(turned, max(c["x1"] for c in turned) + 1, max(c["bottom"] for c in turned) + 1, raw=True)
+        lines = read_rotated_text(turned, max(c["x1"] for c in turned) + 1, max(c["bottom"] for c in turned) + 1, raw=True)
         return "\n".join(filter(None, [_cell_text(chars) if chars else "", *lines]))
     words = [(min([c["top"] for c in word]), _word_text(word)) for word in _group(chars)]
     levels = _levels([top for top, _text in words])
@@ -137,7 +137,7 @@ def _cell_text(chars):
 
 
 def cell_texts(chars, rows):
-    """``Table.extract(**WORD_GAP)`` for the rows of a table on a page with these characters."""
+    """``Table.extract(**WORD_GAP_OPTIONS)`` for the rows of a table on a page with these characters."""
     placed = sorted([((c["top"] + c["bottom"]) / 2, number) for number, c in enumerate(chars)])
     heights = [y for y, _number in placed]
     found = []

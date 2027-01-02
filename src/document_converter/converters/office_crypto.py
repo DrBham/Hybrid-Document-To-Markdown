@@ -9,8 +9,8 @@ from hashlib import md5, sha1, sha256, sha384, sha512
 import struct
 
 from ..core.models import UnsupportedSource
-from ..core.progress import used
-from .office_package import ACCOUNT_LOCK, DAMAGED, LOCKED, REPAIRED, UNKNOWN_LOCK, WRONG_PASSWORD, compound_file
+from ..core.progress import shared_usage
+from .office_package import RIGHTS_MANAGED_MESSAGE, DAMAGED_MESSAGE, PASSWORD_NEEDED_MESSAGE, REPAIRED_WARNING, UNKNOWN_ENCRYPTION_MESSAGE, WRONG_PASSWORD_MESSAGE, open_compound_file
 
 # Excel and PowerPoint try theirs before they ask: a file that is only protected against changes is locked with it.
 _FIXED = {".x": "VelvetSweatshop", ".p": "/01Hannes Ruescher/01"}  # by the start of the extension; Word has none
@@ -32,7 +32,7 @@ def _tried(password, key_of, fixed=tuple(_FIXED.values())):
         found = key_of(secret)
         if found is not None:
             return found
-    raise UnsupportedSource(WRONG_PASSWORD if password else LOCKED)
+    raise UnsupportedSource(WRONG_PASSWORD_MESSAGE if password else PASSWORD_NEEDED_MESSAGE)
 
 
 def _wide(secret):
@@ -54,7 +54,7 @@ def _windows(cipher, mode):
 
 def _checked(status):
     if status:  # a Windows without this cipher
-        raise UnsupportedSource(UNKNOWN_LOCK)
+        raise UnsupportedSource(UNKNOWN_ENCRYPTION_MESSAGE)
 
 
 def _opened(key, data, cipher, mode=None, start=None):
@@ -70,7 +70,7 @@ def _opened(key, data, cipher, mode=None, start=None):
     return output.raw
 
 
-def rc4(key, data):
+def rc4_cipher(key, data):
     return _opened(key, data, "RC4")
 
 
@@ -98,7 +98,7 @@ def _xor_number(secret):
     return number ^ end
 
 
-def xor_key(password, key, check):
+def xor_obfuscation_key(password, key, check):
     """The 16 bytes of the oldest encryption, from the password and the two numbers in the file."""
     def key_of(secret):
         secret = secret.encode("mbcs", "replace")[:15]
@@ -117,14 +117,14 @@ def _header(info):
     size, = struct.unpack_from("<I", info, 8)
     verifier = info[12 + size:12 + size + 72]
     if size < 32 or len(verifier) < 60:
-        raise UnsupportedSource(DAMAGED)
+        raise UnsupportedSource(DAMAGED_MESSAGE)
     return *struct.unpack_from("<I4xI", info, 20), verifier[4:20], verifier[20:36] + verifier[40:]
 
 
-def rc4_key(info, password):
+def rc4_key_function(info, password):
     """The function that gives the RC4 key of each numbered block, from the encryption header of an old file."""
     if len(info) < 52:
-        raise UnsupportedSource(DAMAGED)
+        raise UnsupportedSource(DAMAGED_MESSAGE)
     version, kind = struct.unpack_from("<HH", info)
     if (version, kind) == (1, 1):
         digest, bits, salt, check = md5, 128, info[4:20], info[20:52]
@@ -132,9 +132,9 @@ def rc4_key(info, password):
         cipher, bits, salt, check = _header(info)
         digest, bits, check = sha1, bits or 40, check[:36]
         if cipher not in {0, 0x6801} or bits % 8 or not 40 <= bits <= 128:
-            raise UnsupportedSource(UNKNOWN_LOCK)
+            raise UnsupportedSource(UNKNOWN_ENCRYPTION_MESSAGE)
     else:
-        raise UnsupportedSource(UNKNOWN_LOCK)
+        raise UnsupportedSource(UNKNOWN_ENCRYPTION_MESSAGE)
 
     def key_of(secret):
         mixed = sha1(salt + _wide(secret)).digest() if digest is sha1 else md5((md5(_wide(secret)).digest()[:5] + salt) * 16).digest()[:5]
@@ -142,22 +142,22 @@ def rc4_key(info, password):
         def block(number):
             key = digest(mixed + number.to_bytes(4, "little")).digest()[:bits // 8]
             return key + bytes(11) if bits == 40 else key
-        opened = rc4(block(0), check)
+        opened = rc4_cipher(block(0), check)
         return block if digest(opened[:16]).digest() == opened[16:] else None
     return _tried(password, key_of)
 
 
-def rc4_blocks(data, size, key_of):
+def decrypt_rc4_blocks(data, size, key_of):
     """Data opened in blocks of this size, each with the key of its number."""
-    return b"".join(rc4(key_of(at // size), data[at:at + size]) for at in range(0, len(data), size))
+    return b"".join(rc4_cipher(key_of(at // size), data[at:at + size]) for at in range(0, len(data), size))
 
 
-def opened_document(main, table, data, password):
+def decrypt_word_streams(main, table, data, password):
     """The three streams of a locked Word document, without the mark that says so."""
     flags, check, key = struct.unpack_from("<H2xH2s", main, 10)
     old = int.from_bytes(main[2:4], "little") < 0xC1
     if old or flags & 0x8000:
-        pad = xor_key(password, key, check)
+        pad = xor_obfuscation_key(password, key, check)
         # A byte that is zero, or would become zero, stays as it is.
         turned = [bytes(value if value in {0, byte} else value ^ byte for value in range(256)) for byte in pad]
 
@@ -167,10 +167,10 @@ def opened_document(main, table, data, password):
                 output[place::16] = stream[place::16].translate(letters)
             return bytes(output)
     else:
-        key_of = rc4_key(table[:int.from_bytes(main[14:18], "little")], password)
+        key_of = rc4_key_function(table[:int.from_bytes(main[14:18], "little")], password)
 
         def opened(stream):
-            return rc4_blocks(stream, 512, key_of)
+            return decrypt_rc4_blocks(stream, 512, key_of)
     clear = 52 if old else 68
     return main[:11] + bytes([main[11] & 0xFE]) + main[12:clear] + opened(main)[clear:], opened(table), opened(data)
 
@@ -190,7 +190,7 @@ def _standard(info, password, fixed):
     cipher, _, salt, check = _header(info)
     size = _AES_KEYS.get(cipher)
     if size is None:
-        raise UnsupportedSource(UNKNOWN_LOCK)
+        raise UnsupportedSource(UNKNOWN_ENCRYPTION_MESSAGE)
 
     def key_of(secret):
         value = sha1(_hashed(sha1, salt, secret, 50_000) + bytes(4)).digest().ljust(64, b"\0")
@@ -211,9 +211,9 @@ def _agile(info, password, fixed):
         digest, salt = _HASHES.get(node.get("hashAlgorithm", "").replace("-", "")), b64decode(node.get("saltValue"))
         size = int(node.get("keyBits")) // 8
         if digest is None or size not in _AES_KEYS.values() or (node.get("cipherAlgorithm"), node.get("cipherChaining")) != ("AES", "ChainingModeCBC"):
-            raise UnsupportedSource(UNKNOWN_LOCK)
+            raise UnsupportedSource(UNKNOWN_ENCRYPTION_MESSAGE)
         if len(salt) > 65536:  # it goes into the hash of every segment
-            raise UnsupportedSource(DAMAGED)
+            raise UnsupportedSource(DAMAGED_MESSAGE)
         return digest, salt, size
 
     def cut(value, size):
@@ -221,18 +221,18 @@ def _agile(info, password, fixed):
 
     lock = root.find(".//{http://schemas.microsoft.com/office/2006/keyEncryptor/password}encryptedKey")
     if lock is None:
-        raise UnsupportedSource(ACCOUNT_LOCK)
+        raise UnsupportedSource(RIGHTS_MANAGED_MESSAGE)
     data, seal = root.find("{*}keyData"), root.find("{*}dataIntegrity")
     digest, salt, size = part(lock)
     rounds = int(lock.get("spinCount"))
     if not 0 <= rounds <= _MAX_ROUNDS:
-        raise UnsupportedSource(UNKNOWN_LOCK)
+        raise UnsupportedSource(UNKNOWN_ENCRYPTION_MESSAGE)
     check, check_hash, locked_key = (b64decode(lock.get("encrypted" + name)) for name in ("VerifierHashInput", "VerifierHashValue", "KeyValue"))
 
     def key_of(secret):
         if secret != password:
-            used["unasked rounds"] += rounds
-            if rounds > _MAX_UNASKED or used["unasked rounds"] > _ALL_UNASKED:
+            shared_usage["unasked rounds"] += rounds
+            if rounds > _MAX_UNASKED or shared_usage["unasked rounds"] > _ALL_UNASKED:
                 return None
         value = _hashed(digest, salt, secret, rounds)
 
@@ -255,17 +255,17 @@ def _agile(info, password, fixed):
     return opened, sealed if seal is not None else None
 
 
-def unlocked_package(source, folder, password):
+def decrypt_package(source, folder, password):
     """(the package inside a locked .docx, .xlsx or .pptx as a file in ``folder``, notes)."""
     path = folder / ("unlocked" + source.suffix.lower())
     try:
-        with compound_file(str(source)) as container:
+        with open_compound_file(str(source)) as container:
             info, package = (container.openstream(name).read() for name in ("EncryptionInfo", "EncryptedPackage"))
         version, kind = struct.unpack_from("<HH", info)
         if len(info) > _MAX_INFO:
-            raise UnsupportedSource(DAMAGED)
+            raise UnsupportedSource(DAMAGED_MESSAGE)
         if (version, kind) != (4, 4) and (kind != 2 or not 2 <= version <= 4):
-            raise UnsupportedSource(UNKNOWN_LOCK)
+            raise UnsupportedSource(UNKNOWN_ENCRYPTION_MESSAGE)
         fixed = _FIXED.get(path.suffix[:2])  # one and not both: each may take a second on an old computer
         opened, sealed = (_agile if kind == 4 else _standard)(info, password, (fixed,))
         size, = struct.unpack_from("<Q", package)
@@ -276,11 +276,11 @@ def unlocked_package(source, folder, password):
             output.truncate(min(size, output.tell()))
             output.seek(0)
             if output.read(2) != b"PK":
-                raise UnsupportedSource(DAMAGED)
-        return path, [] if sealed is None or sealed(package) else [REPAIRED]
+                raise UnsupportedSource(DAMAGED_MESSAGE)
+        return path, [] if sealed is None or sealed(package) else [REPAIRED_WARNING]
     except (UnsupportedSource, MemoryError):
         raise
     except Exception as exc:  # olefile, lxml and damaged numbers fail in many ways
         if getattr(exc, "errno", None):  # the disk is full
             raise
-        raise UnsupportedSource(DAMAGED) from exc
+        raise UnsupportedSource(DAMAGED_MESSAGE) from exc

@@ -20,22 +20,22 @@ from PySide6.QtWidgets import (
 from .. import __version__
 from ..core.models import BatchConversionResult, FileConversionOutcome
 from ..core.options import ConversionOptions
-from ..services.asset_package import export_with_folder, pictures_folder
+from ..services.picture_export import export_with_pictures, pictures_folder_for
 from ..services.batch_converter import BatchConverter
-from ..services.machine import reachable
+from ..services.machine import long_path
 from ..services.markdown_exporter import MarkdownExporter
-from . import pictures as art
-from . import questions, wording
-from .batch import ConversionWorker, export_targets
+from . import artwork as art
+from . import questions, messages
+from .batch import ConversionWorker, choose_output_paths
 from .footer import Footer
-from .intake import LISTED, MISSING, documents_in, file_filters, summary
-from .log import LogPanel
-from .result import ResultPanel
-from .rows import DONE, REASON, STATE, TOTAL, WORD
-from .strip import Strip
+from .file_intake import ALREADY_LISTED, NOT_FOUND, find_documents, file_filters, left_out_summary
+from .file_list_panel import FileListPanel
+from .result_panel import ResultPanel
+from .file_list import DONE_ROLE, REASON_ROLE, STATE_ROLE, TOTAL_ROLE, STATUS_WORD_ROLE
+from .status_strip import StatusStrip
 from .theme import APP_LOGO_PATH, APP_STYLESHEET, load_theme_fonts
-from .updater import Updater
-from .wording import count, tip, was_cancelled
+from .update_button import UpdateController
+from .messages import count_text, tooltip_html, is_cancelled
 
 TITLE = f"Hybrid Document to Markdown {__version__}"
 PREFERRED_SIZE = QSize(1280, 820)
@@ -95,7 +95,7 @@ class MainWindow(QMainWindow):
         self._output = Path(self._source_folder or Path.home()) / "Markdown Output"
         self._thread: QThread | None = None
         self._worker: ConversionWorker | None = None
-        self.updater = Updater(self, lambda *question: self._ask(*question))
+        self.updater = UpdateController(self, lambda *question: self._ask(*question))
         self.said = ("", "")  # headline and sentence of the strip
 
         self.setWindowTitle(TITLE)
@@ -105,7 +105,7 @@ class MainWindow(QMainWindow):
         # A 1024 x 600 screen without title and task bar; with large scaling even less, and then it scrolls.
         self.setMinimumSize(QSize(1000, 530).boundedTo(room))
         load_theme_fonts()
-        self.setFont(art.font())
+        self.setFont(art.pixel_font())
         self.setStyleSheet(APP_STYLESHEET)
         self.setAcceptDrops(True)
         self._build()
@@ -130,8 +130,8 @@ class MainWindow(QMainWindow):
         scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         scroll.setWidget(root)
         self.setCentralWidget(scroll)
-        self.strip = Strip()
-        self.log = LogPanel()
+        self.strip = StatusStrip()
+        self.log = FileListPanel()
         self.list = self.log.list
         self.result = ResultPanel(self._markdown)
         self.footer = Footer()
@@ -241,23 +241,23 @@ class MainWindow(QMainWindow):
         states, letters = self._states, 35 if self.compact else 49 if self.width() >= 1360 else 47
         if self._thread is not None:
             if self._stopping:
-                return wording.stopping(), False, False
-            return wording.converting(list(self._running.values()), len(self._batch), letters), False, False
+                return messages.stopping_message(), False, False
+            return messages.converting_message(list(self._running.values()), len(self._batch), letters), False, False
         if not self._files:
-            return wording.empty(), False, False
+            return messages.empty_list_message(), False, False
         if states["waiting"]:
-            return wording.ready(self._in_state("waiting")), False, False
+            return messages.ready_message(self._in_state("waiting")), False, False
         failed = [(path.name, self._outcomes[self._path_key(path)].error or "") for path in self._in_state("failed")]
         unsaved = states["converted"] + states["check"] + states["not_saved"]
         if failed or unsaved:
-            return wording.done(unsaved + states["saved"], states["check"], failed, letters, on_disk=not unsaved), bool(failed), False
+            return messages.finished_message(unsaved + states["saved"], states["check"], failed, letters, on_disk=not unsaved), bool(failed), False
         folder = next(reversed(self._saved.values())).parent if self._saved else self._output
         pictures = sum(number for beside, number in self._pictures.values() if beside)
-        return wording.saved(states["saved"], folder, pictures, letters), False, True
+        return messages.saved_message(states["saved"], folder, pictures, letters), False, True
 
     def _ask(self, title: str, text: str, *answers: str, enter: int = 0) -> int:
         """The number of the answer; Enter means the one at ``enter``, Esc the last one."""
-        return questions.ask(self, title, text, *answers, enter=enter)
+        return questions.ask_question(self, title, text, *answers, enter=enter)
 
     @Slot(str, str, bool)
     def _updater_said(self, title: str, words: str, bad: bool) -> None:
@@ -302,7 +302,7 @@ class MainWindow(QMainWindow):
     def dragEnterEvent(self, event) -> None:  # noqa: N802 - Qt override
         paths = map(Path, local_paths(event.mimeData()))
         # An address on a server is not looked at before the drop: Windows would sign in there.
-        if any(str(path).startswith("\\\\") or path.is_dir() or next(documents_in([path], Counter()), None) for path in paths):
+        if any(str(path).startswith("\\\\") or path.is_dir() or next(find_documents([path], Counter()), None) for path in paths):
             event.acceptProposedAction()
             self.log.set_dragging(True)
         else:
@@ -326,7 +326,7 @@ class MainWindow(QMainWindow):
     def add_files(self, raw_paths: Iterable[str | Path]) -> None:
         """Add documents and those inside folders; the rest of a large folder follows bit by bit."""
         paths = [Path(path) for path in raw_paths]
-        found = documents_in(paths, self._left_out)
+        found = find_documents(paths, self._left_out)
         if self._incoming is not None:
             self._incoming, self._from = chain(self._incoming, found), ""
             return
@@ -352,7 +352,7 @@ class MainWindow(QMainWindow):
         full = self._incoming is not None and len(self._files) >= MOST_FILES
         if self._incoming is not None and not full:
             if self._thread is None:
-                self._say(wording.looking(self._added))
+                self._say(messages.searching_message(self._added))
                 if not self._files:
                     self._update()  # the key Stop
             self._intake.start()
@@ -367,13 +367,13 @@ class MainWindow(QMainWindow):
         for path in paths:
             try:
                 resolved = path.resolve()
-                size = reachable(resolved).stat().st_size
+                size = long_path(resolved).stat().st_size
             except OSError:
-                self._left_out[MISSING] += 1
+                self._left_out[NOT_FOUND] += 1
                 continue
             key = os.path.normcase(resolved)
             if key in self._items:
-                self._left_out[LISTED] += 1
+                self._left_out[ALREADY_LISTED] += 1
                 continue
             item = QTreeWidgetItem([resolved.name])
             item.setData(0, Qt.ItemDataRole.UserRole, str(resolved))
@@ -398,21 +398,21 @@ class MainWindow(QMainWindow):
         self._update()
 
     def _report_added(self, full: bool) -> None:
-        left_out = summary(self._left_out)
+        left_out = left_out_summary(self._left_out)
         if self._thread is not None:  # they wait for the next Convert; the strip goes on with the files at work
             self._unsaid = left_out or self._unsaid
             return
         if full:
-            self._say(wording.list_full(len(self._files)))
+            self._say(messages.list_full_message(len(self._files)))
         elif self._added and (left_out or self._from):
-            added = f"Added {count(self._added, 'file')}" + (f" from {wording.middle(self._from, 24)}" if self._from else "")
-            self._say(wording.ready(self._in_state("waiting"), added, left_out))
+            added = f"Added {count_text(self._added, 'file')}" + (f" from {messages.shorten_middle(self._from, 24)}" if self._from else "")
+            self._say(messages.ready_message(self._in_state("waiting"), added, left_out))
         elif self._added:
             self._tell()
-        elif set(+self._left_out) == {LISTED}:
+        elif set(+self._left_out) == {ALREADY_LISTED}:
             self._say((self._story()[0][0], "Those files are already in the list."))
         else:
-            self._say(wording.nothing_added(left_out), bad=True)
+            self._say(messages.nothing_added_message(left_out), bad=True)
 
     # ---- rows
 
@@ -426,18 +426,18 @@ class MainWindow(QMainWindow):
         return Path(item.data(0, Qt.ItemDataRole.UserRole))
 
     def _in_state(self, *states: str) -> list[Path]:
-        return [path for path, item in zip(self._files, self._items.values()) if item.data(0, STATE) in states]
+        return [path for path, item in zip(self._files, self._items.values()) if item.data(0, STATE_ROLE) in states]
 
     def _set_state(self, item: QTreeWidgetItem, state: str, word: str, reason: str = "", hint: str = "") -> None:
-        before = item.data(0, STATE)
+        before = item.data(0, STATE_ROLE)
         if before:
             self._states[before] -= 1
         self._states[state] += 1
-        for role, value in ((WORD, word), (REASON, reason), (DONE, 0), (TOTAL, 0), (STATE, state)):
+        for role, value in ((STATUS_WORD_ROLE, word), (REASON_ROLE, reason), (DONE_ROLE, 0), (TOTAL_ROLE, 0), (STATE_ROLE, state)):
             if item.data(0, role) != value:
                 item.setData(0, role, value)
         item.setData(0, Qt.ItemDataRole.AccessibleTextRole, ", ".join(filter(None, (item.text(0), word, reason))))
-        item.setToolTip(0, tip("\n".join(filter(None, (item.data(0, Qt.ItemDataRole.UserRole), hint or reason)))))
+        item.setToolTip(0, tooltip_html("\n".join(filter(None, (item.data(0, Qt.ItemDataRole.UserRole), hint or reason)))))
 
     def _show_state(self, key: str) -> None:
         """The row of a file whose outcome is known."""
@@ -447,9 +447,9 @@ class MainWindow(QMainWindow):
         if outcome is None:
             self._set_state(item, "waiting", "Waiting")
         elif not outcome.succeeded:
-            reason = wording.failure(outcome.error, item.text(0))
+            reason = messages.explain_failure(outcome.error, item.text(0))
             words = "Wrong password" if self._locked.get(key) else "Needs a password"
-            self._set_state(item, "failed", "Failed", "" if key in self._locked else reason.row, wording.plain_error(outcome.error, item.text(0)))
+            self._set_state(item, "failed", "Failed", "" if key in self._locked else reason.row, messages.plain_error_text(outcome.error, item.text(0)))
             if key in self._locked:
                 self.list.lock(item, words)  # the line with the field shows the words
                 item.setData(0, Qt.ItemDataRole.AccessibleTextRole, f"{item.text(0)}, Failed, {words}")
@@ -481,7 +481,7 @@ class MainWindow(QMainWindow):
 
     @Slot(object)
     def _word_clicked(self, item: QTreeWidgetItem) -> None:
-        self._select(item, "check" if item.data(0, STATE) in ("check", "saved") else "happened")
+        self._select(item, "check" if item.data(0, STATE_ROLE) in ("check", "saved") else "happened")
 
     @Slot(str)
     def _show_file(self, path: str) -> None:
@@ -500,7 +500,7 @@ class MainWindow(QMainWindow):
 
     def _show_next(self, tab: str, *states: str) -> None:
         """Select the next row in one of the states, starting again at the top after the last one."""
-        rows = [row for row, item in enumerate(self._items.values()) if item.data(0, STATE) in states]
+        rows = [row for row, item in enumerate(self._items.values()) if item.data(0, STATE_ROLE) in states]
         if rows:
             shown = self._shown_item()
             now = self.list.indexOfTopLevelItem(shown) if shown is not None else -1
@@ -527,10 +527,10 @@ class MainWindow(QMainWindow):
         selected = self.list.selectedItems()
         if not selected or self._busy():
             return
-        unsaved = sum(item.data(0, STATE) in UNSAVED for item in selected)
+        unsaved = sum(item.data(0, STATE_ROLE) in UNSAVED for item in selected)
         if unsaved > 1 and self._ask(
             "Remove these files?",
-            f"{wording.unsaved(unsaved)} The results are lost when you remove them; the documents stay where they are.",
+            f"{messages.unsaved_text(unsaved)} The results are lost when you remove them; the documents stay where they are.",
             "Remove them", "Go back", enter=1,
         ):
             return
@@ -538,7 +538,7 @@ class MainWindow(QMainWindow):
         with QSignalBlocker(self.list):  # or each removed row would show the result of the next one
             for item in selected:
                 key = self._path_key(self._item_path(item))
-                self._states[item.data(0, STATE)] -= 1
+                self._states[item.data(0, STATE_ROLE)] -= 1
                 self._bytes -= item.data(0, SIZE) or 0
                 for known in (self._items, self._outcomes, self._saved, self._pictures, self._noted, self._locked):
                     known.pop(key, None)
@@ -562,7 +562,7 @@ class MainWindow(QMainWindow):
         unsaved = self._unsaved()
         if unsaved and self._ask(
             "Clear the list?",
-            f"{wording.unsaved(unsaved)} The results are lost when you clear the list; "
+            f"{messages.unsaved_text(unsaved)} The results are lost when you clear the list; "
             "the documents stay where they are.",
             "Clear the list", "Go back", enter=1,
         ):
@@ -593,11 +593,11 @@ class MainWindow(QMainWindow):
         path = self._item_path(item)
         key = self._path_key(path)
         outcome = self._outcomes.get(key)
-        self.result.show_result(path, outcome, item.data(0, STATE), self._facts(path, item))
-        if item.data(0, TOTAL):  # its next page may take a while
-            self.result.set_progress(item.data(0, DONE), item.data(0, TOTAL))
+        self.result.show_result(path, outcome, item.data(0, STATE_ROLE), self._facts(path, item))
+        if item.data(0, TOTAL_ROLE):  # its next page may take a while
+            self.result.set_progress(item.data(0, DONE_ROLE), item.data(0, TOTAL_ROLE))
         if outcome is not None and self._outcomes.get(key) is not outcome:  # its text has left the disk
-            self.result.show_result(path, self._outcomes[key], item.data(0, STATE), self._facts(path, item))
+            self.result.show_result(path, self._outcomes[key], item.data(0, STATE_ROLE), self._facts(path, item))
 
     def _offer_checks(self) -> None:
         """All files with notes, in the order of the list, beginning after the shown one."""
@@ -609,11 +609,11 @@ class MainWindow(QMainWindow):
     def _facts(self, path: Path, item: QTreeWidgetItem) -> list[tuple[str, str]]:
         key = self._path_key(path)
         output, (beside, pictures) = self._saved.get(key), self._pictures.get(key, (False, 0))
-        facts = [("Source", str(path)), ("Size", size_text(item.data(0, SIZE) or 0)), ("Status", item.data(0, WORD) or "Converting"),
+        facts = [("Source", str(path)), ("Size", size_text(item.data(0, SIZE) or 0)), ("Status", item.data(0, STATUS_WORD_ROLE) or "Converting"),
                  ("Output", str(output or "not saved yet"))]
         if output and beside and pictures:
-            facts.append(("Beside it", f"{pictures_folder(output).name} with {count(pictures, 'picture')}"))
-        return facts + ([("Not saved", item.data(0, REASON))] if item.data(0, STATE) == "not_saved" else [])
+            facts.append(("Beside it", f"{pictures_folder_for(output).name} with {count_text(pictures, 'picture')}"))
+        return facts + ([("Not saved", item.data(0, REASON_ROLE))] if item.data(0, STATE_ROLE) == "not_saved" else [])
 
     def _markdown(self, outcome: FileConversionOutcome) -> str | None:
         """The result; None when Windows or a cleaner has emptied the temporary folder."""
@@ -728,11 +728,11 @@ class MainWindow(QMainWindow):
         """Follow the pages, slides or sheets inside the file being converted."""
         key = self._path_key(path)
         item = self._items.get(key)
-        if item is None or not total or item.data(0, STATE) != "writing":
+        if item is None or not total or item.data(0, STATE_ROLE) != "writing":
             return
         self._running[key] = (path.name, done, total)
-        item.setData(0, TOTAL, total)
-        item.setData(0, DONE, min(done, total))
+        item.setData(0, TOTAL_ROLE, total)
+        item.setData(0, DONE_ROLE, min(done, total))
         if item is self._shown_item():
             self.result.set_progress(done, total)
         self._show_batch()
@@ -763,13 +763,13 @@ class MainWindow(QMainWindow):
         if key in self._earlier and not outcome.succeeded:  # it may be the only copy by now
             for known, value in self._earlier[key]:
                 known[key] = value
-            if not was_cancelled(outcome.error):
+            if not is_cancelled(outcome.error):
                 self._unsaid = f"{outcome.source_path.name} could not be converted again. The result from before is still here"
-        elif was_cancelled(outcome.error):  # it waits again: Convert goes on with it
+        elif is_cancelled(outcome.error):  # it waits again: Convert goes on with it
             self._outcomes.pop(key, None)
         else:
             self._outcomes[key] = outcome
-            if wording.takes_password(outcome.error):
+            if messages.can_take_password(outcome.error):
                 self._locked[key] = "password was not right" in outcome.error
             if outcome.succeeded and outcome.result.warnings:
                 self._noted[key] = outcome.source_path, len(outcome.result.warnings)
@@ -819,7 +819,7 @@ class MainWindow(QMainWindow):
         self._update()
         waiting = self._states["waiting"]
         if self._stopping and waiting:
-            self._say(wording.stopped(self._unsaved() + self._states["saved"], waiting))
+            self._say(messages.stopped_message(self._unsaved() + self._states["saved"], waiting))
         elif self._unsaid:
             self._say((self._story()[0][0], f"{self._unsaid}."))
         else:
@@ -871,14 +871,14 @@ class MainWindow(QMainWindow):
         return self._saved[key].parent != self._output or bool(number) and beside is not self._beside
 
     def _taken(self, target: Path) -> bool:
-        return reachable(target).exists() or self._beside and reachable(pictures_folder(target)).exists()
+        return long_path(target).exists() or self._beside and long_path(pictures_folder_for(target)).exists()
 
     def _show_output_folder(self, folder: Path) -> None:
         self._output = Path(folder)
         home = Path.home()
         inside = self._output.is_relative_to(home) and self._output != home
         self.footer.path.setText(str(self._output.relative_to(home) if inside else self._output))
-        self.footer.path.setToolTip(tip(str(self._output)))
+        self.footer.path.setToolTip(tooltip_html(str(self._output)))
 
     @Slot()
     def _open_output_folder(self) -> None:
@@ -902,15 +902,15 @@ class MainWindow(QMainWindow):
             return
         folder = self._output
         try:
-            reachable(folder).mkdir(parents=True, exist_ok=True)
+            long_path(folder).mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            self._say(wording.not_saved(0, len(converted), wording.save_failure(exc, folder)[1]), bad=True)
+            self._say(messages.not_saved_message(0, len(converted), messages.save_failure_message(exc, folder)[1]), bad=True)
             return
 
-        targets = export_targets((outcome.source_path for outcome in converted), folder, self._saved)
+        targets = choose_output_paths((outcome.source_path for outcome in converted), folder, self._saved)
         waiting = [outcome for outcome in converted  # what is new, and what was deleted since
                    if (key := self._path_key(outcome.source_path)) not in self._saved or self._elsewhere(key)
-                   or not reachable(targets[key]).exists()]
+                   or not long_path(targets[key]).exists()]
         if not waiting:  # a second click on Save must not end in a question about replacing files
             self._say((self._story()[0][0], f"Already saved in {folder.name or folder}."))
             return
@@ -918,12 +918,12 @@ class MainWindow(QMainWindow):
         overwrite = False
         if existing:
             names = [words for target in (targets[key] for key in targets if key in existing) for words, there in (
-                         (target.name, reachable(target).exists()),
-                         (f"the pictures in {pictures_folder(target).name}", self._beside and reachable(pictures_folder(target)).exists())) if there]
+                         (target.name, long_path(target).exists()),
+                         (f"the pictures in {pictures_folder_for(target).name}", self._beside and long_path(pictures_folder_for(target)).exists())) if there]
             answer = self._ask(
                 "Files with these names exist",
-                f"In {wording.one_line(str(folder))} this would replace "
-                f"{', '.join(map(wording.one_line, names[:3]))}{' and others' if len(names) > 3 else ''}.",
+                f"In {messages.one_line(str(folder))} this would replace "
+                f"{', '.join(map(messages.one_line, names[:3]))}{' and others' if len(names) > 3 else ''}.",
                 "Replace", "Save only new names", "Cancel", enter=1,
             )
             if answer == 2:
@@ -945,7 +945,7 @@ class MainWindow(QMainWindow):
             pressed.setFocus(Qt.FocusReason.OtherFocusReason)
         rest = len(waiting) - saved - len(failures)
         if failures:
-            self._say(wording.not_saved(saved, len(failures), failures[0]), bad=True)
+            self._say(messages.not_saved_message(saved, len(failures), failures[0]), bad=True)
         elif saved and rest:
             self._say((f"{saved:,} saved, {rest:,} not saved", "The others are still here. Press Save to go on with them."))
         elif saved or not rest:
@@ -975,14 +975,14 @@ class MainWindow(QMainWindow):
                 continue
             try:
                 if self._beside:
-                    pictures = export_with_folder(markdown, targets[key], overwrite=key in existing, breathe=breathe)
+                    pictures = export_with_pictures(markdown, targets[key], overwrite=key in existing, after_picture=breathe)
                 else:
                     self._exporter.export(markdown, targets[key], overwrite=key in existing)
                     pictures = markdown.count("data:image/")
             except (OSError, MemoryError) as exc:
                 # The exporter puts plain words into a new error; the reason itself is behind it. No name for it here:
                 # it would hold this call with all its results, and their copies on the disk, after the list is cleared.
-                row, sentence = ("Not enough free memory. Close other programs, then save again.",) * 2 if isinstance(exc, MemoryError) else wording.save_failure(
+                row, sentence = ("Not enough free memory. Close other programs, then save again.",) * 2 if isinstance(exc, MemoryError) else messages.save_failure_message(
                     exc.__cause__ if isinstance(exc.__cause__, OSError) else exc, targets[key].parent)
                 failures.append(sentence)
                 self._saved.pop(key, None)
@@ -1039,12 +1039,12 @@ class MainWindow(QMainWindow):
             self._show_other(("clear", "Stop", "cross", "Stop looking for files") if self._incoming is not None else None)
         elif waiting:
             self._step = "convert"
-            footer.show_step(f"Convert {count(waiting, 'file')}", "pen", "Convert the waiting files on this computer (Ctrl+Enter)")
+            footer.show_step(f"Convert {count_text(waiting, 'file')}", "pen", "Convert the waiting files on this computer (Ctrl+Enter)")
             self._show_other(("save", f"Save {unsaved:,}", "save", "Save the files that are converted (Ctrl+S)") if unsaved
                              else again and ("retry", *again))
         elif unsaved := unsaved + sum(map(self._elsewhere, self._saved)):
             self._step = "save"
-            footer.show_step(f"Save {count(unsaved, 'file')}", "save",
+            footer.show_step(f"Save {count_text(unsaved, 'file')}", "save",
                              "Save every converted file as Markdown in the folder on the left (Ctrl+S)")
             self._show_other(again and ("retry", *again))
         elif saved:
@@ -1074,7 +1074,7 @@ class MainWindow(QMainWindow):
         log, busy, selected = self.log, self._busy(), len(self.list.selectionModel().selectedRows())
         stuck = bool(self._states["failed"] + self._states["not_saved"])
         log.count.setText(f"{selected:,} of {len(self._files):,} selected" if selected > 1
-                          else f"{count(len(self._files), 'file')}, {size_text(self._bytes)}")
+                          else f"{count_text(len(self._files), 'file')}, {size_text(self._bytes)}")
         log.failed_key.setVisible(stuck)
         log.count.setVisible(not (self.compact and stuck and selected < 2))
         log.remove_key.set_off(LATER if busy else "" if selected else "Select a file in the list first.")
@@ -1093,10 +1093,10 @@ class MainWindow(QMainWindow):
             if self._closing:  # it closes by itself as soon as the work has stopped
                 return
             unsaved = self._unsaved()
-            lost = f" {wording.unsaved(unsaved)} The app asks about that next." if unsaved else ""
+            lost = f" {messages.unsaved_text(unsaved)} The app asks about that next." if unsaved else ""
             if self._thread is not None and self._ask(
                 "Files are still converting",
-                f"{self._finished:,} of {count(len(self._batch), 'file')} done.{lost} Stop the rest and close?",
+                f"{self._finished:,} of {count_text(len(self._batch), 'file')} done.{lost} Stop the rest and close?",
                 "Stop and close", "Keep converting", enter=1,
             ):
                 return
@@ -1109,7 +1109,7 @@ class MainWindow(QMainWindow):
         if unsaved:
             answer = self._ask(
                 "Save before closing?",
-                f"{wording.unsaved(unsaved)} Save in {self.footer.path.text()}?",
+                f"{messages.unsaved_text(unsaved)} Save in {self.footer.path.text()}?",
                 "Save and close", "Close without saving", "Go back",
             )
             if answer == 0:

@@ -1,4 +1,4 @@
-"""Single-file Markdown embedding for document images."""
+"""Takes the pictures out of documents and puts them into the Markdown."""
 
 from .converter import EmbeddedMediaDocumentConverter, encode_image_data_uri
 from .extractor import DocumentImageExtractor, ExtractedImage

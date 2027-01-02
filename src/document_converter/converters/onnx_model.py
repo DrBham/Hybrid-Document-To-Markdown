@@ -83,7 +83,7 @@ def _runtime():
     return api, environment, memory, library
 
 
-class Model:
+class OnnxModel:
     """A model that takes one picture as bytes; it stays loaded until the process ends."""
 
     def __init__(self, path, threads, outputs):

@@ -6,34 +6,34 @@ import statistics
 import unicodedata
 from urllib.parse import unquote
 
-from .embedded import _file_name
-from ..core.serialization import escape_inline, escape_text, markdown_link, note_lists, without_path
+from .embedded_files import safe_file_name
+from ..core.markdown_escaping import escape_inline_text, escape_text, markdown_link, titled_bullet_lists, description_without_path
 
 # Word gap relative to font size; pdfplumber's fixed 3 pt glues LaTeX words together.
-WORD_GAP = {"x_tolerance_ratio": 0.15}
-# Private marks carried through text extraction and resolved in _finish(). Unicode
+WORD_GAP_OPTIONS = {"x_tolerance_ratio": 0.15}
+# Private marks carried through text extraction and resolved in resolve_private_marks(). Unicode
 # noncharacters: a document has no legitimate use for them.
 _HYPHEN, _SUP, _SUP_END, _SUB, _SUB_END = "\ufdd0", "\ufdd1", "\ufdd2", "\ufdd3", "\ufdd4"
-_MARKS = re.compile("[\ufdd0-\ufdd4]")
-_BULLETS = "•∙▪◦●○■□‣⁃➢➤►✓✔\uf0b7\uf0a7\uf0d8\uf0fc\uf076\uf0a8"
-_SAYS = "✕✖✗✘☐☑☒☎✆✉☞→➔"  # signs that mean something in front of a line
+PRIVATE_MARKS_PATTERN = re.compile("[\ufdd0-\ufdd4]")
+BULLET_CHARACTERS = "•∙▪◦●○■□‣⁃➢➤►✓✔\uf0b7\uf0a7\uf0d8\uf0fc\uf076\uf0a8"
+MEANINGFUL_SYMBOLS = "✕✖✗✘☐☑☒☎✆✉☞→➔"  # signs that mean something in front of a line
 # [n], (1) / 1. / 1) and a. / a); not initials ("A.") or abbreviations ("no.", "vol.").
-_LIST_MARKER = re.compile(r"^(?:\[\d+\]|[·\-–*]|\(?\d{1,2}[.)]|\(?[a-z][.)])\s")
-_CJK = re.compile("[\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef]")
+LIST_MARKER_PATTERN = re.compile(r"^(?:\[\d+\]|[·\-–*]|\(?\d{1,2}[.)]|\(?[a-z][.)])\s")
+CJK_PATTERN = re.compile("[\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef]")
 _BOLD = re.compile(r"bold|black|heavy|demi|medi(?!um)|cmbx|sfbx|cmssbx|-\d-[6-9]00$", re.I)
 # Old TeX text fonts name no Unicode for their ligatures; the slots are the same in all of them.
-_TEX_TEXT = re.compile(r"(?:^|\+)cm(?:r|bx|ti|sl|ss)[a-z]*\d", re.I)
-_TEX_LIGATURES = {"(cid:11)": "ff", "(cid:12)": "fi", "(cid:13)": "fl", "(cid:14)": "ffi", "(cid:15)": "ffl"}
+TEX_TEXT_FONT_PATTERN = re.compile(r"(?:^|\+)cm(?:r|bx|ti|sl|ss)[a-z]*\d", re.I)
+TEX_LIGATURES = {"(cid:11)": "ff", "(cid:12)": "fi", "(cid:13)": "fl", "(cid:14)": "ffi", "(cid:15)": "ffl"}
 _MONO = re.compile(r"courier|mono(?!type)|consol|cmtt|menlo|typewriter", re.I)
 
 
 @lru_cache(maxsize=1024)
-def _font_style(name):
+def font_style(name):
     """Whether this font is bold, and whether it is fixed-width."""
     return _BOLD.search(name) is not None, _MONO.search(name) is not None
 
 
-def _settle_baselines(chars):
+def align_baselines(chars):
     """Give every upright character the same box around its baseline.
 
     A font's declared descent can be wildly off (TeX symbol fonts: a full line), which
@@ -54,10 +54,10 @@ def _settle_baselines(chars):
                 c[key] += shift
 
 
-def _settle_spaces(chars):
+def repair_word_spaces(chars):
     """The characters with the word breaks their gaps show, where the file has none or misplaces them.
 
-    Tightly set words lie closer than WORD_GAP, letterspaced ones wider apart, and in the text
+    Tightly set words lie closer than WORD_GAP_OPTIONS says, letterspaced ones wider apart, and in the text
     layer of a scan a space can stand behind the start of the next word.
     """
     found: list[dict] = []
@@ -98,7 +98,7 @@ def _settle_spaces(chars):
     return found
 
 
-def _mark_scripts(chars):
+def mark_superscripts(chars):
     """Mark raised and lowered small characters and put them on their base line.
 
     Without this "10²⁰" reads as 1020, and a subscript becomes a line of its own.
@@ -147,12 +147,12 @@ def _mark_scripts(chars):
         chars[end]["text"] += marks[1]
 
 
-def _literal(text):
+def escape_page_text(text):
     """Page text that must not turn into tags, links or (invisible) link definitions."""
     return escape_text(text)
 
 
-def _finish(markdown):
+def resolve_private_marks(markdown):
     """Resolve the private marks now that the whole document's vocabulary is known."""
     broken = re.compile(rf"([^\W\d_]*)-{_HYPHEN}([^\W\d_]*)")
     rest = re.sub(r"HYBRIDPAGE\w+", "", broken.sub(" ", markdown)).lower()  # random hexadecimal holds words such as "deed"
@@ -176,19 +176,19 @@ def _finish(markdown):
     markdown = re.sub(rf"(?<![<\]\\&~])(?:{_SUP_END}{_SUP}|{_SUB_END}{_SUB})", "", markdown)
     for mark, tag in ((_SUP, "<sup>"), (_SUP_END, "</sup>"), (_SUB, "<sub>"), (_SUB_END, "</sub>")):
         markdown = markdown.replace(mark, tag)
-    return _MARKS.sub("\ufffd", markdown)  # the document's own
+    return PRIVATE_MARKS_PATTERN.sub("\ufffd", markdown)  # the document's own
 
 
-def _join_lines(left, right):
-    """Join two lines of one paragraph; a line-end hyphen is judged later in _finish()."""
+def join_lines(left, right):
+    """Join two lines of one paragraph; a line-end hyphen is judged later in resolve_private_marks()."""
     if re.search(r"\w-$", left) and right[:1].isalnum():
         return left + _HYPHEN + right
-    if left and right and _CJK.match(left[-1]) and _CJK.match(right[0]):
+    if left and right and CJK_PATTERN.match(left[-1]) and CJK_PATTERN.match(right[0]):
         return left + right
     return left + " " + right
 
 
-def decoded(value):
+def decode_pdf_string(value):
     """The text of a PDF string. UTF-8 came with PDF 2.0, and careless programs wrote it long before."""
     from pdfminer.utils import decode_text
 
@@ -200,7 +200,7 @@ def decoded(value):
     return decode_text(value)
 
 
-def _light_annotations(page):
+def reduce_annotations(page):
     """Keep only the annotation keys this converter reads.
 
     pdfplumber resolves annotations recursively and fails the whole page on tagged
@@ -237,12 +237,12 @@ def _light_annotations(page):
     return page.annots
 
 
-def _annotation_markdown(annots, page):
+def annotations_to_markdown(annots, page):
     """List links, filled form fields and comments; they live outside the page text."""
     from html import unescape
     from pdfminer.pdftypes import PDFStream, resolve1
     from pdfminer.psparser import PSLiteral
-    from .pdf_regions import _sideways_lines
+    from .pdf_regions import read_rotated_text
     from .pdf_words import text_words
 
     def text(value):
@@ -250,9 +250,9 @@ def _annotation_markdown(annots, page):
         if isinstance(value, PSLiteral):
             value = value.name
         elif isinstance(value, PDFStream):
-            value = decoded(value.get_data())
+            value = decode_pdf_string(value.get_data())
         elif isinstance(value, bytes):
-            value = decoded(value)
+            value = decode_pdf_string(value)
         elif not isinstance(value, (str, int, float)):
             value = ""
         return " ".join(str(value).split())
@@ -294,7 +294,7 @@ def _annotation_markdown(annots, page):
         return [c for c in chars if any(x0 <= (c["x0"] + c["x1"]) / 2 <= x1 and top <= (c["top"] + c["bottom"]) / 2 <= bottom
                                         for x0, x1, top, bottom in boxes)]
 
-    escape = escape_inline
+    escape = escape_inline_text
     words, written, room = None, "".join("".join(c["text"] for c in page.chars).split()), 2000
     links, fields, notes = [], [], []
     for annot in annots:
@@ -306,7 +306,7 @@ def _annotation_markdown(annots, page):
         uri = annot.get("uri")
         file = resolve1(data.get("FS"))
         name = text(file.get("UF") or file.get("F")) if isinstance(file, dict) else ""
-        if uri and without_path(str(uri)) != str(uri):
+        if uri and description_without_path(str(uri)) != str(uri):
             name = unquote(str(uri))
         name = re.sub(r"(\.\w{2,5})#.*", r"\1", re.split(r"[\\/]", name)[-1])  # "a.ppt#264,9,Slide 9"
         if uri and markdown_link("", str(uri)) or kind == "Link" and name or kind == "StrikeOut":
@@ -322,7 +322,7 @@ def _annotation_markdown(annots, page):
                 boxes = [(min(quad[::2]), max(quad[::2]), page.height - max(quad[1::2]), page.height - min(quad[1::2])) for quad in quads] or boxes
             anchor = " ".join(w["text"] for w in covered(words, *boxes))
             if not anchor and sideways:
-                anchor = " ".join(_sideways_lines(covered(sideways, *boxes), page.width, page.height))
+                anchor = " ".join(read_rotated_text(covered(sideways, *boxes), page.width, page.height))
             if kind == "StrikeOut":
                 struck = f"struck out: {anchor}" if anchor else ""
             elif uri and markdown_link("", str(uri)):
@@ -337,9 +337,9 @@ def _annotation_markdown(annots, page):
             if value and value != "Off" and (len("".join(drawn)) < 2):
                 fields.append(f"{escape(name)}: {escape(value)}")
         elif kind == "FileAttachment":
-            about = without_path(text(data.get("Contents")))
+            about = description_without_path(text(data.get("Contents")))
             inside = isinstance(file, dict) and file.get("EF")  # then it is at the end of the result
-            notes.append(f"Attached file{'' if inside else ', not converted'}: {escape(_file_name(name) or 'unnamed')}"
+            notes.append(f"Attached file{'' if inside else ', not converted'}: {escape(safe_file_name(name) or 'unnamed')}"
                          + (f" ({escape(about)})" if about not in {"", name} else ""))
         elif kind not in {"Popup", "Link"}:
             author = text(data.get("T"))
@@ -350,16 +350,16 @@ def _annotation_markdown(annots, page):
             comment = "; ".join(filter(None, (struck if kind == "StrikeOut" else "", comment)))
             if comment:
                 notes.append((escape(author) + ": " if author else "") + escape(comment))
-    return note_lists((("Links", links), ("Form fields", fields), ("Comments", notes)))
+    return titled_bullet_lists((("Links", links), ("Form fields", fields), ("Comments", notes)))
 
 
-_WORD = re.compile(r"[^\W_]{3,}")
+WORD_PATTERN = re.compile(r"[^\W_]{3,}")
 _RTL = re.compile("[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]")
 _PRESENTATION = re.compile("[\ufb00-\ufdff\ufe70-\ufefe]+")
 _LTR_RUN = re.compile(r"[0-9A-Za-z](?:[0-9A-Za-z.,:%/-]*[0-9A-Za-z])?")
 
 
-def _logical_text(text):
+def to_logical_order(text):
     """pdfminer returns right-to-left lines in visual order, often as presentation forms."""
     letters = [c for c in text if c.isalpha()]
     if letters and 2 * sum(1 for c in letters if _RTL.match(c)) >= len(letters):
@@ -369,7 +369,7 @@ def _logical_text(text):
     return _PRESENTATION.sub(lambda match: unicodedata.normalize("NFKC", match.group()), text)
 
 
-def _pdfium_page_text(document, index):
+def pdfium_page_text(document, index):
     """PDFium's own text for one page; None when PDFium cannot load it."""
     import pypdfium2 as pdfium
     try:

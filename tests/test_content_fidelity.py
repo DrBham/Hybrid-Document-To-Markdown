@@ -9,7 +9,7 @@ from pptx.util import Inches
 
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
-from tools.q5_corpus import make_pdf
+from tools.benchmark_files import make_pdf
 
 
 def convert(path, **options):

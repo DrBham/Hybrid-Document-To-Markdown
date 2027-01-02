@@ -7,7 +7,7 @@ import math
 import re
 
 from ..core import progress
-from .pdf_text import _pdfium_page_text
+from .pdf_text import pdfium_page_text
 
 _UNMAPPED = re.compile("\\(cid:\\d+\\)|[\x00-\x1f\ufffd\ue000-\uefff]")
 STAMP = 150  # characters
@@ -22,14 +22,14 @@ def is_scan(page, chars, document):
     inked = len("".join(inked))
     unmapped = sum(bool(_UNMAPPED.fullmatch(c["text"])) for c in chars)
     if unmapped > inked:
-        text = _pdfium_page_text(document, page.page_number - 1) or ""  # PDFium knows more fonts
+        text = pdfium_page_text(document, page.page_number - 1) or ""  # PDFium knows more fonts
         return len(_UNMAPPED.sub("", "".join(text.split()))) < unmapped / 2
     if inked:  # a stamp or a file number on a scan is no text layer
-        return inked < STAMP and fills_page(page)
+        return inked < STAMP and is_covered_by_pictures(page)
     return bool(page.images) or len(page.curves) > 50
 
 
-def fills_page(page):
+def is_covered_by_pictures(page):
     """True when one picture, or one cut into strips, covers the page."""
     strips = Counter()
     for image in page.images:
@@ -38,7 +38,7 @@ def fills_page(page):
     return max(strips.values(), default=0) > 0.85 * page.width * page.height
 
 
-def read_scan(page, document, index, counts):
+def recognize_page_text(page, document, index, counts):
     """Put the text and rules that OCR finds on a page into its objects; False when there are none."""
     from . import ocr
 
@@ -48,8 +48,8 @@ def read_scan(page, document, index, counts):
         return False
     picture, scale = drawn
     try:
-        with progress.inside_a_part():
-            reading = ocr.read(picture)
+        with progress.inside_embedded_file():
+            reading = ocr.recognize_text(picture)
     except Exception:  # no memory left, or a model that will not load: the page keeps its picture
         counts["failed_pages"] += 1
         return False
@@ -61,7 +61,7 @@ def read_scan(page, document, index, counts):
         own = []
     if sum(len(line.glyphs) for line in reading.lines) < 3 * len(own):
         return False  # a slide with a picture behind it: the text layer holds what counts
-    body = ocr.body_size(reading.lines) / scale
+    body = ocr.body_text_size(reading.lines) / scale
     zoom = 1 if 6 < body < 18 else BODY_SIZE / body  # many scans give a wrong paper size
     left, top = page.cropbox[:2]
     if reading.turned or zoom != 1:
@@ -93,7 +93,7 @@ def _render(document, index, page):
         sheet = document[index]
         try:
             width, height = sheet.get_size()
-            if min(width, height) <= 0 or not safe_pictures(sheet):
+            if min(width, height) <= 0 or not replace_dangerous_pictures(sheet):
                 return None
             # The pictures decide: a page may claim any paper size.
             dense = max((max(image["srcsize"][0] / (image["x1"] - image["x0"]), image["srcsize"][1] / (image["bottom"] - image["top"]))
@@ -112,7 +112,7 @@ def _render(document, index, page):
         return None
 
 
-def safe_pictures(sheet):
+def replace_dangerous_pictures(sheet):
     """PDFium can end the process on damaged JPEG 2000 data: let Pillow try each such picture first."""
     from PIL import Image
     import pypdfium2.raw as raw

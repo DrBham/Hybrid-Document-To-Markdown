@@ -58,7 +58,7 @@ def load_theme_fonts() -> None:
 
 C = COLORS
 
-# Only what does not paint itself: the parts of the window do that in parts.py, rows.py, strip.py and result.py.
+# Only what does not paint itself: the parts of the window do that in widgets.py, file_list.py, status_strip.py and result_panel.py.
 APP_STYLESHEET = f"""
 QMainWindow, QWidget#appRoot {{ background-color: {C["bg"]}; }}
 QDialog, QMessageBox {{ background-color: {C["surface"]}; color: {C["text"]}; }}

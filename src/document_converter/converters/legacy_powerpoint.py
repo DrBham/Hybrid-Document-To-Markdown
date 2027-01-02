@@ -1,7 +1,7 @@
 """Read PowerPoint 97-2003 presentations (.ppt, .pps) as one local HTML page.
 
-The page then goes through LocalHtmlConverter. Order, wording and warnings follow
-pptx_source.SlideWriter, so a deck reads the same in both formats.
+The page then goes through HtmlConverter. Order, wording and warnings follow
+pptx_reader.SlideWriter, so a deck reads the same in both formats.
 """
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field, replace
@@ -17,15 +17,15 @@ import olefile
 
 from ..core import progress
 from ..core.models import UnsupportedSource
-from ..core.serialization import without_path
-from ..embedded_media.pictures import as_png
+from ..core.markdown_escaping import description_without_path
+from ..embedded_media.picture_formats import convert_to_png
 from .docx_structure import CODE_FONTS
-from .embedded import part_markdown, part_token
-from .office_crypto import rc4, rc4_key
-from .office_package import DAMAGED, compound_file
-from .cell_format import BUILTIN, number_text
-from .open_documents import _page
-from .pptx_source import HIDDEN_WARNING, _label, _link, in_reading_order, inline_html, symbol_text
+from .embedded_files import convert_embedded_file, new_placeholder_block
+from .office_crypto import rc4_cipher, rc4_key_function
+from .office_package import DAMAGED_MESSAGE, open_compound_file
+from .cell_format import BUILTIN_NUMBER_FORMATS, format_number
+from .epub_reader import write_html_page
+from .pptx_reader import HIDDEN_SLIDES_WARNING, list_number_text, safe_web_address, shapes_in_reading_order, join_inline_pieces, symbol_text
 
 # Record types of [MS-PPT] and [MS-ODRAW] that lead to something a reader sees.
 DOCUMENT, SLIDE, SLIDE_ATOM, NOTES, ENVIRONMENT, SLIDE_PERSIST = 0x3E8, 0x3EE, 0x3EF, 0x3F0, 0x3F2, 0x3F3
@@ -299,7 +299,7 @@ def _properties(record):
 @dataclass(eq=False)
 class _Shape:
     kind: int = 0
-    left: float = 0  # these four in EMU on the slide, as in_reading_order compares them
+    left: float = 0  # these four in EMU on the slide, as shapes_in_reading_order compares them
     top: float = 0
     right: float = 0
     bottom: float = 0
@@ -327,11 +327,11 @@ class _Deck:
         self.key = None
         self.places, document = self.directory(user.number(16))
         if user.number(12) == 0xF3D1C4DF:
-            self.key = rc4_key(self.live(self.record(user.number(16)).number(28), LOCK).body(), password)
+            self.key = rc4_key_function(self.live(self.record(user.number(16)).number(28), LOCK).body(), password)
             self.sealed = self.stream.end + self.pictures.end  # bytes still to open: no record of a sound file is in two places
         self.document = self.live(document, DOCUMENT)
         if not self.document:
-            raise UnsupportedSource(DAMAGED)
+            raise UnsupportedSource(DAMAGED_MESSAGE)
         environment = self.document.find(ENVIRONMENT)
         self.fonts = [_string(font.body()[:64]).lower() for font in environment.find(FONTS) if font.kind == FONT]
         externals = self.document.find(EXTERNALS)
@@ -374,7 +374,7 @@ class _Deck:
     def opened(self, stream, place, number, picture=False):
         """A locked record. A picture is locked in parts: its head, each digest, what stands before its content, and the content."""
         key = self.key(number)
-        head = rc4(key, stream.data[place:place + 8])
+        head = rc4_cipher(key, stream.data[place:place + 8])
         data = stream.data[place:place + 8 + int.from_bytes(head[4:], "little")]
         if len(data) > self.sealed or len(head) < 8:
             return _Record()
@@ -383,7 +383,7 @@ class _Deck:
         if picture:
             digests = 8, 24, *((40,) if head[0] & 16 else ())
             cuts[1:1] = *digests, digests[-1] + (34 if head[2] in {0x1A, 0x1B, 0x1C} else 1)
-        data = b"".join(rc4(key, data[start:end]) for start, end in zip(cuts, cuts[1:]))
+        data = b"".join(rc4_cipher(key, data[start:end]) for start, end in zip(cuts, cuts[1:]))
         return next(iter(_Record(data, end=len(data))), _Record())
 
     def unzip(self, data):
@@ -560,7 +560,7 @@ class _Deck:
             index = bisect_right(text.links, (left, float("inf"))) - 1
             link = text.links[index][2] if index >= 0 and left < text.links[index][1] else text.link
             pieces.append((tags, self.links.get(link), escape(content, quote=False).replace("\v", "<br>")))
-        return inline_html(pieces)
+        return join_inline_pieces(pieces)
 
     def paragraphs(self, text):
         """(first character, last character + 1, level, bullet) of each paragraph with something in it.
@@ -622,7 +622,7 @@ class _Deck:
             if kind == "ul" and name:
                 value = counters[level] + bullet[1]
                 counters[level] += 1
-                label = _label(name, value)
+                label = list_number_text(name, value)
             output.append(f"<li>{label}{content}")
         close()
         return "".join(output)
@@ -642,7 +642,7 @@ class _Deck:
         cells = [shape for shape in group.children if shape.kind != LINE and shape.children is None]
         tops, lefts = sorted({round(cell.top) for cell in cells}), sorted({round(cell.left) for cell in cells})
         if max(len(cells), len(tops) * len(lefts)) > MAX_GRID:
-            return "".join(self.drawn(cell) for cell in in_reading_order(cells))
+            return "".join(self.drawn(cell) for cell in shapes_in_reading_order(cells))
         rows, columns = ({place: index for index, place in enumerate(places)} for places in (tops, lefts))
         grid, covered = {}, set()
         for cell in cells:
@@ -653,7 +653,7 @@ class _Deck:
             for start, end, level, bullet in self.paragraphs(cell.text) if cell.text else ():
                 line = self.runs(cell.text, start, end)
                 if isinstance(bullet, tuple):
-                    line = _label(_number_type(bullet), bullet[1] + counted.setdefault((level, bullet), 0)) + line
+                    line = list_number_text(_number_type(bullet), bullet[1] + counted.setdefault((level, bullet), 0)) + line
                     counted[level, bullet] += 1
                 lines.append(line)
             content = grid.get((row, column), (0, 0, ""))[2] + "".join(f"<p>{line}</p>" for line in lines)
@@ -686,7 +686,7 @@ class _Deck:
         if shape.children is not None:
             if shape.on(TABLE, 1):
                 return self.table(shape)
-            return self.description(shape) + "".join(self.drawn(child) for child in in_reading_order(shape.children)) + self.click(shape)
+            return self.description(shape) + "".join(self.drawn(child) for child in shapes_in_reading_order(shape.children)) + self.click(shape)
         output, number = "", shape.properties.get(PICTURE, (0,))[0]
         if not number and shape.properties.get(FILL_KIND, (0,))[0] == 3 and shape.properties.get(FILLED, (0x10,))[0] & 0x10:
             number = shape.properties.get(FILL_PICTURE, (0,))[0]  # a picture stretched over the shape, not tiles
@@ -713,12 +713,12 @@ class _Deck:
     def click(self, shape):
         """The address that a click on a shape without text opens."""
         url = self.links.get(shape.link)
-        return _link(url) if url else ""
+        return safe_web_address(url) if url else ""
 
     @staticmethod
     def description(shape):
         """The alternative text that a person wrote for a drawing."""
-        text = " ".join(without_path(_clean(shape.string(DESCRIPTION))).split())
+        text = " ".join(description_without_path(_clean(shape.string(DESCRIPTION))).split())
         return f"<p>{escape(f'[Alternative text: {text}]', quote=False)}</p>" if text else ""
 
     def embedded(self, shape, picture):
@@ -745,7 +745,7 @@ class _Deck:
         if record.instance == 1:  # compressed behind its size
             data = self.unzip(data[4:])
         try:
-            with compound_file(BytesIO(data)) as container:
+            with open_compound_file(BytesIO(data)) as container:
                 def stream(*names):
                     return next((container.openstream(name).read() for name in names if container.exists(name)
                                  and container.get_type(name) == olefile.STGTY_STREAM), b"")
@@ -765,14 +765,14 @@ class _Deck:
         elif not kind:
             return False, ""
         # A slide shows the results of a sheet, never its formulas.
-        markdown, warnings = part_markdown(data, name, replace(self.options, spreadsheet_view="cached"))
+        markdown, warnings = convert_embedded_file(data, name, replace(self.options, spreadsheet_view="cached"))
         for warning in warnings:
             self.warn(warning)
         if not markdown:
             return False, f"<p>{escape(f'[Embedded object: {name}]')}</p>" if data is not package and not kind else ""
         if name.endswith((".ppt", ".pptx")):
             markdown = re.sub(r"^<!-- Slide number: \d+ -->\n*", "", markdown, flags=re.M)
-        token = part_token()
+        token = new_placeholder_block()
         self.parts[token] = markdown
         return "Chart" in program, f"<div>{token}</div>"
 
@@ -821,13 +821,13 @@ class _Deck:
             return data, ".jpg"
         if data.startswith(b"GIF8"):
             return data, ".gif"
-        data = as_png(data)
+        data = convert_to_png(data)
         return data, ".png"
 
     def slide(self, page, outline):
         """One slide as HTML: title, shapes from top to bottom, notes."""
         self.style = self.master(page)
-        shapes = in_reading_order(self.shapes(page, outline))
+        shapes = shapes_in_reading_order(self.shapes(page, outline))
         texts = [shape for shape in shapes if shape.text is not None and not self.hidden(shape)]
         titles = [shape for shape in texts if shape.placeholder in TITLES]
         if not titles:  # a title that lost its placeholder keeps its kind of text
@@ -843,7 +843,7 @@ class _Deck:
         if not notes:
             return output
         self.furniture(notes.find(HEADERS) or self.headers.get(4, _Record()))
-        body = "".join(map(self.drawn, in_reading_order(self.shapes(notes, []))))
+        body = "".join(map(self.drawn, shapes_in_reading_order(self.shapes(notes, []))))
         return output + ("<h3>Notes:</h3>" + body if body else "")
 
     def backdrop(self, page):
@@ -852,7 +852,7 @@ class _Deck:
             for shape in shapes:
                 if self.hidden(shape) or shape.placeholder:
                     continue
-                collect(in_reading_order(shape.children or ()))
+                collect(shapes_in_reading_order(shape.children or ()))
                 text = shape.text.text if shape.text else shape.string(WORDART)
                 fields = shape.text.fields if shape.text else {}
                 words = " ".join(_clean("".join(sign for at, sign in enumerate(text) if at not in fields)).split())
@@ -866,7 +866,7 @@ class _Deck:
                 return
             if page not in self.backdrops:
                 self.backdrops.add(page)
-                collect(in_reading_order(self.shapes(page, [])))
+                collect(shapes_in_reading_order(self.shapes(page, [])))
 
     def furniture(self, headers, master=None):
         """Header, footer and fixed date of a page; a footer without a text of its own shows the master's."""
@@ -892,7 +892,7 @@ class _Deck:
     def convert(self):
         blocks, hidden = [], []
         for number, (place, _, outline) in enumerate(self.slides, 1):
-            token = part_token()
+            token = new_placeholder_block()
             self.parts[token] = f"<!-- Slide number: {number} -->"
             blocks.append(f"<div>{token}</div>")
             page, self.number = self.live(place, SLIDE), number
@@ -908,7 +908,7 @@ class _Deck:
                 self.warn("Some slides are damaged; at most their outline could be read.")
             progress.report(number, len(self.slides))
         if hidden:
-            self.warnings.insert(0, HIDDEN_WARNING.format(", ".join(map(str, hidden))))
+            self.warnings.insert(0, HIDDEN_SLIDES_WARNING.format(", ".join(map(str, hidden))))
         extras = ""
         for title, items, notice in (
             ("Headers and footers", self.edges, "Slide headers, footers and dates are listed at the end."),
@@ -922,7 +922,7 @@ class _Deck:
 
 def _graph(data):
     """The title and data sheet of a Microsoft Graph chart; its records follow [MS-OGRAPH]."""
-    book, cells, title, text, formats = _Biff(data), {}, "", "", dict(BUILTIN)
+    book, cells, title, text, formats = _Biff(data), {}, "", "", dict(BUILTIN_NUMBER_FORMATS)
     for kind, body in book:
         if kind in {3, 4} and len(body) >= 8:  # a number or a text of the data sheet
             place = struct.unpack_from("<HH", body)
@@ -930,7 +930,7 @@ def _graph(data):
                 cells[place] = book.string(body, 7)
             elif len(body) >= 15:
                 value, shown = struct.unpack_from("<d", body, 7)[0], formats.get(int.from_bytes(body[5:7], "little"))
-                cells[place] = number_text(value, shown)
+                cells[place] = format_number(value, shown)
         elif kind == 0x41E:
             formats[int.from_bytes(body[:2], "little")] = book.string(body, 2)
         elif kind == 0x100D:
@@ -997,7 +997,7 @@ def _deck_95(data):
     slides = [slide for part in document if part.kind == 0x7D0 for slide in part if slide.kind == SLIDE]
     blocks, parts = [], {}
     for number, slide in enumerate(slides, 1):
-        token = part_token()
+        token = new_placeholder_block()
         parts[token] = f"<!-- Slide number: {number} -->"
         blocks.append(f"<div>{token}</div>")
         for kind, lines in sorted(_texts_95(slide), key=lambda text: text[0] not in TITLES_95):
@@ -1026,19 +1026,19 @@ def _texts_95(page):
                 collect(part, shape)
 
     collect(page, _Shape())
-    return [(shape.placeholder, shape.text) for shape in in_reading_order(shapes) if shape.text]
+    return [(shape.placeholder, shape.text) for shape in shapes_in_reading_order(shapes) if shape.text]
 
 
 def _streams(source):
     """{name: content} of the streams a presentation needs, empty where one is missing."""
     names = "PowerPoint Document", "Pictures", "Current User", "Header", "PP40"
     try:
-        with compound_file(str(source)) as container:
+        with open_compound_file(str(source)) as container:
             root = "PP97_DUALSTORAGE/" if container.exists("PP97_DUALSTORAGE") else ""  # beside a copy for PowerPoint 95
             return {name: container.openstream(root + name).read()
                     if container.get_type(root + name) == olefile.STGTY_STREAM else b"" for name in names}
     except Exception as exc:  # olefile has no common error for damaged files
-        raise UnsupportedSource(DAMAGED) from exc
+        raise UnsupportedSource(DAMAGED_MESSAGE) from exc
 
 
 def ppt_to_html(source, folder, options, password=None):
@@ -1049,8 +1049,8 @@ def ppt_to_html(source, folder, options, password=None):
     if streams["Header"]:
         blocks, parts = _deck_95(streams["PowerPoint Document"])
         if not blocks:
-            raise UnsupportedSource(DAMAGED)
-        return _page("", blocks, folder), [WARNING_95], parts
+            raise UnsupportedSource(DAMAGED_MESSAGE)
+        return write_html_page("", blocks, folder), [WARNING_95], parts
     deck = _Deck(streams, folder, options, password)
     blocks = deck.convert()
-    return _page("", blocks, folder), deck.warnings, deck.parts
+    return write_html_page("", blocks, folder), deck.warnings, deck.parts

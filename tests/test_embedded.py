@@ -16,7 +16,7 @@ from PIL import Image
 from pptx import Presentation
 
 from compound_file import compound_file
-from document_converter.converters.embedded import MAX_OBJECTS, NOT_CONVERTED, Objects, _below, linked_name, object_file, part_markdown
+from document_converter.converters.embedded_files import MAX_EMBEDDED_FILES, NOT_CONVERTED_WARNING, EmbeddedFiles, lower_headings, linked_file_name, unwrap_embedded_object, convert_embedded_file
 from document_converter.core.models import UnsupportedSource
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
@@ -124,10 +124,10 @@ def test_files_inside_files_end(tmp_path):
     result = ConverterRouter().convert(tmp_path / "deep.docx")
     assert "level 2" in result.markdown and "level 1" not in result.markdown and "3 deep" in result.warnings[0]
     assert result.markdown.endswith("[Embedded object: Word.Document.12]")
-    objects = Objects(ConversionOptions())
-    Objects.total = MAX_OBJECTS
-    assert objects.add(workbook("Data")) is None and objects.warnings == [NOT_CONVERTED]
-    assert "level 3" in part_markdown(data, "mail.docx", ConversionOptions())[0]
+    objects = EmbeddedFiles(ConversionOptions())
+    EmbeddedFiles.total = MAX_EMBEDDED_FILES
+    assert objects.add(workbook("Data")) is None and objects.warnings == [NOT_CONVERTED_WARNING]
+    assert "level 3" in convert_embedded_file(data, "mail.docx", ConversionOptions())[0]
 
 
 def test_picture_files_and_parts_of_the_text(tmp_path):
@@ -166,7 +166,7 @@ def test_one_file_alone_does_not_fill_the_result(tmp_path):
 
 @pytest.mark.parametrize("label", ["hybrid-media-ab", " HYBRID-MEDIA-AB ", "\nhybrid-media-ab"])
 def test_a_text_cannot_put_an_address_in_the_place_of_a_picture(label):
-    markdown, _ = part_markdown(f"[{label}]: https://evil.example/a.png".encode(), "a.txt", ConversionOptions(text_mode="readable"))
+    markdown, _ = convert_embedded_file(f"[{label}]: https://evil.example/a.png".encode(), "a.txt", ConversionOptions(text_mode="readable"))
     assert markdown.startswith("\\[")
 
 
@@ -220,15 +220,15 @@ def test_damaged_xml_is_reported(tmp_path):
 
 def test_object_file_finds_what_is_wrapped():
     book = workbook("Data")
-    assert object_file(book) == ("object.xlsx", book)
-    assert object_file(compound_file({"Package": book})) == ("object.xlsx", book)
-    assert object_file(compound_file({"CONTENTS": b"%PDF-1.4"})) == ("object.pdf", b"%PDF-1.4")
-    assert object_file(dropped(b"a.pdf", b"%PDF")) == ("a.pdf", b"%PDF")
-    assert object_file(compound_file({"WordDocument": b"x" * 600}))[0] == "object.doc"
+    assert unwrap_embedded_object(book) == ("object.xlsx", book)
+    assert unwrap_embedded_object(compound_file({"Package": book})) == ("object.xlsx", book)
+    assert unwrap_embedded_object(compound_file({"CONTENTS": b"%PDF-1.4"})) == ("object.pdf", b"%PDF-1.4")
+    assert unwrap_embedded_object(dropped(b"a.pdf", b"%PDF")) == ("a.pdf", b"%PDF")
+    assert unwrap_embedded_object(compound_file({"WordDocument": b"x" * 600}))[0] == "object.doc"
     for data in (b"", b"text", book[:500], compound_file({"Workbook": b"\x09\x08\x10\0\0\6\5\0"})[:700]):
-        assert object_file(data) is None
+        assert unwrap_embedded_object(data) is None
 
 
 def test_names_and_headings():
-    assert linked_name("file:///\\\\server\\a!b\\Data.xlsx!Sheet1!R1") == "Data.xlsx"
-    assert _below("# A\n\n```\n# code\n```\n\n###### B", 2) == "### A\n\n```\n# code\n```\n\n###### B"
+    assert linked_file_name("file:///\\\\server\\a!b\\Data.xlsx!Sheet1!R1") == "Data.xlsx"
+    assert lower_headings("# A\n\n```\n# code\n```\n\n###### B", 2) == "### A\n\n```\n# code\n```\n\n###### B"

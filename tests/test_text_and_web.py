@@ -6,7 +6,7 @@ import pytest
 from document_converter.core.encoding import decode_text
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
-from document_converter.core.serialization import table
+from document_converter.core.markdown_escaping import pipe_table
 
 
 def convert(tmp_path, name, content):
@@ -201,7 +201,7 @@ def test_csv_over_the_cell_limit_is_kept_as_text(tmp_path):
 
 
 def test_table_cells_stay_readable_and_inside_the_row():
-    assert table([["first_name", "R&D", "C:\\temp", "_x_", "&lt;", "a\\|b", "<i>"]]).splitlines()[0] == (
+    assert pipe_table([["first_name", "R&D", "C:\\temp", "_x_", "&lt;", "a\\|b", "<i>"]]).splitlines()[0] == (
         "| first_name | R&D | C:\\temp | \\_x\\_ | &amp;lt; | a\\\\\\|b | \\<i> |")
 
 

@@ -6,12 +6,12 @@ from pdfminer.fontmetrics import FONT_METRICS
 
 from test_legacy_word import word
 
-from document_converter.converters.layout_pdf import _line_facts
+from document_converter.converters.pdf_converter import _line_facts
 from document_converter.converters.pdf_tables import _repair_cell_text
-from document_converter.converters.pdf_text import _finish, _font_style, _join_lines
+from document_converter.converters.pdf_text import resolve_private_marks, font_style, join_lines
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
-from tools.q5_corpus import make_pdf
+from tools.benchmark_files import make_pdf
 
 WIDTHS = FONT_METRICS["Helvetica"][1]
 LEFT, RIGHT = 72, 523
@@ -162,7 +162,7 @@ def test_labels_keep_their_values_and_the_table_ends_with_them(tmp_path):
 
 def test_repeated_words_keep_their_hyphen_at_a_line_end():
     lines = (("setiap undang-", "undang"), ("perundang-", "undangan"), ("sebaik-", "baiknya"), ("ibu-", "ibu"), ("pelak-", "sanaan"))
-    assert [_finish(_join_lines(*pair)) for pair in lines] == [
+    assert [resolve_private_marks(join_lines(*pair)) for pair in lines] == [
         "setiap undang-undang", "perundang-undangan", "sebaik-baiknya", "ibu-ibu", "pelaksanaan"]
     assert _repair_cell_text("masing-\nmasing") == ("masing-masing", 1)
     assert _repair_cell_text("Rp 5.000,-\nper bulan") == ("Rp 5.000,-\nper bulan", 0)
@@ -175,7 +175,7 @@ def test_symbol_and_weight_in_font_names():
     chars = [{"text": c, "x0": 5 * x, "x1": 5 * x + 5, "size": 10, "fontname": "OCR"} for x, c in enumerate("1.Daerah")]
     facts = _line_facts({"chars": chars, "text": "1.Daerah", "x0": 0, "x1": 40, "top": 0, "bottom": 10})
     assert facts["text"] == "1. Daerah"  # text recognition loses the small space
-    assert _font_style("QDBAAA+Arial-0-700")[0] and not _font_style("QDBAAA+Arial-0-400")[0]
+    assert font_style("QDBAAA+Arial-0-700")[0] and not font_style("QDBAAA+Arial-0-400")[0]
 
 
 def test_centred_section_names_are_headings_in_every_word_format(tmp_path):

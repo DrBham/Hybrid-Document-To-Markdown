@@ -7,7 +7,7 @@ from PIL import Image
 import pytest
 import xlsxwriter
 
-from document_converter.converters.cell_format import number_text, text_in_format
+from document_converter.converters.cell_format import format_number, format_text
 from document_converter.core.models import UnsupportedSource
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
@@ -60,7 +60,7 @@ def rewrite(path, change):
     ("60", "d mmm yyyy", "29 Feb 1900"), ("-3", "yyyy-mm-dd", "-3"), ("1E+300", "yyyy", "1E+300"), ("abc", "0%", "abc"),
 ])
 def test_a_typed_number_shows_its_format_and_all_its_decimals(raw, code, shown):
-    assert number_text(raw, code) == shown
+    assert format_number(raw, code) == shown
 
 
 @pytest.mark.parametrize("raw, code, shown", [
@@ -69,16 +69,16 @@ def test_a_typed_number_shows_its_format_and_all_its_decimals(raw, code, shown):
     ("1500", MILLIONS, "1.5K"), ("0.00001234567", "General", "1.23457E-05"),
 ])
 def test_a_result_shows_what_excel_displays(raw, code, shown):
-    assert number_text(raw, code, typed=False) == shown
+    assert format_number(raw, code, typed=False) == shown
 
 
 def test_dates_count_from_1904_when_the_workbook_says_so():
-    assert number_text("44561", "yyyy-mm-dd", date1904=True) == "2026-01-01"
+    assert format_number("44561", "yyyy-mm-dd", date1904=True) == "2026-01-01"
 
 
 def test_texts_follow_the_text_part_of_a_format():
-    assert text_in_format("7a", '0;0;0;"No. "@') == "No. 7a"
-    assert text_in_format("x", ";;;") == "" and text_in_format("x", "0.00") == "x"
+    assert format_text("7a", '0;0;0;"No. "@') == "No. 7a"
+    assert format_text("x", ";;;") == "" and format_text("x", "0.00") == "x"
 
 
 def test_title_tables_and_notes_of_a_sheet_are_told_apart(tmp_path):

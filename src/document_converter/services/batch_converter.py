@@ -1,4 +1,4 @@
-"""Batch conversion service."""
+"""Converts a list of files, several at a time, and reports the progress of each to the caller."""
 
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
@@ -17,6 +17,9 @@ from .process_converter import (
 )
 
 
+_MIN_FREE_MEMORY = 500 * machine.MEBIBYTE  # below this, a file waits until another one is finished
+
+
 class BatchConverter:
     """Convert files independently, as many side by side as the computer has room for."""
 
@@ -25,16 +28,16 @@ class BatchConverter:
         if router is not None and options is not None:
             raise ValueError("Pass either a custom router or options, not both")
         self._router = router
-        self._process = ProcessConverter(options, timeout_seconds=timeout_seconds) if router is None else None
+        self._process_converter = ProcessConverter(options, timeout_seconds=timeout_seconds) if router is None else None
         self._cancelled = Event()
-        self._workers = workers
-        self._running, self._lock = 0, Lock()
+        self._max_parallel = workers
+        self._running_count, self._running_count_lock = 0, Lock()
         self._passwords: dict[Path, str] = {}
 
     def prepare(self, extension: str) -> None:
         """Load the parser of this format in the background, so that the first file starts at once."""
-        if self._process is not None:
-            Thread(target=self._process.prepare, args=(extension.lower(),), daemon=True).start()
+        if self._process_converter is not None:
+            Thread(target=self._process_converter.prepare, args=(extension.lower(),), daemon=True).start()
 
     def unlock(self, path: Path, password: str) -> None:
         """Use this password for the file, in its next conversion only."""
@@ -42,8 +45,8 @@ class BatchConverter:
 
     def close(self) -> None:
         """End the parser processes that wait for a file."""
-        if self._process is not None:
-            self._process.close()
+        if self._process_converter is not None:
+            self._process_converter.close()
 
     def cancel(self) -> None:
         """Stop the active built-in parser process and cancel remaining files.
@@ -74,28 +77,30 @@ class BatchConverter:
         if not paths:
             raise ValueError("Batch must contain at least one file")
 
-        extension = ", ".join(sorted({path.suffix.lower() for path in paths}))
+        extensions = ", ".join(sorted({path.suffix.lower() for path in paths}))
         outcomes: list[FileConversionOutcome | None] = [None] * len(paths)
         events: SimpleQueue = SimpleQueue()
-        workers = 1 if self._process is None else min(len(paths), self._workers or machine.workers())
+        parallel_count = 1  # a router that the caller gave converts in this process, one file after the other
+        if self._process_converter is not None:
+            parallel_count = min(len(paths), self._max_parallel or machine.parallel_conversions())
         try:
-            with ThreadPoolExecutor(workers) as pool:
+            with ThreadPoolExecutor(parallel_count) as pool:
                 try:
                     for index, path in enumerate(paths):
-                        pool.submit(self._work, index, path, events)
-                    left = len(paths)
-                    while left:
-                        kind, *event = events.get()
-                        if kind == "done":
-                            index, outcome = event
+                        pool.submit(self._convert_when_memory_allows, index, path, events)
+                    unfinished_count = len(paths)
+                    while unfinished_count:
+                        event_name, *details = events.get()
+                        if event_name == "done":
+                            index, outcome = details
                             outcomes[index] = outcome
-                            left -= 1
+                            unfinished_count -= 1
                             if on_outcome is not None:
                                 on_outcome(outcome)
-                        elif kind == "start" and on_start is not None:
-                            on_start(*event)
-                        elif kind == "progress" and on_progress is not None:
-                            on_progress(*event)
+                        elif event_name == "start" and on_start is not None:
+                            on_start(*details)
+                        elif event_name == "progress" and on_progress is not None:
+                            on_progress(*details)
                 except BaseException:
                     self.cancel()  # nobody waits for the other files any more
                     raise
@@ -103,17 +108,18 @@ class BatchConverter:
             self.close()  # after the last thread has given its worker back
 
         return BatchConversionResult(
-            extension=extension,
+            extension=extensions,
             outcomes=tuple(outcomes),
         )
 
-    def _work(self, index: int, path: Path, events: SimpleQueue) -> None:
-        # The count of workers was a guess before the batch: when the files turn out to need
+    def _convert_when_memory_allows(self, index: int, path: Path, events: SimpleQueue) -> None:
+        """Convert one file in a thread of the pool; its start, progress and outcome go to ``events``."""
+        # The number of parallel files was a guess before the batch: when they turn out to need
         # more memory than that, the next one waits for the others.
         while not self._cancelled.is_set():
-            with self._lock:
-                if not self._running or machine.memory()[1] > 500 * machine.MIB:
-                    self._running += 1
+            with self._running_count_lock:
+                if not self._running_count or machine.installed_and_free_memory()[1] > _MIN_FREE_MEMORY:
+                    self._running_count += 1
                     break
             self.close()  # a worker without a file holds memory that the others need
             self._cancelled.wait(0.2)
@@ -124,16 +130,19 @@ class BatchConverter:
             events.put(("start", path))
             outcome = self._convert_one(path, lambda done, total: events.put(("progress", path, done, total)))
         finally:
-            with self._lock:
-                self._running -= 1
+            with self._running_count_lock:
+                self._running_count -= 1
         events.put(("done", index, outcome))
 
-    def _convert_one(self, path: Path, inside=None) -> FileConversionOutcome:
+    def _convert_one(self, path: Path, on_progress=None) -> FileConversionOutcome:
         password = self._passwords.pop(path, None)
         try:
-            result = (self._process.convert(path, cancelled=self._cancelled, on_progress=inside,
-                                            **({"password": password} if password else {}))
-                      if self._process is not None else self._router.convert(path))
+            if self._process_converter is None:
+                result = self._router.convert(path)
+            else:
+                password_argument = {"password": password} if password else {}
+                result = self._process_converter.convert(path, cancelled=self._cancelled, on_progress=on_progress,
+                                                         **password_argument)
         except (ConversionCancelled, ConversionProcessError, ConversionTimedOut) as exc:  # written for the user
             return FileConversionOutcome(source_path=path, error=str(exc))
         except Exception as exc:

@@ -32,8 +32,8 @@ def build(folder):
     from test_legacy_excel import label, save, workbook
     from test_legacy_powerpoint import deck, page, shape, text
     from test_legacy_word import word
-    from test_mail import fixed, substance
-    from test_new_formats import rewrite
+    from test_mail_reader import fixed, substance
+    from test_office_variants_and_epub import rewrite
 
     samples = {}
 

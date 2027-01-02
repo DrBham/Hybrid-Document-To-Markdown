@@ -23,28 +23,28 @@ _VARIANT_TYPE = re.compile(
 _STRICT = re.compile(rb"http://purl\.oclc\.org/ooxml/(\w+)/")
 _BROKEN = BadZipFile, NotImplementedError, OSError, EOFError, UnicodeDecodeError, zlib.error  # what damage in one member of a package raises
 _OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
-ZIPPED = frozenset({*VARIANTS, ".docx", ".xlsx", ".pptx", ".epub"})
+ZIP_BASED_EXTENSIONS = frozenset({*VARIANTS, ".docx", ".xlsx", ".pptx", ".epub"})
 _SAME_KIND = {**VARIANTS, ".pps": ".ppt", ".mhtml": ".mht"}
 _SHEETS = frozenset({".xls", ".xlsx", ".xlsm"})
 _WORDS = frozenset({".doc", ".docx", ".docm", ".rtf"})
-ENCRYPTED = ".encrypted"  # a package that is locked with a password
-_STREAMS = (("EncryptedPackage", ENCRYPTED), ("WordDocument", ".doc"), ("Workbook", ".xls"), ("Book", ".xls"),
+ENCRYPTED_FORMAT = ".encrypted"  # a package that is locked with a password
+_STREAMS = (("EncryptedPackage", ENCRYPTED_FORMAT), ("WordDocument", ".doc"), ("Workbook", ".xls"), ("Book", ".xls"),
             ("PowerPoint Document", ".ppt"), ("__properties_version1.0", ".msg"))
 _PARTS = (("word/", ".docx"), ("ppt/", ".pptx"), ("xl/", ".xlsx"))
 _PAGE_START = re.compile(r"(?:<\?xml[^>]*>|<!--.*?-->|\s)*+<(?:!doctype\s+html|html|head|meta|title|style|body|table|div|p|font|center|h[1-6])\b",
                          re.I | re.S)
 MAX_REPAIRED_XML = 32 * 1024 * 1024  # a larger part is more likely an attack than an accident
-REPAIRED = "This file is damaged. What could still be read was converted; compare it with the original."
-LOCKED = "This file is password-protected. Remove the password in Office, save it, and convert again."
-WRONG_PASSWORD = "The password was not right. Type it again."
-UNKNOWN_LOCK = "This file is password-protected in a way this app does not know. Save a copy without the password and convert again."
-ACCOUNT_LOCK = ("This file is locked to certain accounts or a certificate (rights management), not with a password. "
+REPAIRED_WARNING = "This file is damaged. What could still be read was converted; compare it with the original."
+PASSWORD_NEEDED_MESSAGE = "This file is password-protected. Remove the password in Office, save it, and convert again."
+WRONG_PASSWORD_MESSAGE = "The password was not right. Type it again."
+UNKNOWN_ENCRYPTION_MESSAGE = "This file is password-protected in a way this app does not know. Save a copy without the password and convert again."
+RIGHTS_MANAGED_MESSAGE = ("This file is locked to certain accounts or a certificate (rights management), not with a password. "
                 "Open it in Office, save a copy without the protection, and convert that.")
-DAMAGED = ("This file is damaged or incomplete, or is not the type its extension says. "
+DAMAGED_MESSAGE = ("This file is damaged or incomplete, or is not the type its extension says. "
            "Try a fresh copy, or open and save it again in its own app.")
 
 
-def compound_file(source):
+def open_compound_file(source):
     """An OLE compound file, open. Its streams end at its own length: in a hostile one the sectors go in a circle."""
     import olefile
     container = olefile.OleFileIO(source)
@@ -56,12 +56,12 @@ def compound_file(source):
 def _compound_format(source):
     """The format of an OLE compound file, the container of Office 97-2003 and Outlook."""
     try:
-        with compound_file(str(source)) as container:
+        with open_compound_file(str(source)) as container:
             names = {entry[0].lower() for entry in container.listdir()}
     except Exception as exc:  # olefile fails in many ways on damaged containers
-        raise UnsupportedSource(DAMAGED) from exc
+        raise UnsupportedSource(DAMAGED_MESSAGE) from exc
     if "\tdrmcontent" in names or "encryptedpackage" in names and "encryptioninfo" not in names:
-        raise UnsupportedSource(ACCOUNT_LOCK)  # the rest of an old file is only a page that says so
+        raise UnsupportedSource(RIGHTS_MANAGED_MESSAGE)  # the rest of an old file is only a page that says so
     return next((kind for stream, kind in _STREAMS if stream.lower() in names), None)
 
 
@@ -72,7 +72,7 @@ def _package_format(source):
             if "mimetype" in names and archive.getinfo("mimetype").file_size < 100:
                 return ".epub" if _salvaged(archive, "mimetype").strip() == b"application/epub+zip" else None
     except Exception as exc:  # zipfile and zlib fail in many ways on damaged packages
-        raise UnsupportedSource(DAMAGED) from exc
+        raise UnsupportedSource(DAMAGED_MESSAGE) from exc
     return next((kind for prefix, kind in _PARTS if any(name.startswith(prefix) for name in names)), None)
 
 
@@ -99,7 +99,7 @@ def _text_format(head, extension):
     return ".txt" if text.strip() and extension == ".doc" else None
 
 
-def real_format(source: Path, extension: str) -> str:
+def detect_real_format(source: Path, extension: str) -> str:
     """The format the bytes show; Office opens files under a wrong Office extension without a word."""
     with source.open("rb") as stream:
         head = stream.read(8192)
@@ -130,7 +130,7 @@ def check_archive(source: Path, options):
         with ZipFile(source) as archive:
             entries = archive.infolist()
     except Exception as exc:
-        raise UnsupportedSource(DAMAGED) from exc
+        raise UnsupportedSource(DAMAGED_MESSAGE) from exc
     if len(entries) > options.max_archive_entries or sum(entry.file_size for entry in entries) > options.max_uncompressed_bytes:
         raise UnsupportedSource("This file unpacks to more data than the app allows. Split it into smaller files.")
     if any(entry.flag_bits & 1 for entry in entries):
@@ -171,7 +171,7 @@ def _is_sound(data):
     return True
 
 
-def repaired_package(source: Path, folder: Path) -> Path | None:
+def repair_package(source: Path, folder: Path) -> Path | None:
     """A copy without the damage that stops the parsers, or None when the package itself is sound."""
     from lxml import etree
     copy, damaged = folder / ("repaired" + source.suffix.lower()), False
@@ -192,7 +192,7 @@ def repaired_package(source: Path, folder: Path) -> Path | None:
                     broken = True
                 if broken:
                     if len(data) > MAX_REPAIRED_XML:
-                        raise UnsupportedSource(DAMAGED) from None
+                        raise UnsupportedSource(DAMAGED_MESSAGE) from None
                     damaged = True
                     try:
                         root = etree.fromstring(data, etree.XMLParser(resolve_entities=False, recover=True))
@@ -222,7 +222,7 @@ def repaired_package(source: Path, folder: Path) -> Path | None:
     return copy if damaged else None
 
 
-def plain_package(source: Path, folder: Path) -> Path:
+def normalize_package(source: Path, folder: Path) -> Path:
     """Return ``source``, or a rewritten copy in ``folder`` when it is a variant or Strict file."""
     suffix = source.suffix.lower()
     target = VARIANTS.get(suffix, suffix)
@@ -230,7 +230,7 @@ def plain_package(source: Path, folder: Path) -> Path:
         try:
             strict = "_rels/.rels" in archive.namelist() and _STRICT.search(archive.read("_rels/.rels"))
         except Exception as exc:
-            raise UnsupportedSource(DAMAGED) from exc
+            raise UnsupportedSource(DAMAGED_MESSAGE) from exc
         if target == suffix and not strict:
             return source
         copy = folder / ("document" + target)
@@ -239,7 +239,7 @@ def plain_package(source: Path, folder: Path) -> Path:
                 try:
                     data = archive.read(entry)
                 except Exception as exc:
-                    raise UnsupportedSource(DAMAGED) from exc
+                    raise UnsupportedSource(DAMAGED_MESSAGE) from exc
                 if entry.filename == "[Content_Types].xml":
                     data = _VARIANT_TYPE.sub(_MAIN_TYPE[target], data)
                 if strict and entry.filename.endswith((".xml", ".rels")):

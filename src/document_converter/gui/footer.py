@@ -6,15 +6,15 @@ from PySide6.QtCore import QPoint, QSize, Signal
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
-from . import pictures as art
-from .log import KindButton, Line, Menu
-from .parts import Key, Meter
+from . import artwork as art
+from .file_list_panel import FileKindButton, ElidedLine, PopupMenu
+from .widgets import PixelButton, ProgressMeter
 
-PLACES = (("Inside the file", "One file to send or to keep. It gets large."),
+PICTURE_PLACES = (("Inside the file", "One file to send or to keep. It gets large."),
           ("In a folder beside the file", "report.md, and report_files with image1.png"))
 
 
-class PlaceButton(KindButton):
+class PicturePlaceButton(FileKindButton):
     """One place for the pictures, with a word about it; a tick stands at the present one."""
 
     def __init__(self, name: str, about: str, parent: QWidget | None = None) -> None:
@@ -32,9 +32,9 @@ class PlaceButton(KindButton):
         self.paint_back()
         painter = QPainter(self)
         if self.isChecked():
-            art.show(painter, 8, 20, art.picture(self._picture))
-        art.write(painter, 42, 6, self.text(), art.STRONG)
-        art.write(painter, 42, 32, self._about, art.MUTED)
+            art.draw_picture(painter, 8, 20, art.load_picture(self._picture))
+        art.draw_text(painter, 42, 6, self.text(), art.STRONG_TEXT)
+        art.draw_text(painter, 42, 32, self._about, art.MUTED_TEXT)
 
 
 class Footer(QWidget):
@@ -44,36 +44,36 @@ class Footer(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.update_key = Key("Update", "retry")
+        self.update_key = PixelButton("Update", "retry")
         self.update_key.setAccessibleName("Check for updates")
         self.update_key.setToolTip("Ask GitHub whether there is a newer version")
-        self.path = Line(colour=art.STRONG)
-        self.change = Key("Change", "folder")
+        self.path = ElidedLine(colour=art.STRONG_TEXT)
+        self.change = PixelButton("Change", "folder")
         self.change.setAccessibleName("Change the folder")
         self.change.setToolTip("Choose where the Markdown files are saved")
         self.change.join(right=True)
-        self.pictures = Key("Pictures inside", "picin")
+        self.pictures = PixelButton("Pictures inside", "picin")
         self.pictures.join(left=True)
         self.pictures.clicked.connect(self._open_places)
-        self.places = Menu(self, "Where pictures are saved")
+        self.places = PopupMenu(self, "Where pictures are saved")
         column = QVBoxLayout(self.places)
         column.setContentsMargins(8, 8, 8, 8)
         column.setSpacing(0)
-        for number, place in enumerate(PLACES):
-            button = PlaceButton(*place)
+        for number, place in enumerate(PICTURE_PLACES):
+            button = PicturePlaceButton(*place)
             button.clicked.connect(lambda _checked=False, chosen=number: self.places._choose(chosen))
             column.addWidget(button)
             self.places.buttons.append(button)
         self.places.chosen.connect(lambda chosen: self.beside_changed.emit(bool(chosen)))
-        self.second = Key("", "", "tall")
-        self.next = Key("Convert", "pen", "gold")
-        self.meter = Meter()
+        self.second = PixelButton("", "", "tall")
+        self.next = PixelButton("Convert", "pen", "gold")
+        self.meter = ProgressMeter()
         self._row = QHBoxLayout(self)
         self._row.setContentsMargins(0, 0, 0, 0)
         self._row.setSpacing(0)
         self._row.addWidget(self.update_key)
         self._row.addSpacing(14)
-        self._row.addWidget(Line("Save to"))
+        self._row.addWidget(ElidedLine("Save to"))
         self._row.addSpacing(10)
         self._row.addWidget(self.path)
         self._row.addSpacing(6)
@@ -111,7 +111,7 @@ class Footer(QWidget):
         self._beside = beside
         self.pictures.show_as("" if self._compact else "Pictures beside" if beside else "Pictures inside",
                               "picby" if beside else "picin")
-        self.pictures.setAccessibleName(f"Pictures: {PLACES[beside][0].lower()}")
+        self.pictures.setAccessibleName(f"Pictures: {PICTURE_PLACES[beside][0].lower()}")
         self.pictures.setToolTip(f"Pictures are saved {'in a folder beside' if beside else 'inside'} the Markdown file. "
                                  "Press to change that.")
         for number, button in enumerate(self.places.buttons):

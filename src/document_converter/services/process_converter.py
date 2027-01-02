@@ -20,26 +20,29 @@ from .conversion_worker import DISK_FULL
 from ..core.models import ConversionResult, StoredResult
 from ..core.options import ConversionOptions
 
-_KEEP_IN_MEMORY = 32 * 1024  # as text four times as much, once there is an emoji in it
+# Larger results stay on disk. As text they take up to four times as much memory: one emoji makes every character wide.
+_MAX_MARKDOWN_BYTES_IN_MEMORY = 32 * 1024
+_MAX_ANSWER_BYTES = 1024 * 1024
+_NO_SPACE_LEFT = 28  # errno.ENOSPC
 
 
 class ConversionCancelled(RuntimeError):
-    pass
+    """The user stopped the conversion."""
 
 
 class ConversionTimedOut(TimeoutError):
-    pass
+    """The parser finished nothing for too long; the message is written for the user."""
 
 
 class ConversionProcessError(RuntimeError):
     """A failed conversion; its message is written for the user."""
 
 
-class _UsedWorkerFailed(Exception):
-    pass
+class _ReusedWorkerFailed(Exception):
+    """A worker that had converted other files before failed: the file deserves another try in a fresh one."""
 
 
-def _patiently(action):
+def _retry_while_locked(action):
     """Try again for a second: Windows and virus scanners hold a new file for a moment."""
     for _ in range(20):
         try:
@@ -49,8 +52,8 @@ def _patiently(action):
     return action()
 
 
-def _removed(folder):
-    """Delete the folder of a request; False when a scanner or a parser holds a file in it for too long."""
+def _delete_folder(folder):
+    """Delete a folder within a second; False when a virus scanner or a parser keeps a file in it open."""
     for _ in range(20):
         rmtree(folder, ignore_errors=True)
         if not folder.exists():
@@ -81,37 +84,40 @@ class ProcessConverter:
         self.options = options or ConversionOptions()
         self.timeout_seconds = timeout_seconds
         self.scratch_root = scratch_root
-        self._idle = []  # workers waiting for a file; append and pop are safe between threads
-        self._preparing = Lock()
-        self._swept = False
+        self._idle_workers = []  # workers waiting for a file; append and pop are safe between threads
+        self._idle_workers_lock = Lock()
+        self._abandoned_folders_deleted = False
 
-    def _command(self, request):
+    def _worker_command(self, request):
         if getattr(sys, "frozen", False):
             # Packaged app: the executable itself runs the worker (see __main__.run).
             return [sys.executable, "--conversion-worker", str(request)]
-        return [sys.executable, "-P", "-m", "document_converter.services.conversion_worker", str(request)]  # -P: no modules from the current folder
+        # -P: Python must not load modules from the current folder.
+        return [sys.executable, "-P", "-m", "document_converter.services.conversion_worker", str(request)]
 
-    def _start(self, request):
+    def _start_worker(self, request):
         env = os.environ.copy()
         source_root = str(Path(__file__).resolve().parents[2])
         env["PYTHONPATH"] = source_root + os.pathsep + env.get("PYTHONPATH", "")
+        flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0
         worker = subprocess.Popen(
-            self._command(request), env=env, stdin=subprocess.PIPE,
+            self._worker_command(request), env=env, stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            creationflags=subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0,
+            creationflags=flags,
         )
         machine.end_with_this_process(worker)
         return worker
 
-    def _new_folder(self):
-        """A private folder for one request. Its name says which app it belongs to, see ``_sweep``."""
+    def _create_request_folder(self):
+        """A private folder for one request. Its name says which app it belongs to, see
+        ``_delete_abandoned_folders``."""
         # Not mkdtemp: in a folder without write permission it tries two billion names.
         folder = Path(self.scratch_root or gettempdir()) / f"hybrid-worker-{os.getpid()}-{token_hex(6)}"
         folder.parent.mkdir(parents=True, exist_ok=True)
         folder.mkdir(mode=0o700)
         return folder
 
-    def _sweep(self):
+    def _delete_abandoned_folders(self):
         """Delete what an app that was killed or lost power left behind: copies of the user's documents."""
         with suppress(OSError):
             for folder in list(Path(self.scratch_root or gettempdir()).glob("hybrid-worker-*-*")):
@@ -120,28 +126,28 @@ class ProcessConverter:
                     rmtree(folder, ignore_errors=True)
 
     @staticmethod
-    def _tell(worker, message):
+    def _send_message(worker, message):
         worker.stdin.write(json.dumps(message).encode("ascii") + b"\n")
         worker.stdin.flush()
 
     def prepare(self, extension):
         """Start a worker and load the parser of this format before the user presses Convert."""
-        with self._preparing, suppress(OSError):
-            worker = self._idle.pop() if self._idle else self._start("-")
-            self._tell(worker, {"load": extension})
-            self._idle.append(worker)
-        if not self._swept:
-            self._swept = True
-            self._sweep()
+        with self._idle_workers_lock, suppress(OSError):
+            worker = self._idle_workers.pop() if self._idle_workers else self._start_worker("-")
+            self._send_message(worker, {"load": extension})
+            self._idle_workers.append(worker)
+        if not self._abandoned_folders_deleted:
+            self._abandoned_folders_deleted = True
+            self._delete_abandoned_folders()
 
     def close(self):
         """End the workers that wait for a file."""
-        with self._preparing:
-            while self._idle:
-                self._stop(self._idle.pop())
+        with self._idle_workers_lock:
+            while self._idle_workers:
+                self._stop_worker(self._idle_workers.pop())
 
     @staticmethod
-    def _stop(worker):
+    def _stop_worker(worker):
         if worker.poll() is None:
             worker.terminate()
             try:
@@ -152,31 +158,31 @@ class ProcessConverter:
         with suppress(OSError):
             worker.stdin.close()
 
-    def _worker_for(self, request, fresh, password=None):
+    def _hand_over_request(self, request, fresh, password=None):
         """A process that has this request, and whether it is a new one."""
         message = {"request": str(request), **({"password": password} if password else {})}
         while not fresh:
-            with self._preparing:  # a worker that is just being prepared is worth the wait
-                if not self._idle:
+            with self._idle_workers_lock:  # a worker that is just being prepared is worth the wait
+                if not self._idle_workers:
                     break
-                worker = self._idle.pop()
+                worker = self._idle_workers.pop()
             with suppress(OSError):  # it ended in the meantime
                 if worker.poll() is None:
-                    self._tell(worker, message)
+                    self._send_message(worker, message)
                     return worker, False
-            self._stop(worker)
+            self._stop_worker(worker)
         if not password:
-            return self._start(request), True
-        worker = self._start("-")  # others can read a command line, and a file outlives a power cut
+            return self._start_worker(request), True
+        worker = self._start_worker("-")  # others can read a command line, and a file outlives a power cut
         try:
-            self._tell(worker, message)
+            self._send_message(worker, message)
         except OSError:
-            self._stop(worker)
+            self._stop_worker(worker)
             raise
         return worker, True
 
     @staticmethod
-    def _progress(root):
+    def _read_progress(root):
         """The worker's latest (done, total, step), or None before its first complete report."""
         try:
             done, total, step, end = (root / "progress.txt").read_text(encoding="ascii").split(" ")
@@ -184,102 +190,125 @@ class ProcessConverter:
             return None
         return (int(done), int(total), int(step)) if end == "." else None
 
-    def _wait(self, worker, folder, cancelled, on_progress):
+    def _wait_for_answer(self, worker, folder, cancelled, on_progress):
         """The worker's answer to the request in this folder."""
-        limit = self.timeout_seconds * machine.slowness()
+        silence_limit = self.timeout_seconds * machine.slowness_factor()
         response = folder / "response.json"
         # The time is counted in steps of at most a second, so that the hours a computer
         # sleeps in the middle of a file do not count.
-        clock, waited, quiet, progress = monotonic(), 0.0, 0.0, ()
+        last_check, waited_seconds, silent_seconds, last_progress = monotonic(), 0.0, 0.0, ()
         while True:
             ended = worker.poll() is not None
             if response.exists():
-                if response.stat().st_size > 1024 * 1024:
+                if response.stat().st_size > _MAX_ANSWER_BYTES:
                     raise ConversionProcessError("The answer of the converter was too large. Split the file into "
                                                  "smaller ones and convert again.")
-                return json.loads(_patiently(response.read_bytes))
+                return json.loads(_retry_while_locked(response.read_bytes))
             if ended:
                 if cancelled.is_set():
                     raise ConversionCancelled("Cancelled during conversion")
                 if disk_usage(folder).free < 1024 ** 2:
                     raise ConversionProcessError(DISK_FULL)
                 raise ConversionProcessError(
-                    "The converter stopped unexpectedly at this file. It may be damaged or need more memory than the app "
-                    "may use: open it in its own app, save a new copy or smaller parts, and convert those. "
+                    "The converter stopped unexpectedly at this file. It may be damaged or need more memory than the "
+                    "app may use: open it in its own app, save a new copy or smaller parts, and convert those. "
                     f"(code {worker.returncode & 0xFFFFFFFF:X})")
             # An answer is noticed within 2 % of the time it took, at almost no cost for a long file.
-            if cancelled.wait(min(0.25, max(0.005, waited / 50))):
+            if cancelled.wait(min(0.25, max(0.005, waited_seconds / 50))):
                 raise ConversionCancelled("Cancelled during conversion")
             now = monotonic()
-            step, clock = min(now - clock, 1.0), now
-            waited, quiet = waited + step, quiet + step
-            latest = self._progress(folder)
-            if latest and latest != progress:
-                if on_progress is not None and latest[:2] != progress[:2]:
-                    on_progress(*latest[:2])
-                quiet, progress = 0.0, latest
-            if quiet >= limit:
+            elapsed, last_check = min(now - last_check, 1.0), now
+            waited_seconds += elapsed
+            silent_seconds += elapsed
+            progress = self._read_progress(folder)
+            if progress and progress != last_progress:
+                if on_progress is not None and progress[:2] != last_progress[:2]:
+                    on_progress(*progress[:2])
+                silent_seconds, last_progress = 0.0, progress
+            if silent_seconds >= silence_limit:
                 raise ConversionTimedOut(
-                    f"Stopped, because nothing of this file was finished for {limit:.0f} seconds. Split it into "
-                    "smaller files, or open it in its own app, save a new copy and convert that.")
+                    f"Stopped, because nothing of this file was finished for {silence_limit:.0f} seconds. Split it "
+                    "into smaller files, or open it in its own app, save a new copy and convert that.")
 
     def convert(self, source: Path, *, cancelled: Event | None = None, on_progress=None, password: str | None = None):
         """Convert one file; ``on_progress(done, total)`` follows its pages, slides or sheets.
 
-        ``password`` opens a locked PDF or Office file. Only the pipe to the worker carries it, never a file or a command line.
+        ``password`` opens a locked PDF or Office file. Only the pipe to the worker carries it, never a file
+        or a command line.
         """
         cancelled = cancelled if cancelled is not None else Event()
         try:
-            return self._convert(source, cancelled, on_progress, password)
-        except _UsedWorkerFailed:  # what earlier files left behind may be the reason
-            return self._convert(source, cancelled, on_progress, password, fresh=True)
+            return self._convert_once(source, cancelled, on_progress, password)
+        except _ReusedWorkerFailed:  # what earlier files left behind may be the reason
+            return self._convert_once(source, cancelled, on_progress, password, fresh=True)
 
-    def _convert(self, source, cancelled, on_progress, password, fresh=False):
+    def _write_request(self, source):
+        """Describe the work for a worker in a new private folder; returns the request file."""
+        folder = None
+        try:
+            folder = self._create_request_folder()
+            request = folder / "request.json"
+            request.write_text(json.dumps(
+                {"source": str(machine.long_path(source.resolve())), "options": asdict(self.options),
+                 "memory_limit_bytes": self.memory_limit_bytes, "stay": True}), encoding="utf-8")
+            return request
+        except OSError as exc:
+            if folder is not None:
+                _delete_folder(folder)
+            raise ConversionProcessError(DISK_FULL if exc.errno == _NO_SPACE_LEFT else (
+                "The app cannot write temporary files. Check that the TEMP folder of your Windows user exists and "
+                "that you may write there, and convert again.")) from exc
+
+    def _read_result(self, source, answer, markdown_file):
+        """The result that a worker wrote; a large one stays in its file."""
+        size = markdown_file.stat().st_size if markdown_file.exists() else self.options.max_output_bytes + 1
+        if size > self.options.max_output_bytes:
+            raise ConversionProcessError("The Markdown of this file is missing or too large. Split the file into "
+                                         "smaller ones and convert again.")
+        source_format, warnings = answer["source_format"], tuple(answer["warnings"])
+        if size > _MAX_MARKDOWN_BYTES_IN_MEMORY:
+            return StoredResult(source, source_format, markdown_file, warnings)
+        markdown = _retry_while_locked(markdown_file.read_bytes).decode("utf-8")
+        return ConversionResult(source, source_format, markdown, warnings)
+
+    def _convert_once(self, source, cancelled, on_progress, password, fresh=False):
+        """Convert in an idle worker, or in a new one when ``fresh`` is set or none is idle."""
         if cancelled.is_set():
             raise ConversionCancelled("Cancelled before conversion")
-        folder = worker = answer = None
+        request = self._write_request(source)
+        folder, worker, answer = request.parent, None, None
         try:
             try:
-                folder = self._new_folder()
-                request = folder / "request.json"
-                request.write_text(json.dumps(
-                    {"source": str(machine.reachable(source.resolve())), "options": asdict(self.options),
-                     "memory_limit_bytes": self.memory_limit_bytes, "stay": True}), encoding="utf-8")
-            except OSError as exc:
-                raise ConversionProcessError(DISK_FULL if exc.errno == 28 else (
-                    "The app cannot write temporary files. Check that the TEMP folder of your Windows user exists and "
-                    "that you may write there, and convert again.")) from exc
-            try:
-                worker, fresh = self._worker_for(request, fresh, password)
+                worker, fresh = self._hand_over_request(request, fresh, password)
             except OSError as exc:
                 raise ConversionProcessError(
                     "The converter could not be started. A virus scanner may block it, or the computer has no memory "
                     "left: close other programs, allow this app in the scanner, or extract the zip again.") from exc
-            answer = self._wait(worker, folder, cancelled, on_progress)
+            answer = self._wait_for_answer(worker, folder, cancelled, on_progress)
             if "error" in answer:
                 raise ConversionProcessError(answer["error"])
-            output = folder / "document.md"
-            size = output.stat().st_size if output.exists() else self.options.max_output_bytes + 1
-            if size > self.options.max_output_bytes:
-                raise ConversionProcessError("The Markdown of this file is missing or too large. Split the file into "
-                                             "smaller ones and convert again.")
-            facts, warnings = (source, answer["source_format"]), tuple(answer["warnings"])
-            if size > _KEEP_IN_MEMORY:
-                result, folder = StoredResult(*facts, output, warnings), None  # the folder goes with the result
-            else:
-                result = ConversionResult(*facts, _patiently(output.read_bytes).decode("utf-8"), warnings)
+            result = self._read_result(source, answer, folder / "document.md")
+            if isinstance(result, StoredResult):
+                folder = None  # it is deleted together with the result
             return result
         except ConversionProcessError as exc:
-            if worker is not None and not fresh and not (answer and answer["final"]):
-                raise _UsedWorkerFailed from exc
+            another_try_may_help = not (answer and answer["final"])
+            if worker is not None and not fresh and another_try_may_help:
+                raise _ReusedWorkerFailed from exc
             raise
         finally:
-            if worker is not None and not (answer and answer["stays"]):
-                worker = self._stop(worker)
-            if folder is not None and not _removed(folder):
-                if worker is not None:  # perhaps it holds the file itself
-                    worker = self._stop(worker)
-                if not _removed(folder):  # a result is worth more than a tidy disk
-                    finalize(self, rmtree, folder, ignore_errors=True)
-            if worker is not None:
-                self._idle.append(worker)
+            self._clean_up(worker, folder, keep_worker=bool(answer and answer["stays"]))
+
+    def _clean_up(self, worker, folder, keep_worker):
+        """Delete the folder of a request, if there still is one, and keep or stop the worker that had it."""
+        if worker is not None and not keep_worker:
+            self._stop_worker(worker)
+            worker = None
+        if folder is not None and not _delete_folder(folder):
+            if worker is not None:  # perhaps it holds the file itself
+                self._stop_worker(worker)
+                worker = None
+            if not _delete_folder(folder):  # a result is worth more than a tidy disk
+                finalize(self, rmtree, folder, ignore_errors=True)
+        if worker is not None:
+            self._idle_workers.append(worker)

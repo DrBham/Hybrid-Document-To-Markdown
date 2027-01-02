@@ -6,7 +6,7 @@ from io import BytesIO
 import struct
 import sys
 
-if not hasattr(sys.modules.get("cryptography"), "__file__"):  # the stand-in that pdf_speed.py puts there, when another test came first
+if not hasattr(sys.modules.get("cryptography"), "__file__"):  # the stand-in that fast_pdf_objects.py puts there, when another test came first
     for _name in [name for name in sys.modules if name.partition(".")[0] == "cryptography"]:
         del sys.modules[_name]
 from cryptography.hazmat.decrepit.ciphers.algorithms import ARC4

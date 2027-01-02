@@ -1,4 +1,5 @@
 
+"""What the steps of a conversion hand to each other: results, pictures, outcomes of a batch, and refused files."""
 from dataclasses import dataclass
 from pathlib import Path
 from shutil import rmtree
@@ -7,6 +8,8 @@ from weakref import finalize
 
 @dataclass(frozen=True)
 class InlineImage:
+    """A picture of the document; ``token`` stands in the Markdown where it belongs until it is put there."""
+
     token: str
     data: bytes
     mime_type: str
@@ -16,6 +19,8 @@ class InlineImage:
 
 @dataclass(frozen=True)
 class PageMediaSlot:
+    """A place on a PDF page that waits for the pictures of this page, or of the part of it inside ``bbox``."""
+
     token: str
     page: int
     bbox: tuple[float, float, float, float] | None = None
@@ -40,14 +45,15 @@ class StoredResult:
 
     inline_images = page_media_slots = ()
 
-    def __init__(self, source_path: Path, source_format: str, stored: Path, warnings: tuple[str, ...]):
+    def __init__(self, source_path: Path, source_format: str, markdown_path: Path, warnings: tuple[str, ...]):
         self.source_path, self.source_format, self.warnings = source_path, source_format, warnings
-        self._stored = stored
-        finalize(self, rmtree, stored.parent, ignore_errors=True)  # with the result, or when the app ends
+        self._markdown_path = markdown_path
+        # The folder is deleted together with this object, or when the app ends.
+        finalize(self, rmtree, markdown_path.parent, ignore_errors=True)
 
     @property
     def markdown(self) -> str:
-        return self._stored.read_bytes().decode("utf-8")
+        return self._markdown_path.read_bytes().decode("utf-8")
 
 
 @dataclass(frozen=True)
@@ -98,4 +104,4 @@ class UnsupportedSource(ValueError):
     """A source the app cannot read; its message never quotes document content, so it can be shown."""
 
 
-TOO_LARGE = "The text and pictures of this file are larger than the app allows. Split it into smaller files."
+TOO_LARGE_MESSAGE = "The text and pictures of this file are larger than the app allows. Split it into smaller files."

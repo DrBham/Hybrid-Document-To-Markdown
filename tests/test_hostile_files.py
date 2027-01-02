@@ -18,15 +18,15 @@ from PIL import Image
 from pdfminer.cmapdb import CMapDB
 from pptx import Presentation
 
-from document_converter.converters.office_package import DAMAGED, real_format
-from document_converter.converters.pdf_text import _finish, _literal
+from document_converter.converters.office_package import DAMAGED_MESSAGE, detect_real_format
+from document_converter.converters.pdf_text import resolve_private_marks, escape_page_text
 from document_converter.core.models import UnsupportedSource
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
-from document_converter.core.serialization import escape_active, escape_behind_addresses, escape_inline, markdown_link, still_formulas
-from document_converter.embedded_media.pictures import without_metadata
-from document_converter.services.asset_package import AssetPackageExporter, export_with_folder
-from tools.q5_corpus import make_pdf
+from document_converter.core.markdown_escaping import escape_active_content, escape_after_bare_addresses, escape_inline_text, markdown_link, deactivate_formulas
+from document_converter.embedded_media.picture_formats import remove_metadata
+from document_converter.services.picture_export import export_with_pictures
+from tools.benchmark_files import make_pdf
 
 IMAGE = "<img src=x onerror=alert(1)>"
 LINK = "[a](javascript:alert(1))"
@@ -119,8 +119,8 @@ def test_plain_text_and_tables(tmp_path, text):
 
 def test_text_without_attacks_stays_as_it_is():
     text = "# T\n\n[a](https://e.org) ![p](pic.png) ![d](data:image/png;base64,AA==)\n\n```html\n<b>x</b>\n```\n\nC:\\temp 1 < 2\n"
-    assert escape_active(text) == text
-    assert escape_inline(r"C:\temp & R&D <3") == r"C:\temp & R&D <3"
+    assert escape_active_content(text) == text
+    assert escape_inline_text(r"C:\temp & R&D <3") == r"C:\temp & R&D <3"
 
 
 # Web pages --------------------------------------------------------------------------
@@ -316,7 +316,7 @@ def test_a_page_of_one_repeated_piece_takes_linear_time(tmp_path, unit, length):
     ("a.xls", "<!---->" * 60 + "Isi\tsel\n1\t2\n")])  # 25 comments took 7 seconds, 26 took 14
 def test_long_runs_take_linear_time(tmp_path, name, content):
     page = write(tmp_path, name, content)
-    assert seconds(lambda: real_format(page, page.suffix) if name == "a.xls" else convert(page)) < 2
+    assert seconds(lambda: detect_real_format(page, page.suffix) if name == "a.xls" else convert(page)) < 2
 
 
 @pytest.mark.parametrize("text", [" " * 40_000, "\n" * 10_000, " \n" * 6_000])
@@ -390,8 +390,8 @@ def test_attached_files_of_a_pdf_that_are_not_converted_are_named(tmp_path):
 
 def test_private_marks_in_pdf_text_cannot_hide_a_tag():
     for text in ("<\ufdd2\ufdd1img src=x onerror=alert(1)>", "<\ufdd0img src=x onerror=alert(1)>", "[a]\ufdd4\ufdd3(javascript:alert(1))"):
-        assert not active(_finish(_literal(text)))
-    assert _finish("x\ufdd12\ufdd2\ufdd13\ufdd2") == "x<sup>23</sup>"
+        assert not active(resolve_private_marks(escape_page_text(text)))
+    assert resolve_private_marks("x\ufdd12\ufdd2\ufdd13\ufdd2") == "x<sup>23</sup>"
 
 
 @pytest.mark.parametrize("page", ['<ol start="\u00b2"><li>Isi</ol>', '<table><tr><td colspan="\u00b2">Isi<td>b</table>',
@@ -404,7 +404,7 @@ def test_odd_numbers_in_attributes_do_not_fail_the_page(tmp_path, page):
 
 
 def test_a_character_map_name_in_a_pdf_opens_no_path(monkeypatch):
-    from document_converter.converters import pdf_speed  # noqa: F401 -- puts its guard in front of pdfminer
+    from document_converter.converters import fast_pdf_objects  # noqa: F401 -- puts its guard in front of pdfminer
     # /Encoding /#5C#5Cserver#5Cshare#5Cx: only asking for that path signs in to the server with the user's password hash.
     monkeypatch.setattr("os.path.realpath", lambda path: pytest.fail(f"asked for {path}"))
     for name in (r"\\server\share\x", "//server/share/x", r"..\x", "C:x"):
@@ -445,14 +445,14 @@ def test_pictures_lose_place_and_author_but_not_their_turn(tmp_path):
     exif[0x0112], exif[0x010F], exif[0x8825] = 6, "Kamera Rina", {1: "S", 2: (6.0, 10.0, 30.0)}
     photo, picture = io.BytesIO(), Image.effect_noise((40, 30), 60).convert("RGB")
     picture.save(photo, "JPEG", exif=exif, comment=b"Rina")
-    plain = without_metadata(photo.getvalue() + photo.getvalue())
+    plain = remove_metadata(photo.getvalue() + photo.getvalue())
     with Image.open(io.BytesIO(plain)) as kept, Image.open(photo) as original:
         assert dict(kept.getexif()) == {0x0112: 6} and kept.tobytes() == original.tobytes()
     assert b"Rina" not in plain and len(plain) < len(photo.getvalue())
     drawn = png()
-    assert without_metadata(drawn[:33] + struct.pack(">I", 4) + b"tEXtRina\0\0\0\0" + drawn[33:] + b"Rina") == drawn
+    assert remove_metadata(drawn[:33] + struct.pack(">I", 4) + b"tEXtRina\0\0\0\0" + drawn[33:] + b"Rina") == drawn
     for cut in range(0, len(plain), 7):
-        assert without_metadata(plain[:cut]) == plain[:cut]
+        assert remove_metadata(plain[:cut]) == plain[:cut]
     document = docx.Document()
     document.add_picture(photo)
     document.save(tmp_path / "a.docx")
@@ -460,7 +460,7 @@ def test_pictures_lose_place_and_author_but_not_their_turn(tmp_path):
 
 
 def test_drawings_run_load_and_tell_nothing_when_their_file_is_opened():
-    drawn = without_metadata(b"""<?xml version="1.0"?><?xml-stylesheet href="https://t.example/a.css"?>
+    drawn = remove_metadata(b"""<?xml version="1.0"?><?xml-stylesheet href="https://t.example/a.css"?>
 <!DOCTYPE svg [<!ENTITY near "kept"><!ENTITY far SYSTEM "file:///C:/Windows/win.ini">]>
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" onload="alert(1)"
  xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd" sodipodi:docname="C:/Users/Rina/x.svg"><!-- Rina -->
@@ -470,15 +470,15 @@ def test_drawings_run_load_and_tell_nothing_when_their_file_is_opened():
     assert not re.search("alert|t[.]example|Rina|win[.]ini|<!|fonts", drawn), drawn
     for part in ("<text>kept", "url(#ok)", "url('#ok')", 'href="#ok"', "data:image/png;base64,AAAA", 'href="https://e.example"'):
         assert part in drawn
-    assert b"alert" not in without_metadata('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><b></svg>'.encode("utf-16"))
+    assert b"alert" not in remove_metadata('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script><b></svg>'.encode("utf-16"))
     page = b'<html xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script><svg xmlns="http://www.w3.org/2000/svg"/></html>'
-    assert b"alert" not in without_metadata(page) and without_metadata(b"\xff\xfe\0") == b"\xff\xfe\0"
+    assert b"alert" not in remove_metadata(page) and remove_metadata(b"\xff\xfe\0") == b"\xff\xfe\0"
 
 
 @pytest.mark.parametrize("inside", ["<!-- x -->t" * 50_000, "<script/>t" * 50_000, "<g style='" + "url(" * 100_000 + "'/>",
                                     "<g style='url(" + " " * 100_000 + "x'/>", "<g>" * 50_000])
 def test_drawings_are_cleaned_in_linear_time(inside):
-    assert seconds(lambda: without_metadata(f'<svg xmlns="http://www.w3.org/2000/svg">{inside}</svg>'.encode())) < 3
+    assert seconds(lambda: remove_metadata(f'<svg xmlns="http://www.w3.org/2000/svg">{inside}</svg>'.encode())) < 3
 
 
 def test_webp_photos_lose_place_and_author(tmp_path):
@@ -486,12 +486,12 @@ def test_webp_photos_lose_place_and_author(tmp_path):
     exif, photo = Image.Exif(), io.BytesIO()
     exif[0x0112], exif[0x010F] = 6, "Kamera Rina"
     Image.effect_noise((40, 30), 60).convert("RGB").save(photo, "WEBP", exif=exif, xmp=b"<x>Rina</x>")
-    plain = without_metadata(photo.getvalue())
+    plain = remove_metadata(photo.getvalue())
     with Image.open(io.BytesIO(plain)) as kept, Image.open(photo) as original:
         assert dict(kept.getexif()) == {0x0112: 6} and kept.tobytes() == original.tobytes()
     assert b"Rina" in photo.getvalue() and b"Rina" not in plain
     for cut in range(12, len(plain), 7):
-        without_metadata(plain[:cut])
+        remove_metadata(plain[:cut])
 
 
 def test_text_behind_a_picture_that_is_missing_makes_no_link(tmp_path):
@@ -575,7 +575,7 @@ def test_a_part_whose_name_cannot_be_read_does_not_cost_the_document(tmp_path):
 def test_a_document_without_readable_parts_is_called_damaged(tmp_path):
     with pytest.raises(UnsupportedSource) as told:
         convert(damaged(tmp_path, "lost.docx", "word/document.xml", lambda data: b"\0" * len(data)))
-    assert str(told.value) == DAMAGED
+    assert str(told.value) == DAMAGED_MESSAGE
 
 
 @pytest.mark.parametrize("suffix", ["png", "tif", "jpg"])
@@ -603,16 +603,15 @@ def test_a_long_picture_name_does_not_cost_the_document(tmp_path):
 
 def test_the_longest_file_name_has_a_folder_for_its_pictures(tmp_path):
     output = tmp_path / ("x" * 251 + ".md")
-    assert export_with_folder("![a](data:image/png;base64," + base64.b64encode(png()).decode() + ")", output) == 1
+    assert export_with_pictures("![a](data:image/png;base64," + base64.b64encode(png()).decode() + ")", output) == 1
     assert Path("\\\\?\\" + str(output)).read_text() == "![a](" + "x" * 249 + "_files/image1.png)"
 
 
 @pytest.mark.parametrize("payload", ["A", "A=A=", "AAAAA", "AA="])
 def test_text_that_looks_like_a_picture_can_be_saved(tmp_path, payload):
     text = f"![x](data:image/png;base64,{payload})\n![y](data:image/png;base64,{base64.b64encode(png()).decode()})\n"
-    assert export_with_folder(text, tmp_path / "a.md") == 1
+    assert export_with_pictures(text, tmp_path / "a.md") == 1
     assert (tmp_path / "a.md").read_text() == text.split("\n")[0] + "\n![y](a_files/image1.png)\n"
-    AssetPackageExporter().export(text, tmp_path / "a.zip")
 
 
 @pytest.mark.parametrize("suffix", ["png", "webp", "jpg"])
@@ -675,7 +674,7 @@ def test_formulas_follow_and_load_nothing(tmp_path, formula):
     r"$\frac{a}{b}$, $\href{https://example.com/}{x}$, $\require{cancel}\cancel{x}$, $\bbox[5px, border: 2px solid red]{x}$, $\color{red}{x}$",
     r"$\hrefs{a}$ costs $5 in C:\style\main.css and C:\class\a", r"\style{a} and \url{example.com} without a formula"])
 def test_ordinary_formulas_and_paths_stay_as_they_are(text):
-    assert still_formulas(text) == text
+    assert deactivate_formulas(text) == text
 
 
 @pytest.mark.parametrize("mark", ["EMBEDDEDPART", "HYBRIDIMAGE", "HYBRIDPAGE", "PRESERVED", "OFFICEBLOCK", "OFFICEREFERENCE", "HDMLIST"])
@@ -693,8 +692,8 @@ def test_a_document_that_holds_a_mark_of_ours_is_not_refused(tmp_path, mark):
 
 def test_code_and_addresses_without_attacks_stay_readable():
     code = "`https://a.example/x` and `a` [https://a.example](<https://a.example>)`b`"
-    assert escape_behind_addresses(code) == code
-    assert escape_behind_addresses("https://a.example/\\<id>/x") == "https://a.example/&lt;id>/x"
+    assert escape_after_bare_addresses(code) == code
+    assert escape_after_bare_addresses("https://a.example/\\<id>/x") == "https://a.example/&lt;id>/x"
 
 
 @pytest.mark.parametrize("page", ["<samp><pre>one\n# IMG</pre></samp>", "<kbd>a<br>\n\n* IMG</kbd>", "<code>a<caption>b</caption>IMG</code>",

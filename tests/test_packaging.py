@@ -43,7 +43,7 @@ print(json.dumps(failed))
 
 def test_frozen_build_launches_worker_through_the_app_executable(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "frozen", True, raising=False)
-    command = ProcessConverter()._command(tmp_path / "request.json")
+    command = ProcessConverter()._worker_command(tmp_path / "request.json")
     assert command == [sys.executable, "--conversion-worker", str(tmp_path / "request.json")]
 
 
@@ -142,5 +142,5 @@ def test_sha256sum_can_check_the_zip(tmp_path, monkeypatch):
 
 
 def test_word_files_do_not_wait_for_the_powerpoint_library():
-    code = "import sys, document_converter.converters.semantic_office; assert 'pptx' not in sys.modules"
+    code = "import sys, document_converter.converters.office_converter; assert 'pptx' not in sys.modules"
     subprocess.run([sys.executable, "-c", code], check=True, env={**os.environ, "PYTHONPATH": str(ROOT / "src")})

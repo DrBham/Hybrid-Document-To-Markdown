@@ -2,8 +2,8 @@
 
     python tools/smoke_release.py release/HybridDocToMarkdown-0.1.0-windows-x64.zip
 
-It also takes the path of the built program. The program runs from a copy in a folder with a space, a semicolon and a letter outside ASCII, without the
-PATH and the Python of this computer. The samples come from tests/release_samples.py.
+It also takes the path of the built program. The program runs from a copy in a folder with a space, a semicolon and a
+letter outside ASCII, without the PATH and the Python of this computer. The samples come from tests/release_samples.py.
 """
 import json
 import os
@@ -18,74 +18,92 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
 import release_samples  # noqa: E402
 
-failures = 0
 
+class SmokeTest:
+    def __init__(self, source: Path, work_folder: Path):
+        self.failure_count = 0
+        self._work_folder = work_folder
+        if source.suffix == ".zip":
+            shutil.unpack_archive(source, work_folder)
+            self._program = next(work_folder.glob("*/*.exe"))
+        else:
+            shutil.copytree(source.parent, work_folder / "app")
+            self._program = work_folder / "app" / source.name
+        self._environment = {
+            name: value for name, value in os.environ.items()
+            if name.upper() != "PATH" and not name.upper().startswith(("PYTHON", "QT_", "VIRTUAL_ENV"))}
+        self._environment["PATH"] = str(Path(os.environ["SYSTEMROOT"]) / "System32")
+        (work_folder / "in").mkdir()
+        self._samples = release_samples.build(work_folder / "in")  # {file: words that its Markdown must hold}
+        self._passwords = {path: release_samples.PASSWORD if path.name in release_samples.LOCKED else None
+                           for path in self._samples}
 
-def report(ok, text):
-    global failures
-    failures += not ok
-    print(("ok    " if ok else "FAIL  ") + text, flush=True)
+    def _report(self, passed: bool, text: str) -> None:
+        self.failure_count += not passed
+        print(("ok    " if passed else "FAIL  ") + text, flush=True)
 
-
-def start(*arguments, timeout, message=None):
-    """Run the program; its exit code, or "timeout": an error dialog blocks the windowed bootloader."""
-    try:
-        return subprocess.run([str(exe), *map(str, arguments)], input=message, timeout=timeout, env=environment, cwd=work).returncode
-    except subprocess.TimeoutExpired:
-        return "timeout"
-
-
-with tempfile.TemporaryDirectory(prefix="hdm-smoke-", ignore_cleanup_errors=True) as folder:
-    work = Path(folder) / "Uji é; rilis"
-    source = Path(sys.argv[1]).resolve()
-    if source.suffix == ".zip":
-        shutil.unpack_archive(source, work)
-        exe = next(work.glob("*/*.exe"))
-    else:
-        shutil.copytree(source.parent, work / "app")
-        exe = work / "app" / source.name
-    windows = Path(os.environ["SYSTEMROOT"])
-    environment = {name: value for name, value in os.environ.items() if not name.upper().startswith(("PYTHON", "QT_", "VIRTUAL_ENV"))}
-    environment = {**{name: value for name, value in environment.items() if name.upper() != "PATH"}, "PATH": str(windows / "System32")}
-    (work / "in").mkdir()
-    samples = release_samples.build(work / "in")
-    passwords = {path: release_samples.PASSWORD if path.name in release_samples.LOCKED else None for path in samples}
-
-    began = time.perf_counter()
-    code = start("--self-test", timeout=90)
-    report(code == 0, f"{time.perf_counter() - began:5.1f}s  the window starts and ends (exit {code})")
-
-    # As in the window: worker processes that stay, a password, pictures saved in a folder.
-    job = work / "out" / "job.json"
-    job.parent.mkdir()
-    job.write_text(json.dumps({"files": {str(path): password for path, password in passwords.items()}}), encoding="utf-8")
-    began = time.perf_counter()
-    code = start("--self-test", job, timeout=600)
-    errors = job.with_name("errors.json")
-    errors = json.loads(errors.read_text(encoding="utf-8")) if errors.exists() else {}
-    report(code == 0, f"{time.perf_counter() - began:5.1f}s  {len(samples)} files in the workers of the window (exit {code})")
-    for path, words in samples.items():
-        saved = job.with_name(path.name + ".md")
-        if not saved.exists():
-            report(False, f"{path.name}  {errors.get(path.name, 'not saved')}")
-        elif words not in saved.read_text(encoding="utf-8"):
-            report(False, f"{path.name}  lacks its text")
-    pictures = job.with_name("a.docx_files")
-    report(pictures.is_dir() and any(pictures.iterdir()), "pictures of a.docx saved in a folder")
-
-    # One process for one file, as the program is asked by its request file; a password comes only over the pipe.
-    options = {"pdf_mode": "images", "metadata_mode": "omit", "encoding": "auto"}
-    for path, words in samples.items():
-        request = work / path.name.replace(".", "-") / "request.json"
-        request.parent.mkdir()
-        request.write_text(json.dumps({"source": str(path), "options": options}), encoding="utf-8")
-        ask = json.dumps({"request": str(request), "password": passwords[path]}).encode() + b"\n" if passwords[path] else None
+    def _run_program(self, *arguments, timeout, message=None) -> tuple[int | str, str]:
+        """(exit code, seconds); "timeout" as the code when an error dialog keeps the program open."""
         began = time.perf_counter()
-        code = start("--conversion-worker", "-" if ask else request, timeout=120, message=ask)
-        response, markdown = request.with_name("response.json"), request.with_name("document.md")
-        answer = json.loads(response.read_text(encoding="utf-8")) if response.exists() else {"error": f"no answer (exit {code})"}
-        ok = "error" not in answer and markdown.exists() and words in markdown.read_text(encoding="utf-8")
-        report(ok, f"{time.perf_counter() - began:5.1f}s  {path.name}  {answer.get('error', '')}")
+        try:
+            code = subprocess.run([str(self._program), *map(str, arguments)], input=message, timeout=timeout,
+                                  env=self._environment, cwd=self._work_folder).returncode
+        except subprocess.TimeoutExpired:
+            code = "timeout"
+        return code, f"{time.perf_counter() - began:5.1f}s"
 
-print(f"{failures} failures")
-sys.exit(1 if failures else 0)
+    def check_window(self) -> None:
+        code, seconds = self._run_program("--self-test", timeout=90)
+        self._report(code == 0, f"{seconds}  the window starts and ends (exit {code})")
+
+    def check_conversions_of_the_window(self) -> None:
+        """Worker processes that stay, a password, and pictures saved in a folder."""
+        job = self._work_folder / "out" / "job.json"
+        job.parent.mkdir()
+        passwords = {str(path): password for path, password in self._passwords.items()}
+        job.write_text(json.dumps({"files": passwords}), encoding="utf-8")
+        code, seconds = self._run_program("--self-test", job, timeout=600)
+        self._report(code == 0, f"{seconds}  {len(self._samples)} files in the workers of the window (exit {code})")
+        errors_file = job.with_name("errors.json")
+        errors = json.loads(errors_file.read_text(encoding="utf-8")) if errors_file.exists() else {}
+        for path, words in self._samples.items():
+            saved = job.with_name(path.name + ".md")
+            if not saved.exists():
+                self._report(False, f"{path.name}  {errors.get(path.name, 'not saved')}")
+            elif words not in saved.read_text(encoding="utf-8"):
+                self._report(False, f"{path.name}  lacks its text")
+        pictures = job.with_name("a.docx_files")
+        self._report(pictures.is_dir() and any(pictures.iterdir()), "pictures of a.docx saved in a folder")
+
+    def check_single_conversions(self) -> None:
+        """One process for one file, asked by a request file; a password comes only over the pipe."""
+        for path, words in self._samples.items():
+            request = self._work_folder / path.name.replace(".", "-") / "request.json"
+            request.parent.mkdir()
+            options = {"pdf_mode": "images", "metadata_mode": "omit", "encoding": "auto"}
+            request.write_text(json.dumps({"source": str(path), "options": options}), encoding="utf-8")
+            password, message = self._passwords[path], None
+            if password:
+                message = json.dumps({"request": str(request), "password": password}).encode() + b"\n"
+            code, seconds = self._run_program(
+                "--conversion-worker", "-" if message else request, timeout=120, message=message)
+            response, markdown = request.with_name("response.json"), request.with_name("document.md")
+            answer = {"error": f"no answer (exit {code})"}
+            if response.exists():
+                answer = json.loads(response.read_text(encoding="utf-8"))
+            passed = "error" not in answer and markdown.exists() and words in markdown.read_text(encoding="utf-8")
+            self._report(passed, f"{seconds}  {path.name}  {answer.get('error', '')}")
+
+
+def main(source: Path) -> int:
+    with tempfile.TemporaryDirectory(prefix="hdm-smoke-", ignore_cleanup_errors=True) as folder:
+        test = SmokeTest(source, Path(folder) / "Uji é; rilis")
+        test.check_window()
+        test.check_conversions_of_the_window()
+        test.check_single_conversions()
+    print(f"{test.failure_count} failures")
+    return 1 if test.failure_count else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(Path(sys.argv[1]).resolve()))

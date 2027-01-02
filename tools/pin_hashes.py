@@ -11,26 +11,31 @@ import re
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ("requirements.txt", "requirements-build.txt")
+REQUIREMENT_FILES = ("requirements.txt", "requirements-build.txt")
 
 
-def hashes(pin):
-    """The wheels of one version that run on Windows."""
+def wheel_hashes(pin):
+    """The hashes of the files of one version, such as "lxml==6.0", that run on Windows."""
     name, _, version = pin.partition("==")
     with urlopen(f"https://pypi.org/pypi/{name}/{version}/json", timeout=30) as answer:
         files = json.load(answer)["urls"]
-    found = sorted({file["digests"]["sha256"] for file in files if re.search(r"-(any|win_amd64)\.whl$", file["filename"])})
-    if not found:
+    hashes = sorted({file["digests"]["sha256"] for file in files
+                     if re.search(r"-(any|win_amd64)\.whl$", file["filename"])})
+    if not hashes:
         raise SystemExit(f"{pin} has no wheel for Windows")
-    return found
+    return hashes
 
 
 def main():
-    for file in (ROOT / name for name in FILES):
-        lines = [line.rstrip("\\ ") for line in file.read_text(encoding="utf-8").splitlines() if not line.startswith("    --hash")]
+    for name in REQUIREMENT_FILES:
+        file = ROOT / name
+        lines = [line.rstrip("\\ ") for line in file.read_text(encoding="utf-8").splitlines()
+                 if not line.startswith("    --hash")]
+        pins = [line for line in lines if "==" in line]
         with ThreadPoolExecutor(8) as pool:
-            found = dict(zip(pins := [line for line in lines if "==" in line], pool.map(hashes, pins)))
-        file.write_text("\n".join(" \\\n    --hash=sha256:".join([line, *found.get(line, ())]) for line in lines) + "\n", encoding="utf-8", newline="\n")
+            hashes_by_pin = dict(zip(pins, pool.map(wheel_hashes, pins)))
+        with_hashes = [" \\\n    --hash=sha256:".join([line, *hashes_by_pin.get(line, ())]) for line in lines]
+        file.write_text("\n".join(with_hashes) + "\n", encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":

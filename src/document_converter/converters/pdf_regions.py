@@ -3,7 +3,7 @@ import math
 import re
 import statistics
 
-from .pdf_text import _literal
+from .pdf_text import escape_page_text
 from .pdf_words import text_lines
 
 
@@ -154,7 +154,7 @@ def _longest_run(positions):
     return (widest[0] + widest[-1]) / 2
 
 
-def _column_boxes(words, left, right, top, bottom, depth=0):
+def split_into_columns(words, left, right, top, bottom, depth=0):
     """Cut an area into boxes (left, right, top, bottom) in reading order.
 
     Every possible gutter is judged by the lines it keeps apart. Text across the best one
@@ -210,15 +210,15 @@ def _column_boxes(words, left, right, top, bottom, depth=0):
         if split:
             for x0, x1 in ((left, gutter), (gutter, right)):
                 side = [w for w in inside if x0 <= (w["x0"] + w["x1"]) / 2 < x1]
-                boxes += _column_boxes(side, x0, x1, start, end, depth + 1)
+                boxes += split_into_columns(side, x0, x1, start, end, depth + 1)
         elif len(bands) > 1:
-            boxes += _column_boxes(inside, left, right, start, end, depth + 1)
+            boxes += split_into_columns(inside, left, right, start, end, depth + 1)
         else:
             return whole
     return boxes
 
 
-def _line_numbers(words, width, height):
+def find_margin_line_numbers(words, width, height):
     """The counters 5, 10, 15... that a patent prints between its two columns."""
     stacks: dict[int, list] = {}
     for w in words:
@@ -234,11 +234,11 @@ def _line_numbers(words, width, height):
     return []
 
 
-def _is_text_columns(words, bbox):
+def is_text_in_columns(words, bbox):
     """Whether a suspected table is running text in columns: long stretches of close lines on every side."""
     x0, top, x1, bottom = bbox
     words = [w for w in words if x0 <= (w["x0"] + w["x1"]) / 2 <= x1 and top <= (w["top"] + w["bottom"]) / 2 <= bottom]
-    boxes = _column_boxes(words, x0 - 1, x1 + 1, top - 1, bottom + 1)
+    boxes = split_into_columns(words, x0 - 1, x1 + 1, top - 1, bottom + 1)
     running = 0
     for left, right, start, end in boxes:
         lines: dict[int, list] = {}
@@ -254,34 +254,34 @@ def _is_text_columns(words, bbox):
     return running >= 2
 
 
-def _crosses_columns(words, bbox, prose=True):
+def crosses_text_columns(words, bbox, prose=True):
     """Whether a suspected table only joins lines of two columns (of ``prose``) that run on above and below it."""
-    from .pdf_tables import _is_prose_band, _text_rows
+    from .pdf_tables import is_prose_between_rules, group_words_into_rows
 
     x0, top, x1, bottom = bbox
     inside = [w for w in words if x0 <= (w["x0"] + w["x1"]) / 2 <= x1 and top <= (w["top"] + w["bottom"]) / 2 <= bottom]
     reach = 15 * statistics.median(w["bottom"] - w["top"] for w in inside)
     near = [w for w in words if top - reach < (w["top"] + w["bottom"]) / 2 < bottom + reach]
     left, right = min(w["x0"] for w in near) - 1, max(w["x1"] for w in near) + 1
-    sides = [box for box in _column_boxes(near, left, right, top - reach, bottom + reach)
+    sides = [box for box in split_into_columns(near, left, right, top - reach, bottom + reach)
              if box[2] <= top and bottom <= box[3] and box[1] - box[0] < 0.7 * (right - left) and box[0] < x1 and x0 < box[1]]
-    around = [_text_rows([w for w in near if a <= (w["x0"] + w["x1"]) / 2 < b and not top <= (w["top"] + w["bottom"]) / 2 <= bottom])
+    around = [group_words_into_rows([w for w in near if a <= (w["x0"] + w["x1"]) / 2 < b and not top <= (w["top"] + w["bottom"]) / 2 <= bottom])
               for a, b, *_rest in sides]
     if not prose:
         return sum(len(lines) >= 5 for lines in around) > 1
-    if len(sides) < 2 or not all(_is_prose_band(lines, lines and max(line[-1]["x1"] for line in lines) - min(
+    if len(sides) < 2 or not all(is_prose_between_rules(lines, lines and max(line[-1]["x1"] for line in lines) - min(
             line[0]["x0"] for line in lines)) for lines in around):
         return False
-    rows = [{sum(box[0] <= (w["x0"] + w["x1"]) / 2 for box in sides) for w in row} for row in _text_rows(inside)]
+    rows = [{sum(box[0] <= (w["x0"] + w["x1"]) / 2 for box in sides) for w in row} for row in group_words_into_rows(inside)]
     return sum(len(row) > 1 for row in rows) < 0.8 * len(rows)  # a real table has cells on both sides
 
 
-def _slanted(char):
+def is_slanted(char):
     a, b = abs(char["matrix"][0]), abs(char["matrix"][1])
     return min(a, b) > 0.2 * max(a, b)
 
 
-def _page_turn(chars):
+def page_rotation(chars):
     """Degrees by which to turn a page clockwise so that most of its text stands upright."""
     turns = {90: 0, 180: 0, 270: 0}
     inked = [c for c in chars if c["text"].strip()]
@@ -295,7 +295,7 @@ def _page_turn(chars):
     return turn if 2 * turns[turn] > len(inked) else 0
 
 
-def _turned_back(bbox, turn, width, height):
+def rotate_box_back(bbox, turn, width, height):
     """A box of a turned page on the page as it was, which is ``width`` by ``height``."""
     x0, top, x1, bottom = bbox
     if turn == 90:
@@ -305,14 +305,14 @@ def _turned_back(bbox, turn, width, height):
     return width - bottom, x0, width - top, x1
 
 
-def _sideways_lines(chars, width, height, raw=False):
+def read_rotated_text(chars, width, height, raw=False):
     """Read rotated characters along their own direction; each char's matrix decides."""
     directions: dict[str, list] = {}
     slanted: list[str] = []
     before = None
     for c in chars:
         a, b = c["matrix"][0], c["matrix"][1]
-        if _slanted(c):  # slanted labels cross each other's rows: keep the order they were drawn in
+        if is_slanted(c):  # slanted labels cross each other's rows: keep the order they were drawn in
             gap = math.inf
             if before is not None and abs(before["matrix"][0] * b - before["matrix"][1] * a) < 0.05 * (a * a + b * b):
                 gap = math.dist(before["matrix"][4:], c["matrix"][4:]) - before.get("adv", 0) * math.hypot(a, b)
@@ -334,4 +334,4 @@ def _sideways_lines(chars, width, height, raw=False):
             {**c, "x0": along[0], "x1": along[1], "top": across[0], "bottom": across[1],
              "doctop": across[0], "upright": True, "size": across[1] - across[0], "width": along[1] - along[0]})
     lines = [line["text"] for group in directions.values() for line in text_lines(group)]
-    return [line if raw else _literal(line) for line in (" ".join(text.split()) for text in lines + slanted) if line]
+    return [line if raw else escape_page_text(line) for line in (" ".join(text.split()) for text in lines + slanted) if line]

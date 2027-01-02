@@ -53,7 +53,7 @@ def _functions():
 
 _FUNCTIONS = _functions()
 _CUSTOM = 255  # the first argument is the name of the function
-ERRORS = {0: "#NULL!", 7: "#DIV/0!", 15: "#VALUE!", 23: "#REF!", 29: "#NAME?", 36: "#NUM!", 42: "#N/A", 43: "#GETTING_DATA"}
+ERROR_VALUES = {0: "#NULL!", 7: "#DIV/0!", 15: "#VALUE!", 23: "#REF!", 29: "#NAME?", 36: "#NUM!", 42: "#N/A", 43: "#GETTING_DATA"}
 _OPERATORS = {3: ("+", 3), 4: ("-", 3), 5: ("*", 4), 6: ("/", 4), 7: ("^", 5), 8: ("&", 2), 9: ("<", 1), 10: ("<=", 1),
               11: ("=", 1), 12: (">=", 1), 13: (">", 1), 14: ("<>", 1), 15: (" ", 9), 16: (",", 8), 17: (":", 10)}
 _PERCENT, _SIGN, _UNION, _ATOM = 6, 7, 8, 11
@@ -62,11 +62,11 @@ _FUTURE = re.compile(r"^(?:_xl(?:fn|ws|l|udf|pm|nm)\.)+")  # marks functions and
 _PLAIN_SHEET = re.compile(r"(?!\d|[A-Za-z]{1,3}\d+$|[Rr]?\d*[Cc]?\d*$)[\w.]+")
 
 
-class Unreadable(ValueError):
+class UnreadableFormula(ValueError):
     """A formula with a part this module does not know exactly: no formula is better than a wrong one."""
 
 
-def plain_name(name):
+def readable_defined_name(name):
     return _FUTURE.sub("", name)
 
 
@@ -130,7 +130,7 @@ def _array(shape, extra, position, text):
     columns, rows = unpack_from("<BH", extra, position)
     columns, rows, position = columns + 1 if shape.version == 8 else columns or 256, rows + 1, position + 3
     if columns * rows > 65536:
-        raise Unreadable
+        raise UnreadableFormula
     lines = []
     for _ in range(rows):
         line = []
@@ -146,11 +146,11 @@ def _array(shape, extra, position, text):
             elif kind == 4:
                 line.append("TRUE" if extra[position] else "FALSE")
             elif kind == 16:
-                line.append(ERRORS[extra[position]])
+                line.append(ERROR_VALUES[extra[position]])
             elif kind == 0:
                 line.append("")
             else:
-                raise Unreadable
+                raise UnreadableFormula
             position += size
         lines.append(",".join(line))
     return "{" + ";".join(lines) + "}", position
@@ -168,14 +168,14 @@ def formula_text(tokens, extra, version, book, cell, *, shared=False):
     try:
         return _formula_text(tokens, extra, _SHAPES[version], book, cell, shared)
     except (error, LookupError, ValueError, OverflowError, TypeError) as exc:
-        raise Unreadable from exc
+        raise UnreadableFormula from exc
 
 
 def _formula_text(tokens, extra, shape, book, cell, shared):
     version, stack, gaps = shape.version, [], {}
     position, extra_position, end = 0, 0, len(tokens)
     if not 0 < end <= MAX_TOKENS:
-        raise Unreadable
+        raise UnreadableFormula
 
     def gap(*kinds):
         """Spaces and line breaks typed in front of the next part."""
@@ -213,7 +213,7 @@ def _formula_text(tokens, extra, shape, book, cell, shared):
             elif flags & 0x40:
                 gaps[data & 0xFF] = min(gaps.get(data & 0xFF, 0) + (data >> 8), 255)
         elif kind == 0x1C:
-            stack.append((gap(1, 0) + ERRORS[tokens[position]], _ATOM))
+            stack.append((gap(1, 0) + ERROR_VALUES[tokens[position]], _ATOM))
             position += 1
         elif kind == 0x1D:
             stack.append((gap(1, 0) + ("TRUE" if tokens[position] else "FALSE"), _ATOM))
@@ -241,7 +241,7 @@ def _formula_text(tokens, extra, shape, book, cell, shared):
                 name, fixed = _FUNCTIONS[number]
                 count = fixed if count is None else count
             if count is None or count > len(stack):
-                raise Unreadable
+                raise UnreadableFormula
             arguments = stack[len(stack) - count:]
             del stack[len(stack) - count - (number == _CUSTOM):]
             stack.append((gap(1, 0) + name + "(" + ",".join(map(_argument, arguments)) + gap(5, 4) + ")", _ATOM))
@@ -278,9 +278,9 @@ def _formula_text(tokens, extra, shape, book, cell, shared):
             stack.append((gap(1, 0) + prefix + target, _ATOM))
             position += shape.cell << area
         else:
-            raise Unreadable
+            raise UnreadableFormula
     if len(stack) != 1 or position != end or len(stack[0][0]) > MAX_TEXT:
-        raise Unreadable
+        raise UnreadableFormula
     return stack[0][0]
 
 
@@ -292,7 +292,7 @@ _R1C1 = re.compile(r"""("(?:[^"]|"")*"|'(?:[^']|'')*')|(?<![\w.\\])R(\d+|\[-?\d+
                    r"""|(?<![\w.\\])(?:R(\d+|\[-?\d+\])|C(\d+|\[-?\d+\]))(?![\w(.\[])""", re.I)
 
 
-def from_r1c1(text, row, column):
+def convert_r1c1_formula(text, row, column):
     """A formula in R1C1 notation, as XML spreadsheets store it, in A1 notation for the cell at (row, column)."""
 
     def part(value, here, limit):
@@ -315,5 +315,5 @@ def from_r1c1(text, row, column):
     try:
         text = _R1C1.sub(address, text)
     except ValueError as exc:
-        raise Unreadable from exc
+        raise UnreadableFormula from exc
     return re.sub(r"(\$?[A-Z]+|\$?\d+):\1:(\$?[A-Z]+|\$?\d+):\2(?!\w)", r"\1:\2", text)

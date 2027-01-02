@@ -18,7 +18,7 @@ from PySide6.QtGui import QDesktopServices, QDragEnterEvent, QDragMoveEvent, QDr
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QFileDialog, QLineEdit, QTreeWidgetItem
 
-from document_converter.converters.office_package import ACCOUNT_LOCK, LOCKED, UNKNOWN_LOCK, WRONG_PASSWORD
+from document_converter.converters.office_package import RIGHTS_MANAGED_MESSAGE, PASSWORD_NEEDED_MESSAGE, UNKNOWN_ENCRYPTION_MESSAGE, WRONG_PASSWORD_MESSAGE
 from document_converter.core.validator import SUPPORTED_FORMATS
 from document_converter.core.models import (
     BatchConversionResult,
@@ -27,13 +27,13 @@ from document_converter.core.models import (
 )
 from document_converter.gui.app import collect_here
 from document_converter.gui import main_window
-from document_converter.gui.batch import export_targets
-from document_converter.gui.intake import KINDS, PICTURES, documents_in, file_filters
+from document_converter.gui.batch import choose_output_paths
+from document_converter.gui.file_intake import FILE_KINDS, PICTURES, find_documents, file_filters
 from document_converter.gui.main_window import LATER, MainWindow
-from document_converter.gui.rows import DONE, REASON, TOTAL, WORD
-from document_converter.gui.wording import tip
+from document_converter.gui.file_list import DONE_ROLE, REASON_ROLE, TOTAL_ROLE, STATUS_WORD_ROLE
+from document_converter.gui.messages import tooltip_html
 from document_converter.services.batch_converter import BatchConverter
-from document_converter.services.machine import reachable
+from document_converter.services.machine import long_path
 
 
 @pytest.fixture(scope="module")
@@ -125,7 +125,7 @@ def test_bundled_pixel_fonts_are_loaded(window):
 
 
 def test_gui_uses_compact_user_facing_pdf_profile(window):
-    options = window._batch_converter._process.options
+    options = window._batch_converter._process_converter.options
 
     assert options.pdf_mode == "images"
     assert options.metadata_mode == "omit"
@@ -320,7 +320,7 @@ def test_export_targets_disambiguate_duplicate_source_names(tmp_path):
     first.write_text("first", encoding="utf-8")
     second.write_text("second", encoding="utf-8")
 
-    targets = export_targets([first.resolve(), second.resolve()], tmp_path / "output", {})
+    targets = choose_output_paths([first.resolve(), second.resolve()], tmp_path / "output", {})
 
     assert [target.name for target in targets.values()] == [
         "report.md",
@@ -333,7 +333,7 @@ def test_gui_remains_responsive_and_cancels_active_parser(window, app, tmp_path,
     script = tmp_path / "slow_worker.py"
     ready = tmp_path / "ready"
     script.write_text("import pathlib, sys, time\npathlib.Path(sys.argv[1]).write_text('ready')\ntime.sleep(60)\n")
-    monkeypatch.setattr(window._batch_converter._process, "_command",
+    monkeypatch.setattr(window._batch_converter._process_converter, "_worker_command",
                         lambda request: [sys.executable, str(script), str(ready)])
     window.add_files(create_files(tmp_path, "slow.txt"))
     ticks = []
@@ -495,7 +495,7 @@ def finish(window, app):
 
 
 def _statuses(window):
-    return [(window.list.topLevelItem(row).data(0, WORD) or "Converting") for row in range(window.list.topLevelItemCount())]
+    return [(window.list.topLevelItem(row).data(0, STATUS_WORD_ROLE) or "Converting") for row in range(window.list.topLevelItemCount())]
 
 
 def test_a_stopped_batch_goes_on_with_the_rest(served, tmp_path):
@@ -586,7 +586,7 @@ def test_closing_while_files_convert_stops_them_and_closes(app, tmp_path, monkey
 
     window = MainWindow()
     window.show()
-    monkeypatch.setattr(window._batch_converter._process, "_command",
+    monkeypatch.setattr(window._batch_converter._process_converter, "_worker_command",
                         lambda _request: [sys.executable, "-c", "import time; time.sleep(60)"])
     window.add_files(create_files(tmp_path, "slow.txt", "slow too.txt"))
     window._start_conversion()
@@ -705,22 +705,22 @@ def test_folders_that_lead_back_and_pictures_of_results_are_left_out(tmp_path):
     for name in ("one", "two"):
         _winapi.CreateJunction(str(tmp_path), str(tmp_path / name))
     left = Counter()
-    found = [path.name for path in documents_in([tmp_path], left) if path]
+    found = [path.name for path in find_documents([tmp_path], left) if path]
     assert found.count("a.txt") == 1 and "image1.png" not in found and left[PICTURES] == 1
 
 
 def test_a_document_behind_a_long_path_is_added(window, tmp_path):
     folder = tmp_path / ("a" * 100) / ("b" * 100)
     source = folder / ("c" * 60 + ".txt")
-    reachable(folder).mkdir(parents=True)
-    reachable(source).write_text("x")
+    long_path(folder).mkdir(parents=True)
+    long_path(source).write_text("x")
     window.add_files([source])
     assert _statuses(window) == ["Waiting"]
 
 
 def test_names_of_250_letters_leave_room_for_a_number():
     name = "n" * 250
-    targets = export_targets([Path("a", name + ".txt"), Path("b", name + ".txt")], Path("out"), {})
+    targets = choose_output_paths([Path("a", name + ".txt"), Path("b", name + ".txt")], Path("out"), {})
     assert len({*targets.values()}) == 2 and all(len(target.name) <= 255 for target in targets.values())
 
 
@@ -797,9 +797,9 @@ def test_a_tool_tip_shows_a_document_s_text_as_text_and_stays_on_the_screen(wind
             window._files[0], "docx", "# Text", ("The picture <img src=//evil/x.png> is missing",))),)))
     assert "<img" not in window.list.topLevelItem(0).toolTip(0)
     assert "&lt;img" in window.list.topLevelItem(0).toolTip(0)
-    many = tip("\n".join(f"Warning {number}" for number in range(300)))
+    many = tooltip_html("\n".join(f"Warning {number}" for number in range(300)))
     assert many.count("<br>") == 11 and "289 more" in many
-    assert tip("C:\\report.docx") == "C:\\report.docx"
+    assert tooltip_html("C:\\report.docx") == "C:\\report.docx"
 
 
 @pytest.mark.parametrize("size", [(1024, 530), (1366, 697)])
@@ -881,9 +881,9 @@ def test_a_failed_save_gives_one_piece_of_advice(window, tmp_path, monkeypatch):
     monkeypatch.setattr(window._exporter, "export", refuse)
     window._save_all()
     assert window.said == ("1 file not saved", "Windows does not allow writing there. Choose another folder, then save again.")
-    assert window.list.topLevelItem(0).data(0, REASON) == "Writing there is not allowed. Choose another folder."
+    assert window.list.topLevelItem(0).data(0, REASON_ROLE) == "Writing there is not allowed. Choose another folder."
     assert window.strip._numbers == (1, 0, 1, 0, 0, 0)  # converted, and not failed as well
-    assert window.result._facts[-1] == ("Not saved", window.list.topLevelItem(0).data(0, REASON))
+    assert window.result._facts[-1] == ("Not saved", window.list.topLevelItem(0).data(0, REASON_ROLE))
 
 
 def test_an_old_file_that_another_program_holds_is_named_as_the_reason(served, tmp_path):
@@ -975,8 +975,8 @@ def test_the_empty_window_offers_the_first_step_only(window):
 
 
 def test_every_format_is_in_one_kind_and_in_the_file_picker(window, tmp_path, monkeypatch):
-    listed = [extension for _picture, _name, extensions in KINDS for extension in extensions]
-    assert sorted(listed) == sorted(SUPPORTED_FORMATS) and len(file_filters()) == len(KINDS) + 1
+    listed = [extension for _picture, _name, extensions in FILE_KINDS for extension in extensions]
+    assert sorted(listed) == sorted(SUPPORTED_FORMATS) and len(file_filters()) == len(FILE_KINDS) + 1
     seen = []
     source = create_files(tmp_path, "notes.txt")[0]
     monkeypatch.setattr("document_converter.gui.main_window.QFileDialog.getOpenFileNames",
@@ -1059,7 +1059,7 @@ def test_the_row_and_the_strip_follow_the_pages_of_a_long_file(served, app, tmp_
     item, say = window.list.topLevelItem(0), window.strip.say
 
     def listen(*words, **how):
-        seen.append((words[1], item.data(0, DONE), item.data(0, TOTAL)))
+        seen.append((words[1], item.data(0, DONE_ROLE), item.data(0, TOTAL_ROLE)))
         say(*words, **how)
 
     window.strip.say = listen
@@ -1068,7 +1068,7 @@ def test_the_row_and_the_strip_follow_the_pages_of_a_long_file(served, app, tmp_
     assert window.log.clear_key.toolTip() == LATER and not window.log.clear_key.isEnabled()
     finish(window, app)
     assert any(text.endswith(" 4 of 12") and numbers == [3, 12] for text, *numbers in seen)
-    assert item.data(0, TOTAL) == 0
+    assert item.data(0, TOTAL_ROLE) == 0
 
 
 def test_the_window_works_from_the_keyboard(served, app, tmp_path):
@@ -1141,7 +1141,7 @@ def test_the_menu_of_kinds_works_from_the_keyboard(window, app):
     window.log.menu.chosen.connect(chosen.append)
     for key in (Qt.Key.Key_Down, Qt.Key.Key_Right, Qt.Key.Key_Down, Qt.Key.Key_Return):
         QTest.keyClick(window.log.menu.focusWidget(), key)
-    assert chosen == [KINDS.index(next(kind for kind in KINDS if kind[1] == "Web page")) + 1] and window.log.menu.isHidden()
+    assert chosen == [FILE_KINDS.index(next(kind for kind in FILE_KINDS if kind[1] == "Web page")) + 1] and window.log.menu.isHidden()
 
 
 @pytest.mark.parametrize("size, compact", [((1280, 820), False), ((1366, 689), False), ((1180, 620), False),
@@ -1198,11 +1198,11 @@ def test_pictures_go_inside_the_file_or_into_a_folder_beside_it(window, tmp_path
 
 
 def test_half_a_document_never_stays_in_a_folder(tmp_path):
-    from document_converter.services.asset_package import export_with_folder
+    from document_converter.services.picture_export import export_with_pictures
 
     (tmp_path / "report.md").write_text("mine")
     with pytest.raises(FileExistsError):
-        export_with_folder("![x](data:image/png;base64,iVBORw0KGgo=)", tmp_path / "report.md")
+        export_with_pictures("![x](data:image/png;base64,iVBORw0KGgo=)", tmp_path / "report.md")
     assert [path.name for path in tmp_path.iterdir()] == ["report.md"]
     assert (tmp_path / "report.md").read_text() == "mine"
 
@@ -1272,7 +1272,7 @@ def _locked_word(path: Path, password: str) -> None:
 @pytest.mark.parametrize("name, lock", [("plan.pdf", _locked_pdf), ("plan.docx", _locked_word)])
 def test_a_locked_file_asks_for_its_password_and_forgets_it(window, app, tmp_path, name, lock):
     lock(tmp_path / name, "s3cret")
-    window._batch_converter._process.scratch_root = tmp_path / "work"
+    window._batch_converter._process_converter.scratch_root = tmp_path / "work"
     window.show()
     window.add_files([tmp_path / name])
     window._next()
@@ -1300,8 +1300,8 @@ def test_a_locked_file_asks_for_its_password_and_forgets_it(window, app, tmp_pat
 
 def test_only_a_lock_that_the_app_knows_has_a_password_field(window, tmp_path):
     window.add_files(create_files(tmp_path, "locked.docx"))
-    for words, asks in ((ACCOUNT_LOCK, False), (UNKNOWN_LOCK, False), ("This file is password-protected. Remove the password and convert again.", False),
-                        (LOCKED, True), (WRONG_PASSWORD, True)):
+    for words, asks in ((RIGHTS_MANAGED_MESSAGE, False), (UNKNOWN_ENCRYPTION_MESSAGE, False), ("This file is password-protected. Remove the password and convert again.", False),
+                        (PASSWORD_NEEDED_MESSAGE, True), (WRONG_PASSWORD_MESSAGE, True)):
         window._conversion_finished(BatchConversionResult(".docx", (_failed(window._files[0], words),)))
         assert (window.list.findChild(QLineEdit) is not None) == asks
         assert window.footer.next.text() == ("Enter password" if asks else "Try 1 again")

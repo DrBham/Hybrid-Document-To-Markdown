@@ -1,5 +1,4 @@
 """Content that lives outside the main text flow must reach the Markdown, or be named in a warning."""
-import io
 
 from docx import Document
 from docx.oxml import parse_xml
@@ -8,10 +7,10 @@ from openpyxl import Workbook
 from openpyxl.chart import BarChart, Reference
 from openpyxl.comments import Comment
 
-from document_converter.converters.pdf_text import _logical_text
+from document_converter.converters.pdf_text import to_logical_order
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
-from tools.q5_corpus import make_pdf
+from tools.benchmark_files import make_pdf
 
 
 def convert(path, **options):
@@ -78,9 +77,9 @@ def test_pdf_annotation_without_rect_does_not_fail_the_file(tmp_path):
 
 def test_pdf_right_to_left_lines_are_read_in_logical_order():
     # pdfminer's visual order with Arabic presentation forms, as pdf.js's arabic test file gives it.
-    assert _logical_text(".ﺐﻴﺣﺮﺗ ﺔﻤﻠﻜﻛ") == "ككلمة ترحيب."
-    assert _logical_text("2026 ﻡﺎﻋ") == "عام 2026"
-    assert _logical_text("plain left to right") == "plain left to right"
+    assert to_logical_order(".ﺐﻴﺣﺮﺗ ﺔﻤﻠﻜﻛ") == "ككلمة ترحيب."
+    assert to_logical_order("2026 ﻡﺎﻋ") == "عام 2026"
+    assert to_logical_order("plain left to right") == "plain left to right"
 
 
 def test_xlsx_links_comments_and_chart_titles_are_kept(tmp_path):

@@ -23,7 +23,7 @@ import unicodedata
 from PIL import Image, ImageChops, ImageFilter
 
 from ..core import progress
-from .onnx_model import Model
+from .onnx_model import OnnxModel
 
 DETECTION_SIDE = 1600
 LINE_HEIGHT = 48
@@ -81,12 +81,12 @@ def _models():
 
 @lru_cache(maxsize=1)
 def _finder():
-    return Model(_models() / "finder.onnx", THREADS, [(b"map", c_uint8)])
+    return OnnxModel(_models() / "finder.onnx", THREADS, [(b"map", c_uint8)])
 
 
 @lru_cache(maxsize=1)
 def _reader():
-    return Model(_models() / "reader.onnx", 1, [(b"best", c_int64), (b"chance", c_float)])
+    return OnnxModel(_models() / "reader.onnx", 1, [(b"best", c_int64), (b"chance", c_float)])
 
 
 @lru_cache(maxsize=1)
@@ -493,7 +493,7 @@ def _type_size(mask, text):
     return bottom - (0.2 * size if low else 0), size, small
 
 
-def read(picture) -> Reading:
+def recognize_text(picture) -> Reading:
     """Find and read the text lines and the drawn rules of a picture, turned upright."""
     picture = picture if picture.mode in {"L", "RGB"} else picture.convert("RGB")
     light = _level(picture.convert("L"), 0.999)
@@ -656,7 +656,7 @@ def _lines(picture, boxes, skew, known):
     return lines
 
 
-def body_size(lines):
+def body_text_size(lines):
     """The size of most characters."""
     return _weighted_median([(line.size, len(line.glyphs)) for line in lines])
 
@@ -704,7 +704,7 @@ def _settle(lines):
     """Give lines of one row the same base line, and lines of nearly one size the same size."""
     if not lines:
         return
-    body = body_size(lines)
+    body = body_text_size(lines)
     ratio = statistics.median(line.size / line.core for line in lines)
     for line in lines:
         # Noise, brackets and formulas mislead one measure at a time: believe the one nearer to the body text.
@@ -764,7 +764,7 @@ def _mark_bold(lines):
     """Mark the lines whose strokes are thicker than those of the body text."""
     if len(lines) < 6:
         return
-    body = body_size(lines)
+    body = body_text_size(lines)
     usual = _weighted_median([(line.stroke / line.size, len(line.glyphs)) for line in lines])
     for line in lines:
         line.bold = line.stroke / line.size > (1.2 if line.size >= body else 1.4) * usual and len(line.glyphs) > 2
@@ -787,7 +787,7 @@ def _write_check_boxes(lines, picture, skew, dark, ratio):
     if not lines or dark.tobytes().count(b"\0\xff") > 300_000:  # no page of text has as many strokes: the grain of a photo
         return
     squares = _SQUARES if any(len(set(_CJK.findall(line.text))) > 2 for line in lines) else _SQUARES + _SQUARE_WORDS
-    size, found = body_size(lines) * ratio, []
+    size, found = body_text_size(lines) * ratio, []
     for part in _parts(dark):
         left, right, top, bottom = _bounds(part)
         width, height = right - left, bottom - top

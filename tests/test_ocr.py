@@ -89,8 +89,8 @@ def test_lone_digits_of_a_table_are_read(tmp_path):
 
 def test_page_with_a_text_layer_is_not_read_again(tmp_path, monkeypatch):
     from document_converter.converters import ocr
-    from tests.test_quality_hardening import _pdf as digital_pdf
-    monkeypatch.setattr(ocr, "read", lambda picture: pytest.fail("OCR ran"))
+    from tests.test_limits_and_exact_values import _pdf as digital_pdf
+    monkeypatch.setattr(ocr, "recognize_text", lambda picture: pytest.fail("OCR ran"))
     source = tmp_path / "digital.pdf"
     digital_pdf(source, b"/MediaBox [0 0 300 800]",
                 b"<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8",
@@ -99,7 +99,7 @@ def test_page_with_a_text_layer_is_not_read_again(tmp_path, monkeypatch):
 
 
 def test_stamp_on_a_scan_stays_and_a_slide_is_not_read_twice(tmp_path):
-    from tests.test_quality_hardening import _pdf as digital_pdf
+    from tests.test_limits_and_exact_values import _pdf as digital_pdf
     lines = [f"Baris isi surat nomor {number} yang cukup panjang" for number in range(1, 9)]
     for name, page, text in (("stamp.pdf", _page(lines, (850, 850)), b"(Arsip 00417)"),
                              ("slide.pdf", _page(["Logo"], (850, 850)), b"(Judul paparan tahunan)")):
@@ -190,7 +190,7 @@ def test_text_in_a_picture_stays_text(tmp_path):
 
 
 def test_ocr_is_loaded_only_for_scans():
-    code = "import sys, document_converter.converters.layout_pdf; print({'numpy', 'onnxruntime'} & set(sys.modules))"
+    code = "import sys, document_converter.converters.pdf_converter; print({'numpy', 'onnxruntime'} & set(sys.modules))"
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env={**__import__("os").environ, "PYTHONPATH": "src"})
     assert done.stdout.strip() == "set()", done.stderr
 
@@ -201,7 +201,7 @@ def test_a_page_keeps_its_picture_when_recognition_cannot_run(tmp_path, monkeypa
 
     def broken(picture):
         raise ModelError("no memory")
-    monkeypatch.setattr(ocr, "read", broken)
+    monkeypatch.setattr(ocr, "recognize_text", broken)
     result = _convert(_pdf(tmp_path / "scan.pdf", _page()))
     assert "![Page 1]" in result.markdown
     assert any("did not work for 1 page(s)" in warning for warning in result.warnings)
@@ -213,7 +213,7 @@ def test_a_long_page_reports_its_lines(tmp_path):
     steps = []
     progress.listen(lambda done, total: steps.append(done))
     try:
-        ocr.read(_page([f"Baris nomor {number}" for number in range(1, 16)]))
+        ocr.recognize_text(_page([f"Baris nomor {number}" for number in range(1, 16)]))
     finally:
         progress.listen(None)
     assert len(steps) >= 2  # an old computer needs minutes, and silence stops the worker
@@ -223,7 +223,7 @@ def test_recognition_needs_neither_numpy_nor_the_python_package(tmp_path):
     _page().save(tmp_path / "page.png")
     code = ("import sys; sys.modules['numpy'] = None\n"
             "from PIL import Image\nfrom document_converter.converters import ocr\n"
-            f"print(ocr.read(Image.open({str(tmp_path / 'page.png')!r})).lines[0].text, 'onnxruntime' in sys.modules)")
+            f"print(ocr.recognize_text(Image.open({str(tmp_path / 'page.png')!r})).lines[0].text, 'onnxruntime' in sys.modules)")
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env={**__import__("os").environ, "PYTHONPATH": "src"})
     assert done.stdout.strip().endswith("utama. False"), done.stderr
 
@@ -286,7 +286,7 @@ def test_digits_the_finder_misses_are_read(monkeypatch):
     column = ocr._Box(67, 166, 26, 220, 0.0)
     for boxes in (names, [*names, column]):  # without the digits, and with one box for all of them
         monkeypatch.setattr(ocr, "_detect", lambda picture, boxes=boxes: (list(boxes), skew))
-        assert sorted(line.text for line in ocr.read(page).lines if len(line.text) < 3) == ["1", "2", "3", "4"]
+        assert sorted(line.text for line in ocr.recognize_text(page).lines if len(line.text) < 3) == ["1", "2", "3", "4"]
 
 
 def test_check_boxes_say_whether_they_are_ticked(tmp_path):
@@ -375,7 +375,7 @@ def test_a_photo_taken_in_the_dark_is_read():
     from document_converter.converters import ocr
 
     page = _page(mode="L").point([60 + value * 12 // 255 for value in range(256)])
-    assert sorted(line.text for line in ocr.read(page).lines) == sorted(LETTER)
+    assert sorted(line.text for line in ocr.recognize_text(page).lines) == sorted(LETTER)
 
 
 def test_specks_are_no_letters():
@@ -448,7 +448,7 @@ def test_rows_that_stand_close_are_not_mixed(tmp_path, monkeypatch):
         return ocr.Line([(sign, 80 + 12 * place, 92 + 12 * place) for place, sign in enumerate(text)], baseline, size, size, 2, 1.0)
 
     lines = [line("DOSAGE", 100, 18), line("(mgkg WEIGHT)", 110, 29), line("Kalimat biasa di bawahnya", 160, 18), line("dan satu lagi", 190, 18)]
-    monkeypatch.setattr(ocr, "read", lambda picture: ocr.Reading(lines, [], *picture.size, 0, False))
+    monkeypatch.setattr(ocr, "recognize_text", lambda picture: ocr.Reading(lines, [], *picture.size, 0, False))
     _page([]).save(tmp_path / "form.png")
     markdown = _convert(tmp_path / "form.png").markdown
     assert "DOSAGE" in markdown and "(mgkg WEIGHT)" in markdown

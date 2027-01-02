@@ -39,7 +39,7 @@ def main() -> int:
     else:
         window.showMaximized()  # a small screen has no room to spare
     if {"--updated", "--update-failed"} & set(sys.argv):
-        QTimer.singleShot(5000, lambda: update.clean(sys.argv[-1]))  # the program in that folder may still be ending
+        QTimer.singleShot(5000, lambda: update.remove_update_folders(sys.argv[-1]))  # the program in that folder may still be ending
     if "--updated" in sys.argv:
         window._say(("Updated", f"This is version {__version__} now."))
     elif "--update-failed" in sys.argv:

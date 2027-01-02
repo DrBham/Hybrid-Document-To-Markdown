@@ -629,10 +629,10 @@ def test_every_number_format_shows_what_word_shows(tmp_path):
     formats = {"upperLetter": "BB", "lowerRoman": "xxviii", "ordinal": "28th", "ordinalText": "Twenty-eighth",
                "cardinalText": "Twenty-eight", "decimalZero": "28", "chicago": "§" * 7, "hebrew1": "כח",
                "chineseCountingThousand": "二十八", "hindiNumbers": "२८", "unknownFormat": "28"}
-    from document_converter.converters.docx_structure import _format
-    assert {name: _format(28, name) for name in formats} == formats
-    assert [_format(value, "lowerLetter") for value in (1, 26, 27, 781)] == ["a", "z", "aa", "781"]
-    assert _format(3, "decimalZero") == "03" and _format(5, "%03d") == "005"
+    from document_converter.converters.docx_structure import format_list_number
+    assert {name: format_list_number(28, name) for name in formats} == formats
+    assert [format_list_number(value, "lowerLetter") for value in (1, 26, 27, 781)] == ["a", "z", "aa", "781"]
+    assert format_list_number(3, "decimalZero") == "03" and format_list_number(5, "%03d") == "005"
 
 
 def test_numbered_heading_keeps_its_number(tmp_path):

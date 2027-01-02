@@ -12,7 +12,7 @@ import re
 
 SHORT_DATE = "yyyy-mm-dd"
 # The codes Excel does not write into a file. 14 and 22 follow the settings of the computer, so they are shown the ISO way.
-BUILTIN = {
+BUILTIN_NUMBER_FORMATS = {
     1: "0", 2: "0.00", 3: "#,##0", 4: "#,##0.00", 5: '"$"#,##0_);("$"#,##0)', 6: '"$"#,##0_);[Red]("$"#,##0)',
     7: '"$"#,##0.00_);("$"#,##0.00)', 8: '"$"#,##0.00_);[Red]("$"#,##0.00)', 9: "0%", 10: "0.00%", 11: "0.00E+00",
     12: "# ?/?", 13: "# ??/??", 14: SHORT_DATE, 15: "d-mmm-yy", 16: "d-mmm", 17: "mmm-yy", 18: "h:mm AM/PM",
@@ -328,7 +328,7 @@ def _moment(section, value, typed, date1904):
     return text
 
 
-def number_text(raw, number_format, typed=True, date1904=False):
+def format_number(raw, number_format, typed=True, date1904=False):
     """What Excel shows for a stored number (its text in the file); other texts come back as they are."""
     raw = str(raw).strip()
     try:
@@ -376,7 +376,7 @@ def number_text(raw, number_format, typed=True, date1904=False):
     return sign + " ".join(shown.split())
 
 
-def text_in_format(value, number_format):
+def format_text(value, number_format):
     """A text in the text part of its format: "No. "@ puts words around it, ;;; hides it."""
     if number_format in {"General", "@"} or ";" not in number_format and "@" not in number_format:
         return value

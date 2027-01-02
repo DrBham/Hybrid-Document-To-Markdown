@@ -13,8 +13,8 @@ This file names the third-party software in **Hybrid Document to Markdown**. The
 
 | Component | Version | Role | Upstream license | Current status |
 |---|---:|---|---|---|
-| [Microsoft MarkItDown](https://github.com/microsoft/markitdown) | parts of 0.1.9 | Word equations to LaTeX (`converters/omml.py`, which MarkItDown adapted from dwml); link, picture and checkbox rules of the Markdown writer (`converters/local_html_converter.py`) | MIT | Adapted source code, no package dependency |
-| [dwml](https://github.com/xiilei/dwml) | through MarkItDown | Word equations to LaTeX (`converters/omml.py`) | Apache-2.0 | Adapted source code |
+| [Microsoft MarkItDown](https://github.com/microsoft/markitdown) | parts of 0.1.9 | Word equations to LaTeX (`converters/omml_to_latex.py`, which MarkItDown adapted from dwml); link, picture and checkbox rules of the Markdown writer (`converters/html_converter.py`) | MIT | Adapted source code, no package dependency |
+| [dwml](https://github.com/xiilei/dwml) | through MarkItDown | Word equations to LaTeX (`converters/omml_to_latex.py`) | Apache-2.0 | Adapted source code |
 | [PySide6 / Qt for Python](https://doc.qt.io/qtforpython-6/) | 6.12.0 | Windows desktop framework | LGPL-3.0 (used here), GPL-3.0 or commercial | Shipped: Qt Core, Gui and Widgets, see below |
 | [Press Start 2P](https://github.com/google/fonts/tree/main/ofl/pressstart2p) | 3.000 | Pixel heading font | SIL Open Font License 1.1 | Bundled with OFL and FONTLOG |
 | [VT323](https://github.com/google/fonts/tree/main/ofl/vt323) | google/fonts main (2011 release) | Pixel body, list, and preview font | SIL Open Font License 1.1 | Bundled with OFL |

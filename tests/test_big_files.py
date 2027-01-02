@@ -8,7 +8,7 @@ from markdownify import MarkdownConverter
 import openpyxl
 import pytest
 
-from document_converter.converters import local_html_converter, soup_speed
+from document_converter.converters import html_converter, fast_html_search
 from document_converter.core import progress
 from document_converter.core.models import UnsupportedSource
 from document_converter.core.options import ConversionOptions
@@ -54,7 +54,7 @@ def test_a_page_cannot_name_the_mark_between_parts(tmp_path):
     source = tmp_path / "x.html"
     source.write_text("<p>a</p><!--part--><p>b</p>", encoding="utf-8")
     assert convert(source).markdown == "a\n\nb"
-    assert local_html_converter.PART not in convert(source).markdown
+    assert html_converter.PART_SEPARATOR not in convert(source).markdown
 
 
 def test_a_damaged_book_is_named(tmp_path):
@@ -76,7 +76,7 @@ def test_the_writer_gives_what_markdownify_gives(seed):
 
     page = "".join(node(6) for _ in range(8))
     expected = MarkdownConverter(heading_style="atx", bullets="-").convert_soup(BeautifulSoup(page, "html.parser"))
-    assert local_html_converter.OfficeWriter(bullets="-").convert_soup(BeautifulSoup(page, "html.parser")) == expected
+    assert html_converter.BaseMarkdownWriter(bullets="-").convert_soup(BeautifulSoup(page, "html.parser")) == expected
 
 
 def test_list_items_are_counted_once_per_list(monkeypatch, tmp_path):
@@ -108,8 +108,8 @@ def test_a_child_is_found_from_the_place_of_the_last_one():
 
 def test_end_tags_do_not_search_the_void_tags_before_them(monkeypatch):
     searched = []
-    original = soup_speed._end_tag
-    monkeypatch.setattr(soup_speed, "_end_tag", lambda *args: (searched.append(args[1]), original(*args)))
+    original = fast_html_search._end_tag
+    monkeypatch.setattr(fast_html_search, "_end_tag", lambda *args: (searched.append(args[1]), original(*args)))
     soup = BeautifulSoup("<p>a<br>b</br><img src='x'><b>c</b></p>" * 3, "html.parser")
     assert len(soup("p")) == 3 and set(searched) == {"br", "img"}
 

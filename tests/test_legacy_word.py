@@ -8,7 +8,7 @@ from PIL import Image
 import pytest
 
 from compound_file import compound_file
-from document_converter.converters.office_package import DAMAGED
+from document_converter.converters.office_package import DAMAGED_MESSAGE
 from document_converter.core.models import UnsupportedSource
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
@@ -243,9 +243,9 @@ def test_older_versions(tmp_path):
 
 
 def test_damaged_files_say_what_to_do(tmp_path):
-    with pytest.raises(UnsupportedSource, match=DAMAGED[:30]):  # locked, it says, but nothing tells how
+    with pytest.raises(UnsupportedSource, match=DAMAGED_MESSAGE[:30]):  # locked, it says, but nothing tells how
         convert(tmp_path, word(["secret\r"], flags=0x100))
-    with pytest.raises(UnsupportedSource, match=DAMAGED[:30]):
+    with pytest.raises(UnsupportedSource, match=DAMAGED_MESSAGE[:30]):
         convert(tmp_path, compound_file({"WordDocument": b"\xec\xa5\xc1\0" + bytes(600)}))
     absurd = b"\xff\xff\xff\x7f" * 40
     result = convert(tmp_path, word(["Kept\r"], tables={number: absurd for number in (1, 2, 4, 11, 15, 21, 22, 40, 46, 50, 56, 73, 74)}))

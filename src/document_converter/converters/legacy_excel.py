@@ -10,22 +10,21 @@ from lxml import etree
 from openpyxl.styles.numbers import BUILTIN_FORMATS, is_date_format, is_timedelta_format
 
 from ..core import progress
-from ..core.encoding import declared_encoding, decode_text
+from ..core.encoding import XML_ENCODING_PATTERN, declared_encoding, decode_text
 from ..core.models import UnsupportedSource
-from .excel_formulas import Unreadable, formula_text, from_r1c1
-from .faithful_converter import XML_ENCODING
-from .office_package import DAMAGED
-from .worksheets import NO_RANGE, STORED
+from .excel_formulas import UnreadableFormula, formula_text, convert_r1c1_formula
+from .office_package import DAMAGED_MESSAGE
+from .worksheets import UNKNOWN_CHART_RANGE, STORED_CHART_VALUES_PREFIX
 
 MAX_ROWS, MAX_COLUMNS = 1048576, 16384
 MAX_FORMULA_WORK = 32 * 1024 * 1024  # one shared formula can stand for thousands of cells
-FORMATS = {**BUILTIN_FORMATS, **dict.fromkeys((*range(27, 32), 36, *range(50, 59)), "yyyy-mm-dd"),
+NUMBER_FORMATS = {**BUILTIN_FORMATS, **dict.fromkeys((*range(27, 32), 36, *range(50, 59)), "yyyy-mm-dd"),
            **dict.fromkeys(range(32, 36), "h:mm:ss")}  # 27 to 58 are the East Asian dates and times
 MAX_HIDDEN_ROWS = 100_000
 MAX_LINK_STEPS = 5_000_000  # cells looked at to find those a link covers
-VISIBLE, HIDDEN, VERY_HIDDEN = 0, 1, 2
+SHEET_VISIBLE, SHEET_HIDDEN, SHEET_VERY_HIDDEN = 0, 1, 2
 RAISED, LOWERED, STRUCK = 1, 2, 8  # as in the font records of .xls
-BROKEN = (LookupError, ValueError, OverflowError, TypeError, ArithmeticError)  # what damaged bytes raise, with struct.error
+DAMAGED_DATA_ERRORS = (LookupError, ValueError, OverflowError, TypeError, ArithmeticError)  # what damaged bytes raise, with struct.error
 _CONTROL = re.compile(r"[\0-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 
 
@@ -39,7 +38,7 @@ def rich_text(parts):
                    f'<t xml:space="preserve">{escape(_CONTROL.sub("", text), quote=False)}</t></r>' for text, look in parts)
 
 
-def font_parts(text, runs, look, looks):
+def split_by_font(text, runs, look, looks):
     """The (text, look) parts of a text: ``runs`` has (position in UTF-16 units, font), ``looks`` the look of each font."""
     data = text.encode("utf-16-le", "surrogatepass")
     starts = [(0, look), *((2 * start, looks[font] if font < len(looks) else 0) for start, font in runs)]
@@ -47,10 +46,10 @@ def font_parts(text, runs, look, looks):
             for (start, look), (end, _) in zip(starts, [*starts[1:], (len(data), 0)])]
 
 
-class Sheet:
+class OldSheet:
     """One sheet as its reader found it; rows and columns count from 0."""
 
-    def __init__(self, name, state=VISIBLE, is_chart=False):
+    def __init__(self, name, state=SHEET_VISIBLE, is_chart=False):
         self.name, self.state, self.is_chart = name, state, is_chart
         self.cells = {}  # (row, column): (value, number format)
         self.looks = {}  # (row, column): what its font does, if anything: RAISED, LOWERED, STRUCK
@@ -78,7 +77,7 @@ class Sheet:
                 "show_input": bool(message), "show_error": bool(wrong), "value": _CONTROL.sub("", source), "maximum": None, **texts})
 
 
-class Book:
+class OldWorkbook:
     """The sheets of a workbook, and what a formula needs to name them."""
 
     version = 8
@@ -92,7 +91,7 @@ class Book:
     def wanted(self, sheet):
         """Sheets nobody will see are named by the .xlsx path; reading their cells would only cost time."""
         chosen = self.options.sheets
-        return sheet.name in chosen if chosen else sheet.state == VISIBLE or self.options.include_hidden
+        return sheet.name in chosen if chosen else sheet.state == SHEET_VISIBLE or self.options.include_hidden
 
     def add(self, sheet, row, column, value, number_format="General", look=0):
         if row >= MAX_ROWS or column >= MAX_COLUMNS or row < 0 or column < 0:
@@ -129,25 +128,25 @@ class Book:
                         tokens, extra = shared[anchor]
                 self.work += len(tokens)
                 if self.work > MAX_FORMULA_WORK:
-                    raise Unreadable
+                    raise UnreadableFormula
                 text = formula_text(tokens, extra, self.version, self, cell, shared=relative)
                 self.work += len(text)
                 sheet.formulas[cell] = _CONTROL.sub("", text)
-            except (Unreadable, KeyError):
+            except (UnreadableFormula, KeyError):
                 self.unread = True
 
 
 def workbook_to_xlsx(source, folder, options, password=None):
-    """Write ``workbook.xlsx`` into ``folder``; see router._reader for the contract."""
+    """Write ``workbook.xlsx`` into ``folder``; see router._find_rewriter for the contract."""
     with source.open("rb") as stream:
         head = stream.read(4)
     if head.startswith(b"\xd0\xcf\x11\xe0") or head[:1] == b"\x09" and head[1:2] in b"\0\2\4\x08":
-        from .biff_workbook import BiffBook
-        book = BiffBook(source, options, password)
+        from .xls_records import BiffWorkbook
+        book = BiffWorkbook(source, options, password)
     else:
         book = _XmlBook(source, options)
     if not book.sheets:
-        raise UnsupportedSource(DAMAGED)
+        raise UnsupportedSource(DAMAGED_MESSAGE)
     damaged = [sheet.name for sheet in book.sheets if sheet.damaged]
     if damaged:
         book.notes.append("Parts of this workbook are damaged and were left out; check the worksheets: " + ", ".join(damaged))
@@ -175,10 +174,10 @@ def _write(book, path):
     def chart(names, ranges=(), rows=()):
         drawn = output.add_chart({"type": "column"})
         for name, cells in zip_longest(names, [*ranges[:100], None]):  # the last one says that the numbers are not known
-            series = {"values": cells or "=" + NO_RANGE, "values_data": [0]}
+            series = {"values": cells or "=" + UNKNOWN_CHART_RANGE, "values_data": [0]}
             drawn.add_series({"name": _CONTROL.sub("", name).lstrip("="), **series} if name else series)
         for number, (name, categories, values) in enumerate(rows):  # XlsxWriter keeps one list of numbers for every range
-            drawn.add_series({"name": _CONTROL.sub("", name).lstrip("="), "categories": f"={STORED}{2 * number + 1}", "values": f"={STORED}{2 * number + 2}",
+            drawn.add_series({"name": _CONTROL.sub("", name).lstrip("="), "categories": f"={STORED_CHART_VALUES_PREFIX}{2 * number + 1}", "values": f"={STORED_CHART_VALUES_PREFIX}{2 * number + 2}",
                               "categories_data": [text and _CONTROL.sub("", text) for text in categories], "values_data": values})
         return drawn
 
@@ -206,9 +205,9 @@ def _write(book, path):
             image._header_position, page.has_header_vml = "LH", True
             page.header_images.append(image)
         pages.append((page, name))
-        if sheet.state != VISIBLE:
-            page.hide() if sheet.state == HIDDEN else page.very_hidden()
-    if first := next((page for (page, _name), sheet in zip(pages, book.sheets) if sheet.state == VISIBLE), None):
+        if sheet.state != SHEET_VISIBLE:
+            page.hide() if sheet.state == SHEET_HIDDEN else page.very_hidden()
+    if first := next((page for (page, _name), sheet in zip(pages, book.sheets) if sheet.state == SHEET_VISIBLE), None):
         first.activate()  # else XlsxWriter shows the first of all, also when it is hidden
     # shortcut: private; define_name() refuses names that other programs write.
     output.defined_names += [[_CONTROL.sub("", name), -1, _CONTROL.sub("", text), False] for name, text in book.defined.items()]
@@ -328,7 +327,7 @@ _NAMED_FORMATS = {
 }
 
 
-class _XmlBook(Book):
+class _XmlBook(OldWorkbook):
     """XML Spreadsheet 2003: Excel's own text format, also a favourite of web applications."""
 
     def __init__(self, source, options):
@@ -336,9 +335,9 @@ class _XmlBook(Book):
         self.formats, sheet = {"Default": ("General", 0)}, None  # number format and look by the name of a style
         data = source.read_bytes()
         try:
-            text = decode_text(data, "auto", declared_encoding(data, XML_ENCODING))[0]
+            text = decode_text(data, "auto", declared_encoding(data, XML_ENCODING_PATTERN))[0]
         except ValueError as exc:
-            raise UnsupportedSource(DAMAGED) from exc
+            raise UnsupportedSource(DAMAGED_MESSAGE) from exc
         # A wrong encoding would stop the parser, and a lone "&" would vanish: both are common in exports.
         text = re.sub(r"&(?!#?\w{1,32};)", "&amp;", re.sub(r"^\s*<\?xml[^>]*>", "", text))
         events = etree.iterparse(BytesIO(text.encode("utf-8", "replace")), events=("start", "end"), recover=True, resolve_entities=False,
@@ -347,7 +346,7 @@ class _XmlBook(Book):
             for event, element in events:
                 if event == "start":
                     if element.tag == _SS + "Worksheet":
-                        sheet = Sheet(element.get(_SS + "Name") or f"Sheet{len(self.sheets) + 1}")
+                        sheet = OldSheet(element.get(_SS + "Name") or f"Sheet{len(self.sheets) + 1}")
                         self.sheets.append(sheet)
                         self.row = self.column = 0
                         skip = bool(options.sheets) and sheet.name not in options.sheets
@@ -359,8 +358,8 @@ class _XmlBook(Book):
                 elif element.tag == _SS + "NamedRange":
                     if element.get(_SS + "Hidden") != "1":
                         try:
-                            self.defined.setdefault(element.get(_SS + "Name") or "", from_r1c1((element.get(_SS + "RefersTo") or "").removeprefix("="), 0, 0))
-                        except Unreadable:
+                            self.defined.setdefault(element.get(_SS + "Name") or "", convert_r1c1_formula((element.get(_SS + "RefersTo") or "").removeprefix("="), 0, 0))
+                        except UnreadableFormula:
                             pass  # the formula that uses it still names it
                 elif sheet is None:
                     continue
@@ -385,14 +384,14 @@ class _XmlBook(Book):
                 elif element.tag == _X + "DataValidation":
                     self._validation(sheet, element)
                 elif element.tag == _X + "Visible" and element.text in {"SheetHidden", "SheetVeryHidden"}:
-                    sheet.state = HIDDEN if element.text == "SheetHidden" else VERY_HIDDEN
+                    sheet.state = SHEET_HIDDEN if element.text == "SheetHidden" else SHEET_VERY_HIDDEN
                 elif element.tag == _SS + "Worksheet":
                     progress.report(len(self.sheets), len(self.sheets) + 1)
                     element.clear()
                     sheet = None
         except etree.XMLSyntaxError:
             if not self.sheets:
-                raise UnsupportedSource(DAMAGED) from None
+                raise UnsupportedSource(DAMAGED_MESSAGE) from None
             self.sheets[-1].damaged = True
         if len(events.error_log) and self.sheets:
             self.notes.append("This XML workbook has errors that Excel would reject; check the result against its source.")
@@ -418,8 +417,8 @@ class _XmlBook(Book):
                     areas.append((*corners[0], *corners[-1]))
             first = areas[0][:2] if areas else (0, 0)
             source = text("CellRangeList") or text("Value") if text("Type") == "List" else ""
-            source = source if source.startswith('"') or not source or "," in source and "(" not in source else from_r1c1(source.removeprefix("="), *first)
-        except Unreadable:
+            source = source if source.startswith('"') or not source or "," in source and "(" not in source else convert_r1c1_formula(source.removeprefix("="), *first)
+        except UnreadableFormula:
             source, self.unread = "", True
         if source and "," in source and "(" not in source and not source.startswith('"'):
             source = f'"{source}"'
@@ -448,11 +447,11 @@ class _XmlBook(Book):
                     sheet.rich[row, column] = rich
             if formula and (row, column) in sheet.cells:
                 try:
-                    sheet.formulas[row, column] = from_r1c1(_CONTROL.sub("", formula.removeprefix("=")), row, column)
+                    sheet.formulas[row, column] = convert_r1c1_formula(_CONTROL.sub("", formula.removeprefix("=")), row, column)
                     self.work += len(formula)
                     if cell.get(_SS + "ArrayRange"):
                         sheet.arrays.add((row, column))
-                except Unreadable:
+                except UnreadableFormula:
                     self.unread = True
             if row < MAX_ROWS and column < MAX_COLUMNS:
                 if comment is not None:

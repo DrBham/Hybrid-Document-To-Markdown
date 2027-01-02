@@ -3,7 +3,7 @@ import time
 
 from test_pdf_layout import cells, markdown_of, rule, text
 
-from document_converter.converters.pdf_tables import _Cell, _cut_around, _render_table, _TableBlock, _without_halves
+from document_converter.converters.pdf_tables import _Cell, _cut_around, render_table, TableBlock, _without_halves
 
 
 def line(x, top, bottom):
@@ -216,7 +216,7 @@ def test_headings_of_many_lines_in_the_middle_of_each_other_are_one_row(tmp_path
 def test_no_line_end_closes_the_html_of_a_table():
     """A font can turn one letter into an empty line with Markdown behind it, which a viewer would read as such."""
     row = [_Cell("A\r\r![r](http://t.example/r.png)\x85\u2028B\nC", 2, 1, (0, 0, 9, 9))]
-    table = _render_table(_TableBlock(page=1, page_height=800, bbox=(0, 0, 9, 9), columns=(0, 9), rows=[row], geometry={}), "omit")
+    table = render_table(TableBlock(page=1, page_height=800, bbox=(0, 0, 9, 9), columns=(0, 9), rows=[row], geometry={}), "omit")
     assert ">A<br><br>![r](http://t.example/r.png)<br><br>B<br>C</t" in table and len(table.splitlines()) == 3
 
 
