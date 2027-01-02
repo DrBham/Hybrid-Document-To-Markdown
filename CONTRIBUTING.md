@@ -41,19 +41,18 @@ A file goes through these steps: `core/router.py` checks it and chooses a reader
 | Format | Files in `converters/` |
 |---|---|
 | `.docx`, `.docm` | `office_converter.py`, `docx_structure.py`, the other files that start with `docx_`, and `omml_to_latex.py` (equations) |
-| `.doc` | `legacy_word.py`, `doc_format.py` |
-| `.rtf` | `rtf_reader.py` |
+| `.doc` | `legacy_word.py`, `doc_format.py`, and `rtf_reader.py` (many `.doc` files hold RTF) |
 | `.xlsx`, `.xlsm` | `worksheets.py`, `cell_format.py` |
 | `.xls` | `legacy_excel.py`, `xls_records.py`, `xls_encryption.py`, `excel_formulas.py` |
 | `.pptx` and its relatives | `pptx_reader.py` |
-| Charts and diagrams in Office files | `office_charts.py` |
 | `.ppt`, `.pps` | `legacy_powerpoint.py` |
-| `.pdf` | `pdf_converter.py`, and the other files that start with `pdf_` |
+| Charts and diagrams in Office files | `office_charts.py` |
+| Text inside Windows drawings (EMF) | `drawing_text.py` |
+| `.pdf` | `pdf_converter.py`, and the other files that start with `pdf_`; `pdf_tags.py` reads the structure that Office saves in a PDF |
 | Scans and pictures | `picture_converter.py`, `ocr.py`, `pdf_scans.py` |
 | Web pages | `html_converter.py` |
-| `.eml`, `.mht`, `.mhtml`, `.msg` | `mail_reader.py`, `outlook_reader.py` |
-| `.epub` | `epub_reader.py` |
-| `.txt`, `.csv`, `.tsv`, `.json`, `.xml` | `text_data_converter.py`, `plain_text.py` |
+| `.eml`, `.msg` | `mail_reader.py`, `outlook_reader.py` |
+| `.txt`, `.csv` | `text_data_converter.py`, `plain_text.py` |
 | Files inside files | `embedded_files.py`, `pdf_attachments.py` |
 
 The tests are in `tests/`, and most are named after the module or the kind of content that they check.
@@ -108,7 +107,8 @@ git push origin v<version>
 - Documents stay on the computer. The app connects to the internet only when the user presses **Update**.
 - Text from a document is untrusted. It must not become active HTML, a script, or a file path.
 - Nothing is dropped silently. What cannot be converted gets a note in the result.
-- The app must run on a computer with 2 GB of memory, and the download must stay small. Discuss a new dependency in an issue first.
+- The app reads only the file types that many people use at work. Open an issue before you add one.
+- Old computers count: keep the download small, and the use of memory and processor low. Discuss a new dependency in an issue first.
 - Test files must be your own or free to share, without personal data.
 
 Text for the user of the app, comments, and commit messages are in English.

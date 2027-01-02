@@ -1,12 +1,12 @@
 name: Idea
-description: Suggest a format, a feature, or an improvement
+description: Suggest a feature or an improvement
 labels: [enhancement]
 body:
   - type: textarea
     id: need
     attributes:
       label: What do you want to do?
-      description: Describe the task, for example the kind of document and what you need from it.
+      description: Describe the task, for example the kind of document and what you need from it. The app reads only file types that many people use at work, so for a new one please say how often you meet it.
     validations:
       required: true
   - type: textarea

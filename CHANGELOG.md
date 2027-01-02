@@ -2,10 +2,18 @@
 
 ## Unreleased
 
-- The app now reads the 35 file types that people use most. It no longer reads OpenDocument files (`.odt`, `.ods`, `.odp`),
-  Jupyter notebooks (`.ipynb`), FictionBook (`.fb2`), binary Excel workbooks (`.xlsb`), and Office templates (`.dot`,
-  `.dotx`, `.dotm`, `.xlt`, `.xltx`, `.xltm`, `.pot`, `.potx`, `.potm`). LibreOffice and Office can save the documents,
-  workbooks, slides, and templates among them as `.docx`, `.xlsx`, or `.pptx`, which the app reads.
+- The app now reads the 25 file types that people use most at work. It no longer reads `.rtf`, OpenDocument files (`.odt`,
+  `.ods`, `.odp`), binary Excel workbooks (`.xlsb`), and Office templates (`.dot`, `.dotx`, `.dotm`, `.xlt`, `.xltx`,
+  `.xltm`, `.pot`, `.potx`, `.potm`): Office and LibreOffice can save them as `.docx`, `.xlsx`, or `.pptx`. It no longer
+  reads `.gif` and `.bmp` pictures, which any picture program saves as `.png`, and no e-books (`.epub`, `.fb2`), web
+  archives (`.mht`, `.mhtml`, `.xhtml`), data files (`.json`, `.xml`, `.tsv`), and Jupyter notebooks (`.ipynb`).
+- PDF files that Word, PowerPoint, or Google Docs saved hold the structure of the document. The app now uses it: headings,
+  lists, paragraphs that go on over a page, and tables without lines, also with merged cells and turned headers, come out
+  as in the original document. Large or bold text that is no heading is no longer shown as one.
+- A part of an Excel sheet that was pasted into Word or PowerPoint as a picture is now also in the result as a table, below
+  the picture. Other Windows drawings (EMF) have their words in the description of the picture.
+- Excel: the result of a calculation that was pasted as a value is shown as Excel displays it: 43,784 and not
+  43,783.766267309. Numbers that somebody typed keep all their decimals.
 - Word and PowerPoint equations keep every part. Scripts before a letter (as in carbon-14), boxed formulas, phantoms,
   brackets with more than one part, such as P(A|B), and tracked changes inside an equation were lost without a note.
 - An equation that cannot be written as LaTeX in full is now written as plain text, with a note.
@@ -42,6 +50,7 @@ Fixed:
 
 - An `.xls` workbook whose first sheet is hidden showed that sheet empty, without a note. It is now skipped with a note.
 - A Word table with a bookmark between two rows lost its merged cells.
+- Some numbers of Word lists with several levels were wrong, such as 2.1 instead of 3.1. They now match those of Word.
 - A list sign of a symbol font came out of some Word files as an unreadable character. It is a bullet now.
 - A damaged drawing, attached to a PDF or inside a document, no longer stops the whole file.
 
@@ -50,7 +59,7 @@ Content in rare places of a file that was lost without a note, or came out wrong
 - PDF: signs of the Symbol, Wingdings, Webdings, and ZapfDingbats fonts, such as Greek letters, ticks, and boxes, come out
   as the page shows them; an α was an "a" before. Vertical Japanese and Chinese text, descriptions of figures, comments in
   text boxes, more kinds of form fields, and the names of files that a link opens are kept too.
-- Word and RTF: logos in the headers and footers of `.doc` and `.rtf` files, addresses of links in headers and comments and
+- Word: logos in the headers and footers of `.doc` files, addresses of links in headers and comments and
   on shapes, check boxes, list labels in notes, typed labels of charts, descriptions of drawings, and values that a form
   takes from its data.
 - Excel: the choices and input messages of cells, the marks of check boxes, the choices of drop-downs, links and
@@ -60,8 +69,7 @@ Content in rare places of a file that was lost without a note, or came out wrong
   numbers in tables, and the charts of Office 2016. A damaged shape no longer stops the whole file.
 - Web pages: menus made of a picture with clickable areas, meanings of abbreviations, names of icon buttons, framed content,
   words that a style sheet adds, links in preformatted text, and MathML roots and fractions.
-- E-mail and e-books: Reply-To, Sender, categories, more details of invitations, footnotes that an e-book hides until you
-  click their number, and its pages that only a link opens.
+- E-mail: Reply-To, Sender, categories, and more details of invitations.
 - Links and descriptions that hold a folder or a server name now show only the file name.
 
 ## 0.1.0-beta.9 — Bug hunt

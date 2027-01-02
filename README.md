@@ -6,7 +6,7 @@
 
 A Windows app that turns Word, PDF, Excel, PowerPoint, mail, and scans into Markdown text, on your own computer.
 
-[![Tests](https://img.shields.io/badge/tests-1938%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-run-from-source)
+[![Tests](https://img.shields.io/badge/tests-1923%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-run-from-source)
 [![Release](https://img.shields.io/github/v/release/DrBham/Hybrid-Document-To-Markdown?include_prereleases&style=flat-square&color=B59A68)](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases)
 [![License](https://img.shields.io/badge/license-MIT-F59E0B?style=flat-square)](LICENSE)
@@ -19,7 +19,7 @@ A Windows app that turns Word, PDF, Excel, PowerPoint, mail, and scans into Mark
 
 ## 💡 What it does
 
-You add documents, the app converts them, and you save the result as Markdown. Markdown is plain text with simple marks for headings, lists, tables, and pictures. AI chat tools, note apps, and wikis can read it. You need no account and no Microsoft Office, and your documents never leave your computer.
+You add documents, the app converts them, and you save the result as Markdown. Markdown is plain text with simple marks for headings, lists, tables, and pictures. AI chat tools, note apps, and wikis can read it, so a long report or contract is ready to be summarized by an AI. You need no account and no Microsoft Office, and the app sends your documents nowhere.
 
 - Keeps headings, lists, tables, links, footnotes, comments, equations, and pictures.
 - Reads printed text in scans and photos, without internet.
@@ -29,14 +29,14 @@ You add documents, the app converts them, and you save the result as Markdown. M
 
 | Kind | File types |
 |---|---|
-| Word | `.docx` `.docm` `.doc` `.rtf` |
+| Word | `.docx` `.docm` `.doc` |
 | PDF | `.pdf` |
 | PowerPoint | `.pptx` `.pptm` `.ppsx` `.ppsm` `.ppt` `.pps` |
-| Excel and tables | `.xlsx` `.xlsm` `.xls` `.csv` `.tsv` |
-| Pictures and scans | `.png` `.jpg` `.jpeg` `.tif` `.tiff` `.bmp` `.webp` `.gif` |
-| Web pages | `.html` `.htm` `.xhtml` `.mht` `.mhtml` |
-| E-mail and e-books | `.eml` `.msg` `.epub` |
-| Text and data | `.txt` `.json` `.xml` |
+| Excel and tables | `.xlsx` `.xlsm` `.xls` `.csv` |
+| Pictures and scans | `.png` `.jpg` `.jpeg` `.tif` `.tiff` `.webp` |
+| Web pages | `.html` `.htm` |
+| E-mail | `.eml` `.msg` |
+| Plain text | `.txt` |
 
 > [!NOTE]
 > This is an independent project, not affiliated with Microsoft. Its Word equation support is adapted from [Microsoft MarkItDown](https://github.com/microsoft/markitdown) (MIT license).
@@ -44,6 +44,8 @@ You add documents, the app converts them, and you save the result as Markdown. M
 ## ⬇️ Download
 
 For 64-bit Windows 10 (version 1809 or later) and Windows 11. Nothing to install. Current version: **0.1.0-beta.9** (beta).
+
+This page describes the code in this repository, which is newer than the download. Beta.9 reads more file types, but it knows less about tables and charts. The [changelog](CHANGELOG.md) lists the differences under *Unreleased*.
 
 1. Open the [release page](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases/tag/v0.1.0-beta.9) and download `HybridDocToMarkdown-0.1.0-beta.9-windows-x64.zip` (about 47 MB).
 2. Right-click the zip, choose **Extract All**, and pick any folder (about 101 MB).
@@ -84,8 +86,9 @@ gh attestation verify .\HybridDocToMarkdown-0.1.0-beta.9-windows-x64.zip --repo 
 4. Click the gold key again, now called **Save**.\
    ✅ The rows say *Saved*, and the gold key becomes **Open folder**.
 
-Two more things to try:
+More to try:
 
+- **A summary from an AI chat:** click **Copy** above the result, paste it into the chat, and ask for a summary. If the document has pictures, click **Text only** beside it: each picture becomes its name, so the text stays short. What you paste goes to the company behind the chat.
 - **A scan:** add a photo or scanned PDF of a printed page. The result holds the picture and the text that the app read from it. Compare names and amounts with the picture.
 - **A locked PDF:** add a PDF with a password. Its row says *Needs a password* and opens a field. Type the password and press **Enter**.
 
@@ -126,7 +129,7 @@ Everything also works from the keyboard: **Ctrl+O** adds files, **Ctrl+Enter** p
 - **PDF tables:** about one in five checks failed in our test (803 of 1,020 passed). Compare tables with the original.
 - **PDF charts:** a chart or diagram comes out as a picture. The numbers along its axes are in the description, but its values are not a table.
 - **Size:** files over 100 MB, PDF files over 500 pages, and workbooks over 1,000,000 cells are refused.
-- **Locks:** the app opens PDF files with a password, but no locked Word, Excel, or PowerPoint files and no e-books with copy protection. Save a copy without the password and add that.
+- **Locks:** the app opens PDF files with a password, but no locked Word, Excel, or PowerPoint files. Save a copy without the password and add that.
 - **Not tested yet:** an old computer with 2 GB of memory.
 
 ## 📊 Compared with MarkItDown and Pandoc
@@ -146,7 +149,9 @@ The same public files went through this app, [MarkItDown](https://github.com/mic
 
 ❌ means that the program does not read this kind of file.
 
-MarkItDown is faster with web pages, runs on macOS and Linux, and reads audio and ZIP files. Pandoc reads more than 40 text formats and also writes Word and HTML. [docs/COMPARISON.md](docs/COMPARISON.md) has all results and how they were measured.
+Real Excel also opened 221 of the public workbooks: 98.6 % of their 739,127 cells show the same text in this app.
+
+MarkItDown is faster with web pages, runs on macOS and Linux, and reads e-books, audio, and ZIP files. Pandoc reads more than 40 text formats and also writes Word and HTML. [docs/COMPARISON.md](docs/COMPARISON.md) has all results and how they were measured.
 
 ## 🚀 Run from source
 
@@ -162,7 +167,7 @@ $env:PYTHONPATH = "src"
 python -m document_converter
 ```
 
-The window opens with an empty list. To run the tests, use `python -m pytest -q`; the last line says `1938 passed`.
+The window opens with an empty list. To run the tests, use `python -m pytest -q`; the last line says `1923 passed`.
 
 ```mermaid
 flowchart LR
