@@ -3,7 +3,6 @@ import os
 import time
 import weakref
 from collections import Counter
-from io import BytesIO
 from pathlib import Path
 from threading import Event
 
@@ -18,7 +17,7 @@ from PySide6.QtGui import QDesktopServices, QDragEnterEvent, QDragMoveEvent, QDr
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QFileDialog, QLineEdit, QTreeWidgetItem
 
-from document_converter.converters.office_package import RIGHTS_MANAGED_MESSAGE, PASSWORD_NEEDED_MESSAGE, UNKNOWN_ENCRYPTION_MESSAGE, WRONG_PASSWORD_MESSAGE
+from document_converter.converters.office_package import PASSWORD_NEEDED_MESSAGE, RIGHTS_MANAGED_MESSAGE
 from document_converter.core.validator import SUPPORTED_FORMATS
 from document_converter.core.models import (
     BatchConversionResult,
@@ -1258,23 +1257,11 @@ def _locked_pdf(path: Path, password: str) -> None:
     path.write_bytes(out)
 
 
-def _locked_word(path: Path, password: str) -> None:
-    from docx import Document
-    from office_lock import agile
-
-    plain = BytesIO()
-    document = Document()
-    document.add_paragraph("The secret plan")
-    document.save(plain)
-    path.write_bytes(agile(plain.getvalue(), password))
-
-
-@pytest.mark.parametrize("name, lock", [("plan.pdf", _locked_pdf), ("plan.docx", _locked_word)])
-def test_a_locked_file_asks_for_its_password_and_forgets_it(window, app, tmp_path, name, lock):
-    lock(tmp_path / name, "s3cret")
+def test_a_locked_pdf_asks_for_its_password_and_forgets_it(window, app, tmp_path):
+    _locked_pdf(tmp_path / "plan.pdf", "s3cret")
     window._batch_converter._process_converter.scratch_root = tmp_path / "work"
     window.show()
-    window.add_files([tmp_path / name])
+    window.add_files([tmp_path / "plan.pdf"])
     window._run_main_action()
     finish(window, app)
     field = window.list.findChild(QLineEdit)
@@ -1298,10 +1285,11 @@ def test_a_locked_file_asks_for_its_password_and_forgets_it(window, app, tmp_pat
     assert not [path for path in (tmp_path / "work").rglob("*") if path.is_file()]
 
 
-def test_only_a_lock_that_the_app_knows_has_a_password_field(window, tmp_path):
+def test_a_locked_office_file_has_no_password_field(window, tmp_path):
     window.add_files(create_files(tmp_path, "locked.docx"))
-    for words, asks in ((RIGHTS_MANAGED_MESSAGE, False), (UNKNOWN_ENCRYPTION_MESSAGE, False), ("This file is password-protected. Remove the password and convert again.", False),
-                        (PASSWORD_NEEDED_MESSAGE, True), (WRONG_PASSWORD_MESSAGE, True)):
+    for words, asks in ((RIGHTS_MANAGED_MESSAGE, False), (PASSWORD_NEEDED_MESSAGE, False),
+                        ("This file is password-protected. Remove the password and convert again.", False),
+                        ("The password was not right. Type it again.", True)):
         window._conversion_finished(BatchConversionResult(".docx", (_failed(window._files[0], words),)))
         assert (window.list.findChild(QLineEdit) is not None) == asks
         assert window.footer.next_button.text() == ("Enter password" if asks else "Try 1 again")

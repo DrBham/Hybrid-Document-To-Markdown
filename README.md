@@ -6,7 +6,7 @@
 
 A Windows app that turns Word, PDF, Excel, PowerPoint, mail, and scans into Markdown text, on your own computer.
 
-[![Tests](https://img.shields.io/badge/tests-1944%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-run-from-source)
+[![Tests](https://img.shields.io/badge/tests-1919%20passed-16A34A?style=flat-square&logo=pytest&logoColor=white)](#-run-from-source)
 [![Release](https://img.shields.io/github/v/release/DrBham/Hybrid-Document-To-Markdown?include_prereleases&style=flat-square&color=B59A68)](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D4?style=flat-square&logo=windows&logoColor=white)](https://github.com/DrBham/Hybrid-Document-To-Markdown/releases)
 [![License](https://img.shields.io/badge/license-MIT-F59E0B?style=flat-square)](LICENSE)
@@ -24,7 +24,7 @@ You add documents, the app converts them, and you save the result as Markdown. M
 - Keeps headings, lists, tables, links, footnotes, comments, equations, and pictures.
 - Reads printed text in scans and photos, without internet.
 - Converts files inside files, such as the attachments of a mail or a PDF.
-- Opens locked PDF and Office files when you type their password.
+- Opens a locked PDF when you type its password.
 - Shows the result before you save it, and lists the places you should check.
 
 | Kind | File types |
@@ -87,7 +87,7 @@ gh attestation verify .\HybridDocToMarkdown-0.1.0-beta.9-windows-x64.zip --repo 
 Two more things to try:
 
 - **A scan:** add a photo or scanned PDF of a printed page. The result holds the picture and the text that the app read from it. Compare names and amounts with the picture.
-- **A locked file:** add a PDF or Office file with a password. Its row says *Needs a password* and opens a field. Type the password and press **Enter**.
+- **A locked PDF:** add a PDF with a password. Its row says *Needs a password* and opens a field. Type the password and press **Enter**.
 
 A Word file with a heading, a list, a table, and an equation becomes:
 
@@ -125,8 +125,8 @@ Everything also works from the keyboard: **Ctrl+O** adds files, **Ctrl+Enter** p
 - **Scans:** the app found 96.5 % of the words on 40 scanned letters and magazines, 88.4 % on 24 photos of receipts, and 84.9 % on 50 forms. Handwriting and poor photos are worse. It reads Latin, Greek, Chinese, and Japanese, but not Arabic or Cyrillic. Very old processors (without SSE4.1) cannot use this part.
 - **PDF tables:** about one in four checks failed in our test (776 of 1,020 passed). Compare tables with the original.
 - **Size:** files over 100 MB, PDF files over 500 pages, and workbooks over 1,000,000 cells are refused.
-- **Locks:** files that are locked to an account or a certificate, and e-books with copy protection, cannot be opened.
-- **Not tested yet:** an old computer with 2 GB of memory, and modern Office files that Office itself locked with a password.
+- **Locks:** the app opens PDF files with a password, but no locked Word, Excel, or PowerPoint files and no e-books with copy protection. Save a copy without the password and add that.
+- **Not tested yet:** an old computer with 2 GB of memory.
 
 ## 📊 Compared with MarkItDown and Pandoc
 
@@ -161,7 +161,7 @@ $env:PYTHONPATH = "src"
 python -m document_converter
 ```
 
-The window opens with an empty list. To run the tests, use `python -m pytest -q`; the last line says `1944 passed`.
+The window opens with an empty list. To run the tests, use `python -m pytest -q`; the last line says `1919 passed`.
 
 ```mermaid
 flowchart LR

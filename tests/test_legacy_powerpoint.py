@@ -223,8 +223,8 @@ def test_powerpoint_95_text(tmp_path):
     assert "PowerPoint 95" in result.warnings[0]
 
 
-def test_damaged_files_say_so(tmp_path):
-    with pytest.raises(UnsupportedSource, match="damaged"):  # locked, it says, but nothing tells how
+def test_locked_and_damaged_files_say_so(tmp_path):
+    with pytest.raises(UnsupportedSource, match="password-protected"):
         convert(deck(tmp_path, page(), encrypted=True))
     path = tmp_path / "cut.ppt"
     path.write_bytes(compound_file({"PowerPoint Document": b"\x0f\0\xe8\3\xff\xff\xff\xff", "Current User": b""}))

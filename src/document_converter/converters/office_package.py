@@ -33,10 +33,8 @@ ZIP_BASED_EXTENSIONS = frozenset({*VARIANTS, ".docx", ".xlsx", ".pptx", ".epub"}
 _SAME_FORMAT = {**VARIANTS, ".pps": ".ppt", ".mhtml": ".mht"}  # {extension: the one that stands for its format}
 _SPREADSHEET_EXTENSIONS = frozenset({".xls", ".xlsx", ".xlsm"})
 _WORD_EXTENSIONS = frozenset({".doc", ".docx", ".docm", ".rtf"})
-ENCRYPTED_FORMAT = ".encrypted"  # a package that is locked with a password
 # (stream of a compound file, format that has it); the first match counts.
 _FORMAT_BY_STREAM = (
-    ("EncryptedPackage", ENCRYPTED_FORMAT),
     ("WordDocument", ".doc"),
     ("Workbook", ".xls"),
     ("Book", ".xls"),
@@ -50,10 +48,8 @@ _HTML_START_PATTERN = re.compile(
     r"<(?:!doctype\s+html|html|head|meta|title|style|body|table|div|p|font|center|h[1-6])\b", re.I | re.S)
 MAX_REPAIRED_XML = 32 * 1024 * 1024  # bytes; a larger part is more likely an attack than an accident
 REPAIRED_WARNING = "This file is damaged. What could still be read was converted; compare it with the original."
-PASSWORD_NEEDED_MESSAGE = "This file is password-protected. Remove the password in Office, save it, and convert again."
-WRONG_PASSWORD_MESSAGE = "The password was not right. Type it again."
-UNKNOWN_ENCRYPTION_MESSAGE = ("This file is password-protected in a way this app does not know. "
-                              "Save a copy without the password and convert again.")
+PASSWORD_NEEDED_MESSAGE = ("This file is password-protected, or protected against changes. "
+                           "Remove the protection in Office, save it, and convert again.")
 RIGHTS_MANAGED_MESSAGE = ("This file is locked to certain accounts or a certificate (rights management), "
                           "not with a password. "
                           "Open it in Office, save a copy without the protection, and convert that.")
@@ -77,10 +73,14 @@ def _detect_compound_format(source):
     try:
         with open_compound_file(str(source)) as container:
             names = {path[0].lower() for path in container.listdir()}
+            lock = container.openstream("EncryptionInfo").read(65536) if "encryptioninfo" in names else b""
     except Exception as exc:  # olefile fails in many ways on damaged containers
         raise UnsupportedSource(DAMAGED_MESSAGE) from exc
-    if "\tdrmcontent" in names or "encryptedpackage" in names and "encryptioninfo" not in names:
+    needs_certificate = b"keyEncryptor/certificate" in lock and b"keyEncryptor/password" not in lock
+    if "\tdrmcontent" in names or "encryptedpackage" in names and (not lock or needs_certificate):
         raise UnsupportedSource(RIGHTS_MANAGED_MESSAGE)  # the rest of an old file is only a page that says so
+    if "encryptedpackage" in names:
+        raise UnsupportedSource(PASSWORD_NEEDED_MESSAGE)
     return next((file_format for stream, file_format in _FORMAT_BY_STREAM if stream.lower() in names), None)
 
 

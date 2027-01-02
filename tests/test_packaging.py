@@ -64,7 +64,7 @@ def test_every_format_converts_without_the_libraries_that_the_package_lacks(tmp_
     jobs = tmp_path / "jobs.json"
     jobs.write_text(json.dumps({
         "path": str(ROOT / "src"), "unused": sorted({*UNUSED_MODULES} - {"onnxruntime"}),  # a checkout looks for its library there
-        "files": {str(path): (words, release_samples.PASSWORD if path.name in release_samples.LOCKED else None)
+        "files": {str(path): (words, release_samples.PASSWORD if path.name == release_samples.LOCKED else None)
                   for path, words in samples.items()}}), encoding="utf-8")
     done = subprocess.run([sys.executable, "-c", CONVERT, str(jobs)], capture_output=True, text=True, timeout=300)
     assert done.returncode == 0, done.stderr

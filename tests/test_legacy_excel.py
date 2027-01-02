@@ -1,6 +1,7 @@
 """Excel 97-2003 and XML Spreadsheet 2003 workbooks, written here record by record."""
+from hashlib import md5, sha1
 from io import BytesIO
-from struct import pack
+from struct import pack, unpack, unpack_from
 from zipfile import ZipFile
 
 import pytest
@@ -10,8 +11,9 @@ from PIL import Image
 
 from document_converter.converters.excel_formulas import convert_r1c1_formula
 from document_converter.converters.legacy_excel import OldWorkbook, OldSheet, _write_workbook
-from document_converter.converters.office_package import DAMAGED_MESSAGE
+from document_converter.converters.office_package import DAMAGED_MESSAGE, PASSWORD_NEEDED_MESSAGE
 from document_converter.converters.cell_format import format_number
+from document_converter.converters.xls_encryption import _apply_rc4
 from document_converter.core.models import UnsupportedSource
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
@@ -172,6 +174,73 @@ def test_merged_cells_of_old_workbooks_span_their_columns(tmp_path):
                     '<Cell><Data ss:Type="String">Second</Data></Cell></Row><Row><Cell><Data ss:Type="Number">2003</Data></Cell>'
                     '<Cell><Data ss:Type="Number">5</Data></Cell><Cell><Data ss:Type="Number">6</Data></Cell></Row></Table></Worksheet></Workbook>')
     assert head in convert(path).markdown
+
+
+def rc4_lock(password, bits):
+    """(encryption info, function for the key of a block): as Excel 97 writes it without ``bits``, else as a later one."""
+    wide, salt, check = password.encode("utf-16-le"), bytes(range(16)), bytes(range(100, 116))
+    digest = sha1 if bits else md5
+    value = digest(salt + wide).digest() if bits else digest((digest(wide).digest()[:5] + salt) * 16).digest()[:5]
+
+    def key(block):
+        found = digest(value + pack("<I", block)).digest()[:(bits or 128) // 8]
+        return found.ljust(16, b"\0") if bits == 40 else found
+    check = _apply_rc4(key(0), check + digest(check).digest())
+    if not bits:
+        return pack("<HH", 1, 1) + salt + check, key
+    header = pack("<8I", 0x24, 0, 0x6801, 0x8004, bits, 1, 0, 0) + "Provider\0".encode("utf-16-le")
+    return pack("<HHII", 3, 2, 0x24, len(header)) + header + pack("<I", 16) + salt + check[:16] + pack("<I", 20) + check[16:], key
+
+
+def xor_pad(numbers):
+    """What the oldest method does to each of 16 bytes, for the password that Excel always uses."""
+    filled = b"VelvetSweatshop\xbb"
+    return [(value ^ numbers[index % 2]) >> 1 | (value ^ numbers[index % 2]) << 7 & 255 for index, value in enumerate(filled)]
+
+
+def encrypted(stream, password, bits=None, xor_numbers=None):
+    """The stream of a workbook that Excel encrypted with RC4, or with the oldest method when it gets ``xor_numbers``."""
+    info, key = (xor_numbers, None) if xor_numbers else rc4_lock(password, bits)
+    lock = rec(0x2F, pack("<H", 0 if xor_numbers else 1) + info)
+    first = 4 + int.from_bytes(stream[2:4], "little")
+    stream, output, at = stream[:first] + lock + stream[first:], b"", 0
+    while at < len(stream):
+        kind, size = unpack_from("<HH", stream, at)
+        body = stream[at + 4:at + 4 + size]
+        clear = size if kind in (0x809, 0x2F) else 4 if kind == 0x85 else 0
+        if kind == 0x85:  # the sheet moves by the record that was put in
+            body = pack("<I", unpack("<I", body[:4])[0] + len(lock)) + body[4:]
+        if xor_numbers:  # the key starts at the end of the record
+            pad = xor_pad(xor_numbers)
+            locked = bytes((value >> 3 | value << 5 & 255) ^ pad[(at + 4 + size + index) % 16] for index, value in enumerate(body))
+        else:
+            padded = bytes(at + 4) + body
+            locked = b"".join(_apply_rc4(key(start // 1024), padded[start:start + 1024]) for start in range(0, len(padded), 1024))[at + 4:]
+        output += stream[at:at + 4] + body[:clear] + locked[clear:]
+        at += 4 + size
+    return output
+
+
+@pytest.mark.parametrize("bits, xor_numbers", [(None, None), (40, None), (56, None), (128, None), (None, bytes.fromhex("59b30a9a"))])
+def test_only_a_workbook_with_the_fixed_password_of_excel_opens(tmp_path, bits, xor_numbers):
+    """Excel writes it into workbooks that are only protected against changes, and never asks for it."""
+    assert _apply_rc4(b"Key", b"Plaintext").hex() == "bbf316e8d940af0ad3"  # a published example
+    plain = workbook([("Data", 0, b"".join(label(row, 0, row % 2) for row in range(200))), ("Lain", 0, label(0, 0, 0))], ["open", "sesame"])
+    expected = convert(save(tmp_path / "book.xls", plain))
+    assert "sesame" in expected.markdown
+    assert convert(save(tmp_path / "book.xls", encrypted(plain, "VelvetSweatshop", bits, xor_numbers))) == expected
+    other = encrypted(plain, "another", bits, xor_numbers and b"\x4a\x51\x1a\xcc")
+    with pytest.raises(UnsupportedSource) as caught:
+        convert(save(tmp_path / "book.xls", other))
+    assert str(caught.value) == PASSWORD_NEEDED_MESSAGE
+
+
+@pytest.mark.parametrize("body", [b"", b"\1", b"\1\0\1\0\1\0", b"\1\0\2\0\2\0" + bytes(90), b"\1\0\3\0\3\0" + b"\xff" * 90, b"\0\0\1"])
+def test_an_encryption_record_that_makes_no_sense_is_refused(tmp_path, body):
+    stream = workbook([("S", 0, label(0, 0, 0))], ["secret"])
+    with pytest.raises(UnsupportedSource) as caught:
+        convert(save(tmp_path / "book.xls", stream[:20] + rec(0x2F, body) + stream[20:]))
+    assert str(caught.value) in {DAMAGED_MESSAGE, PASSWORD_NEEDED_MESSAGE}
 
 
 def test_damaged_workbooks_keep_what_can_be_read(tmp_path):

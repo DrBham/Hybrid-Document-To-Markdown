@@ -35,8 +35,7 @@ from .docx_structure import (CODE_FONTS, CODE_LINE_PATTERN, CODE_STYLE_PATTERN, 
                              NUMERIC_LABEL_PATTERN, PAGE_NUMBER_PATTERN, SECTION_NAME_PATTERN, SECTION_TITLE_PATTERN)
 from .embedded_files import convert_embedded_file, new_placeholder_block
 from .html_converter import url_scheme
-from .office_crypto import decrypt_word_streams
-from .office_package import DAMAGED_MESSAGE, UNKNOWN_ENCRYPTION_MESSAGE, open_compound_file
+from .office_package import DAMAGED_MESSAGE, PASSWORD_NEEDED_MESSAGE, open_compound_file
 from .epub_reader import write_html_page
 
 # Number formats (nfc) under the names of WordprocessingML.
@@ -199,7 +198,7 @@ class DocumentWriter:
         is_macintosh = read_u16(main, codes.HEADER_CHARACTER_SET) == codes.CHARACTER_SET_MACINTOSH
         self.codec = "mac_roman" if is_macintosh else codes.CODEC_BY_LANGUAGE.get(language & 0x3FF, "cp1252")
         if flags & codes.FLAG_ENCRYPTED:
-            raise UnsupportedSource(UNKNOWN_ENCRYPTION_MESSAGE)  # before Word 6
+            raise UnsupportedSource(PASSWORD_NEEDED_MESSAGE)
         if self.is_before_word_97:
             self.table = self.data = main
             story_lengths = struct.unpack_from("<8i", main, codes.HEADER_STORY_LENGTHS_OLD)
@@ -1921,7 +1920,7 @@ def _convert_macintosh_header(data):
     return bytes(header) + text
 
 
-def _open_document(data, folder, options, password):
+def _open_document(data, folder, options):
     """The DocumentWriter of a file, whichever version of Word wrote it."""
     if data[:2] in {b"\x9b\xa5", b"\xdb\xa5", b"\xdc\xa5"}:  # Word 1 and 2, and Word 6 without a container
         return DocumentWriter(data, b"", b"", folder, options, OleObjects(data, None))
@@ -1938,17 +1937,14 @@ def _open_document(data, folder, options, password):
         raise UnsupportedSource(DAMAGED_MESSAGE)
     flags = read_u16(main, codes.HEADER_FLAGS)
     table = read_stream("1Table" if flags & codes.FLAG_SECOND_TABLE_STREAM else "0Table")
-    streams = main, table, read_stream("Data")
-    if flags & codes.FLAG_ENCRYPTED:
-        streams = decrypt_word_streams(*streams, password)
-    return DocumentWriter(*streams, folder, options, OleObjects(data, container))
+    return DocumentWriter(main, table, read_stream("Data"), folder, options, OleObjects(data, container))
 
 
-def doc_to_html(source, folder, options, password=None):
+def doc_to_html(source, folder, options):
     """Write the page of a document; return its path, notes for the user and finished Markdown by token."""
     data = source.read_bytes()
     try:
-        document = _open_document(data, folder, options, password)
+        document = _open_document(data, folder, options)
         blocks = document.convert()
     except (OSError, struct.error, IndexError) as exc:
         raise UnsupportedSource(DAMAGED_MESSAGE) from exc

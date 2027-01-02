@@ -10,8 +10,7 @@
   brackets with more than one part, such as P(A|B), and tracked changes inside an equation were lost without a note.
 - An equation that cannot be written as LaTeX in full is now written as plain text, with a note.
 - The app starts when an unused Windows DLL, such as `EdgeAngle.dll` or `dpnet.dll`, lies beside it.
-- Word, Excel, and PowerPoint files with a password open when you type it in their row, old and new formats alike. Files
-  under rights management or locked with a certificate get a clear message.
+- Office files that are locked to an account or a certificate (rights management) get a message of their own.
 - Files attached to a PDF are converted and stand at the end of the result under "Embedded files". Before, they were only
   named.
 - PDF tables: more tables without a full grid are found, rows and headings of several lines stay whole, and values stay
@@ -24,8 +23,9 @@ Security, from a check of the new code:
 - A letter in a PDF font can stand for an empty line. In a table with merged cells, that ended the table for a Markdown
   viewer, and text behind it could load a picture from the web. It now stays inside its cell.
 - Small PDF and Office files made to keep the app busy until it gave up, or to unpack gigabytes to the disk, stop at a
-  limit. The limits for attached files and for locked files inside others count for the whole document.
-- About one wrong password in 30,000 opened an old `.doc` or `.xls` file as unreadable text. It is now refused.
+  limit. The limit for attached files counts for the whole document.
+- About one in 30,000 old `.xls` files with a password was read as if it had none, and gave unreadable text. Such a file is
+  now refused like the others.
 
 Fixed:
 

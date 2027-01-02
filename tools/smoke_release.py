@@ -35,7 +35,7 @@ class SmokeTest:
         self._environment["PATH"] = str(Path(os.environ["SYSTEMROOT"]) / "System32")
         (work_folder / "in").mkdir()
         self._samples = release_samples.build(work_folder / "in")  # {file: words that its Markdown must hold}
-        self._passwords = {path: release_samples.PASSWORD if path.name in release_samples.LOCKED else None
+        self._passwords = {path: release_samples.PASSWORD if path.name == release_samples.LOCKED else None
                            for path in self._samples}
 
     def _report(self, passed: bool, text: str) -> None:

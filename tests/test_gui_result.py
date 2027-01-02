@@ -15,7 +15,7 @@ from PySide6.QtGui import QFocusEvent, QFontMetrics
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
-from document_converter.converters.office_package import RIGHTS_MANAGED_MESSAGE, DAMAGED_MESSAGE, PASSWORD_NEEDED_MESSAGE, UNKNOWN_ENCRYPTION_MESSAGE
+from document_converter.converters.office_package import DAMAGED_MESSAGE, PASSWORD_NEEDED_MESSAGE, RIGHTS_MANAGED_MESSAGE
 from document_converter.converters.picture_converter import TOO_LARGE_MESSAGE as LARGE_PICTURE
 from document_converter.core.models import TOO_LARGE_MESSAGE, ConversionResult, FileConversionOutcome
 from document_converter.gui.app import collect_garbage_in_this_thread
@@ -112,7 +112,6 @@ def test_lines_of_the_strip_fit_and_keep_the_ending():
     (TOO_LARGE_MESSAGE, "This file is too large", False),
     (LARGE_PICTURE, "This picture is too large", False),
     (PASSWORD_NEEDED_MESSAGE, "This file needs a password", True),
-    (UNKNOWN_ENCRYPTION_MESSAGE, "This file needs a password", True),
     (RIGHTS_MANAGED_MESSAGE, "This file is locked to an account", False),
     (DAMAGED_MESSAGE, "This file could not be read", False),
     (DISK_FULL, "The disk is full", False),
@@ -278,13 +277,12 @@ def test_a_failed_file(panel):
 
 @pytest.mark.parametrize("error, title", [
     ("This PDF is password-protected. Save a copy without the password and convert again.", "This file needs a password"),
-    (PASSWORD_NEEDED_MESSAGE, "This file needs a password"),
     ("The password was not right. Type it again.", "That password was not right")])
-def test_a_locked_file_leads_to_its_field(panel, error, title):
+def test_a_locked_pdf_leads_to_its_field(panel, error, title):
     panel.show_result(REPORT, bad(error, REPORT), "failed")
     assert title in said(panel) and "Type the password in the list" in said(panel)
     assert "Enter password" in keys(panel) and "Try again" not in keys(panel)
-    panel.show_result(BUDGET, bad(UNKNOWN_ENCRYPTION_MESSAGE), "failed")
+    panel.show_result(BUDGET, bad(PASSWORD_NEEDED_MESSAGE), "failed")
     assert "Try again" in keys(panel) and "Type the password" not in said(panel)
 
 

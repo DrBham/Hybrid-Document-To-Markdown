@@ -23,16 +23,15 @@ from ..core.markdown_escaping import description_without_path
 from ..embedded_media.picture_formats import convert_to_png
 from .docx_structure import CODE_FONTS, symbol_text
 from .embedded_files import convert_embedded_file, new_placeholder_block
-from .office_crypto import rc4_cipher, rc4_key_function
-from .office_package import DAMAGED_MESSAGE, open_compound_file
+from .office_package import DAMAGED_MESSAGE, PASSWORD_NEEDED_MESSAGE, open_compound_file
 from .cell_format import BUILTIN_NUMBER_FORMATS, format_number
 from .epub_reader import write_html_page
 from .pptx_reader import (HIDDEN_SLIDES_WARNING, join_inline_pieces, list_number_text, safe_web_address,
                           shapes_in_reading_order)
 
 # Types of the records that hold something a reader of the slides sees, or that lead to it, grouped by subject.
-# How the file is built: each save, the place of each object, and the encryption
-RECORD_USER_EDIT, RECORD_PERSIST_DIRECTORY, RECORD_ENCRYPTION = 0xFF5, 0x1772, 0x2F14
+# How the file is built: each save, and the place of each object
+RECORD_USER_EDIT, RECORD_PERSIST_DIRECTORY = 0xFF5, 0x1772
 # The document, its pages, and the lists that give the pages their order
 RECORD_DOCUMENT, RECORD_SLIDE, RECORD_NOTES, RECORD_MAIN_MASTER = 0x3E8, 0x3EE, 0x3F0, 0x3F8
 RECORD_SLIDE_LIST, RECORD_SLIDE_LIST_ENTRY = 0xFF0, 0x3F3  # SlideListWithText, SlidePersistAtom
@@ -95,7 +94,7 @@ LINE_SHAPE = 20  # the type of a shape that is a line
 
 # Offsets of numbers in the body of a record. The Current User stream is read with the 8 bytes of its record header.
 CURRENT_USER_TOKEN, CURRENT_USER_LAST_EDIT = 12, 16
-EDIT_PREVIOUS_EDIT, EDIT_DIRECTORY, EDIT_DOCUMENT_ID, EDIT_ENCRYPTION_ID = 8, 12, 16, 28
+EDIT_PREVIOUS_EDIT, EDIT_DIRECTORY, EDIT_DOCUMENT_ID = 8, 12, 16
 SLIDE_MASTER_ID, SLIDE_NOTES_ID, SLIDE_FLAGS = 12, 16, 20
 SLIDE_SHOW_FLAGS, LIST_ENTRY_PAGE_ID = 10, 12
 OLE_OBJECT_ID, OLE_OBJECT_PERSIST_ID, STORED_PICTURE_OFFSET = 8, 16, 28
@@ -547,19 +546,14 @@ class _PresentationConverter:
     object, is a "persist object" with a number, its persist id; a directory tells where its newest version starts.
     """
 
-    def __init__(self, streams, folder, options, password=None):
+    def __init__(self, streams, folder, options):
         self.folder, self.options = folder, options
         self.main_stream, self.picture_stream = streams["PowerPoint Document"], streams["Pictures"]
         current_user = _Record(streams["Current User"], end=len(streams["Current User"]))
+        if current_user.read_number(CURRENT_USER_TOKEN) == ENCRYPTED_FILE_TOKEN:
+            raise UnsupportedSource(PASSWORD_NEEDED_MESSAGE)
         last_edit_offset = current_user.read_number(CURRENT_USER_LAST_EDIT)
         self.offset_by_persist_id, document_id = self.read_persist_directory(last_edit_offset)
-        self.key_function = None  # gives the key for a number, in an encrypted file
-        if current_user.read_number(CURRENT_USER_TOKEN) == ENCRYPTED_FILE_TOKEN:
-            encryption_id = _read_record(self.main_stream, last_edit_offset).read_number(EDIT_ENCRYPTION_ID)
-            encryption = self.read_persist_object(encryption_id, RECORD_ENCRYPTION)
-            self.key_function = rc4_key_function(encryption.body(), password)
-            # In an intact file no two records overlap, so all of them together are not longer than the file.
-            self.bytes_left_to_decrypt = len(self.main_stream) + len(self.picture_stream)
         self.document = self.read_persist_object(document_id, RECORD_DOCUMENT)
         if not self.document:
             raise UnsupportedSource(DAMAGED_MESSAGE)
@@ -611,36 +605,8 @@ class _PresentationConverter:
         """The newest version of a persist object, or an empty record when it is missing or not of these types."""
         if persist_id not in self.offset_by_persist_id:
             return _Record()
-        offset = self.offset_by_persist_id[persist_id]
-        if self.key_function:
-            record = self.decrypt_record(self.main_stream, offset, persist_id)
-        else:
-            record = _read_record(self.main_stream, offset)
+        record = _read_record(self.main_stream, self.offset_by_persist_id[persist_id])
         return record if record.kind in kinds else _Record()
-
-    def decrypt_record(self, stream, offset, key_number, is_picture=False):
-        """The record at an offset of an encrypted file, or an empty one.
-
-        A record is encrypted in one piece, but a picture in parts that each begin with the key anew: the header, each
-        digest, what stands before the content, and the content.
-        """
-        key = self.key_function(key_number)
-        header = rc4_cipher(key, stream[offset:offset + 8])
-        if len(header) < 8:
-            return _Record()
-        version_and_instance, kind, size = struct.unpack("<HHI", header)
-        data = stream[offset:offset + 8 + size]
-        if len(data) > self.bytes_left_to_decrypt:
-            return _Record()
-        self.bytes_left_to_decrypt -= len(data)
-        part_starts = [0]
-        if is_picture:
-            has_second_digest = version_and_instance >> 4 & 1
-            digest_ends = [24, 40] if has_second_digest else [24]
-            content_start = digest_ends[-1] + (METAFILE_HEADER_SIZE if kind in ART_METAFILES else 1)
-            part_starts += [8, *digest_ends, content_start]
-        part_ends = [*part_starts[1:], len(data)]
-        return _read_record(b"".join(rc4_cipher(key, data[start:end]) for start, end in zip(part_starts, part_ends)))
 
     def unpack(self, data):
         """Unpacked data, empty where it is damaged or the file unpacks to more than the app allows."""
@@ -1158,10 +1124,7 @@ class _PresentationConverter:
         """(data, suffix) of the picture at an offset of the picture stream, without data if it cannot be shown."""
         if offset is None:
             return None, ""
-        if self.key_function:
-            record = self.decrypt_record(self.picture_stream, offset, 0, is_picture=True)
-        else:
-            record = _read_record(self.picture_stream, offset)
+        record = _read_record(self.picture_stream, offset)
         if not ART_FIRST_PICTURE <= record.kind <= ART_LAST_PICTURE:
             return None, ""
         has_second_digest = record.instance & 1
@@ -1480,7 +1443,7 @@ def _read_streams(source):
         raise UnsupportedSource(DAMAGED_MESSAGE) from exc
 
 
-def ppt_to_html(source, folder, options, password=None):
+def ppt_to_html(source, folder, options):
     """(page, warnings, {token: Markdown}) of a presentation; the page and its pictures are written to ``folder``.
 
     The Markdown takes the place of its token once the page has been converted.
@@ -1494,6 +1457,6 @@ def ppt_to_html(source, folder, options, password=None):
         if not blocks:
             raise UnsupportedSource(DAMAGED_MESSAGE)
         return write_html_page("", blocks, folder), [POWERPOINT_95_WARNING], markdown_by_token
-    converter = _PresentationConverter(streams, folder, options, password)
+    converter = _PresentationConverter(streams, folder, options)
     blocks = converter.convert()
     return write_html_page("", blocks, folder), converter.warnings, converter.markdown_by_token

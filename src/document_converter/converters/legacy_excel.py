@@ -165,7 +165,7 @@ class OldWorkbook:
                 self.has_unreadable_formula = True
 
 
-def workbook_to_xlsx(source, folder, options, password=None):
+def workbook_to_xlsx(source, folder, options):
     """Write ``workbook.xlsx`` into ``folder``; returns its path and the warnings, as the router expects it."""
     with source.open("rb") as stream:
         head = stream.read(4)
@@ -173,7 +173,7 @@ def workbook_to_xlsx(source, folder, options, password=None):
     is_record_stream = head[:1] == b"\x09" and head[1:2] in b"\0\2\4\x08"  # a BOF record of Excel 2, 3, 4 or later
     if is_compound_file or is_record_stream:
         from .xls_records import BiffWorkbook
-        book = BiffWorkbook(source, options, password)
+        book = BiffWorkbook(source, options)
     else:
         book = _XmlWorkbook(source, options)
     if not book.sheets:

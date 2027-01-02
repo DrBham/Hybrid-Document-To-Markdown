@@ -44,7 +44,7 @@ A file goes through these steps: `core/router.py` checks it and chooses a reader
 | `.doc` | `legacy_word.py`, `doc_format.py` |
 | `.rtf` | `rtf_reader.py` |
 | `.xlsx`, `.xlsm` | `worksheets.py`, `cell_format.py` |
-| `.xls` | `legacy_excel.py`, `xls_records.py`, `excel_formulas.py` |
+| `.xls` | `legacy_excel.py`, `xls_records.py`, `xls_encryption.py`, `excel_formulas.py` |
 | `.pptx` and its relatives | `pptx_reader.py` |
 | Charts and diagrams in Office files | `office_charts.py` |
 | `.ppt`, `.pps` | `legacy_powerpoint.py` |
@@ -54,7 +54,6 @@ A file goes through these steps: `core/router.py` checks it and chooses a reader
 | `.eml`, `.mht`, `.mhtml`, `.msg` | `mail_reader.py`, `outlook_reader.py` |
 | `.epub` | `epub_reader.py` |
 | `.txt`, `.csv`, `.tsv`, `.json`, `.xml` | `text_data_converter.py`, `plain_text.py` |
-| Locked Office files | `office_crypto.py` |
 | Files inside files | `embedded_files.py`, `pdf_attachments.py` |
 
 The tests are in `tests/`, and most are named after the module or the kind of content that they check.

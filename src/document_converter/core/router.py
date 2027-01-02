@@ -47,13 +47,12 @@ def _check_pdf(source, options, password, folder):
     PDF shows its content only in Acrobat.
     """
     import pypdfium2
-    from ..converters.office_package import WRONG_PASSWORD_MESSAGE
     try:
         document = pypdfium2.PdfDocument(str(source), password=password)
     except pypdfium2.PdfiumError as exc:
         is_locked = "password" in str(exc).lower()
         if is_locked and password:
-            message = WRONG_PASSWORD_MESSAGE
+            message = "The password was not right. Type it again."
         elif is_locked:
             message = "This PDF is password-protected. Save a copy without the password and convert again."
         else:
@@ -119,13 +118,9 @@ class _FileConverter:
     def _convert_by_content(self, path, folder):
         """Convert the file as what it really is, whatever its extension says; returns (result, notes for the user)."""
         from ..converters.office_package import (
-            ENCRYPTED_FORMAT, REPAIRED_WARNING, ZIP_BASED_EXTENSIONS, check_archive, detect_real_format,
+            REPAIRED_WARNING, ZIP_BASED_EXTENSIONS, check_archive, detect_real_format,
         )
         kind, source, notes = detect_real_format(path, self.extension), path, []
-        if kind == ENCRYPTED_FORMAT:
-            from ..converters.office_crypto import decrypt_package
-            source, notes = decrypt_package(path, folder, self.password)
-            kind = detect_real_format(source, self.extension)
         if kind != self.extension:
             source = Path(copyfile(source, folder / ("source" + kind)))
             notes += [f"This {self.extension} file holds {kind} content and was read as {kind}."]
@@ -171,8 +166,7 @@ class _FileConverter:
         from ..converters.office_package import ZIP_BASED_EXTENSIONS, normalize_package
         rewrite, notes, markdown_by_token, options = _find_rewriter(kind), (), {}, self.options
         if rewrite is not None:
-            password_argument = (self.password,) if kind in {".doc", ".ppt", ".pps", ".xls"} else ()
-            source, notes, *finished = rewrite(source, folder, options, *password_argument)
+            source, notes, *finished = rewrite(source, folder, options)
             markdown_by_token = finished[0] if finished else {}
             options = replace(options, encoding="utf-8-sig")  # of the page that was just written
         elif kind in ZIP_BASED_EXTENSIONS:

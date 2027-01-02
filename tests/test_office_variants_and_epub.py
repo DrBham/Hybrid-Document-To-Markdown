@@ -1,6 +1,7 @@
 """Office variants, EPUB and TSV, plus errors that tell the user what to do."""
 import re
 from io import BytesIO
+import struct
 from zipfile import ZipFile
 
 import pytest
@@ -9,6 +10,7 @@ from docx import Document
 from openpyxl import Workbook
 from PIL import Image
 
+from document_converter.converters.office_package import open_compound_file
 from document_converter.core.models import UnsupportedSource
 from document_converter.core.options import ConversionOptions
 from document_converter.core.router import ConverterRouter
@@ -85,6 +87,10 @@ def test_tsv_uses_tabs_even_when_commas_are_present(tmp_path):
 
 @pytest.mark.parametrize("name, data, message", [
     ("a.docx", compound_file({"EncryptedPackage": b"x", "EncryptionInfo": b"y" * 5000}), "password-protected"),
+    ("a.docx", compound_file({"EncryptedPackage": b"x", "EncryptionInfo": b'<keyEncryptor uri="keyEncryptor/certificate">' + b" " * 5000}),
+     "locked to certain accounts"),
+    ("a.pptx", compound_file({"EncryptedPackage": b"x", "\6DataSpaces/DataSpaceInfo/DRMEncryptedDataSpace": b"x"}), "locked to certain accounts"),
+    ("a.doc", compound_file({"WordDocument": bytes(600), "\tDRMContent": b"x"}), "locked to certain accounts"),
     ("a.xlsx", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + bytes(64), "damaged or incomplete"),
     ("a.pptx", b"PK\x03\x04 cut short", "damaged or incomplete"),
     ("a.epub", b"not a zip", "damaged or incomplete"),
@@ -95,6 +101,16 @@ def test_unreadable_files_say_what_to_do(tmp_path, name, data, message):
     source.write_bytes(data)
     with pytest.raises(UnsupportedSource, match=message):
         convert(source)
+
+
+def test_a_stream_is_never_longer_than_its_file(tmp_path):
+    """Ten sectors that go in a circle, and a length of 50 MB: two gigabytes would take the memory of the computer."""
+    path, data = tmp_path / "a.xls", bytearray(compound_file({"Workbook": bytes(5120)}))
+    struct.pack_into("<I", data, data.index("Workbook".encode("utf-16-le")) + 120, 50_000_000)
+    struct.pack_into("<I", data, 512 * (struct.unpack_from("<I", data, 76)[0] + 1) + 4 * 9, 0)
+    path.write_bytes(data)
+    with open_compound_file(str(path)) as container:
+        assert len(container.openstream("Workbook").read()) == len(data)
 
 
 @pytest.mark.parametrize("name, data, kind", [

@@ -16,9 +16,9 @@ from .excel_formulas import ERROR_VALUES, UnreadableFormula, formula_text, reada
 from .legacy_excel import (
     DAMAGED_DATA_ERRORS, NUMBER_FORMATS, SHEET_VISIBLE, STRIKETHROUGH, OldSheet, OldWorkbook, rich_text_xml,
     split_by_font)
-from .office_crypto import decrypt_rc4_blocks, rc4_key_function, xor_obfuscation_key
 from .office_package import DAMAGED_MESSAGE, open_compound_file
 from .worksheets import MAX_CHART_COLUMNS, MAX_CHART_ROWS, parse_cell_range
+from .xls_encryption import decrypt_rc4_stream, xor_key_bytes
 
 _DAMAGED_RECORD_ERRORS = (StructError, *DAMAGED_DATA_ERRORS)
 
@@ -151,22 +151,21 @@ def _read_areas(body, offset):
     return list(zip(numbers[::4], numbers[2::4], numbers[1::4], numbers[3::4]))
 
 
-def _decrypt_stream(data, body, version, password):
-    """The stream of an encrypted workbook as Excel reads it once it has the password.
+def _decrypt_stream(data, body, version):
+    """The stream of a workbook that is encrypted only to protect it against changes.
 
     ``body`` is the encryption record, which names the method and holds the key data.
     """
     if version < 8 or body[:2] == b"\0\0":  # the old method: each byte is changed with one of 16 key bytes
         key_offset = 0 if version < 8 else 2
-        key, check = body[key_offset:key_offset + 2], unpack_from("<H", body, key_offset + 2)[0]
         plain_values = [[(value ^ byte) << 3 & 255 | (value ^ byte) >> 5 for value in range(256)]
-                        for byte in xor_obfuscation_key(password, key, check)]
+                        for byte in xor_key_bytes(body[key_offset:key_offset + 4])]
 
         def decrypt(start, clear_size, content):
             first = start + len(content) + 2 * clear_size  # the key turns with the end of the whole record
             return bytes(plain_values[(first + index) & 15][value] for index, value in enumerate(content))
     else:
-        decrypted = decrypt_rc4_blocks(data, 1024, rc4_key_function(body[2:], password))
+        decrypted = decrypt_rc4_stream(data, body[2:])
 
         def decrypt(start, clear_size, content):
             return decrypted[start + clear_size:start + clear_size + len(content)]
@@ -464,9 +463,9 @@ def _read_box_text(body, continued):
 class BiffWorkbook(OldWorkbook):
     """A workbook of Excel 2 to 2003 with the cells of the sheets that the user wants."""
 
-    def __init__(self, source, options, password=None):
+    def __init__(self, source, options):
         super().__init__(options)
-        self.data, self.password = self._read_stream(source), password
+        self.data = self._read_stream(source)
         if len(self.data) < 8 or unpack_from("<H", self.data)[0] not in _BOF_RECORDS:
             raise UnsupportedSource(DAMAGED_MESSAGE)
         bof_kind, _, version, _ = unpack_from("<4H", self.data)
@@ -561,7 +560,7 @@ class BiffWorkbook(OldWorkbook):
         for kind, body, continued, next_offset in _read_records(self.data):
             try:
                 if kind == _RECORD_ENCRYPTION:
-                    self.data = _decrypt_stream(self.data, body, self.version, self.password)
+                    self.data = _decrypt_stream(self.data, body, self.version)
                     self.sheets.clear()
                     self.sheet_offsets.clear()
                     self._read_globals(name)

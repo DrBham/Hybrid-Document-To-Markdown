@@ -227,10 +227,10 @@ _CANCELLED = Failure("Stopped before it was finished.", "This file was stopped",
 _FAILURE_BY_ERROR_TEXT: tuple[tuple[str, Failure], ...] = (
     ("result is gone", _RESULT_GONE),
     ("password was not right", Failure("Wrong password", "That password was not right", _PASSWORD_STEPS, True)),
-    *((error_text, Failure("Needs a password", "This file needs a password", _PASSWORD_STEPS, True))
-      for error_text in ("this pdf is password-protected", "password-protected. remove the password in office")),
+    ("this pdf is password-protected", Failure(
+        "Needs a password", "This file needs a password", _PASSWORD_STEPS, True)),
     ("password-protected", Failure("Needs a password. Add a copy without one.", "This file needs a password", (
-        "Open it in its own program and save a copy without the password.", "Add that copy."), True)),
+        "Open it in its own program, remove its password or protection, and save a copy.", "Add that copy."), True)),
     ("protected by drm", Failure("Protected by DRM. The app cannot read it.", "This book is protected", (
         "Only the reading app of its shop can open it. Add a copy without DRM, if you have one.",))),
     ("locked to certain accounts", Failure(
@@ -303,7 +303,7 @@ def _explain_blocked_file(name: str) -> Failure:
 
 
 def can_take_password(error: str | None) -> bool:
-    """Whether the list has a field for the password of this file: the app opens locked PDF and Office files."""
+    """Whether the list has a field for the password of this file: the app opens only locked PDF files."""
     return explain_failure(error).steps == _PASSWORD_STEPS
 
 
